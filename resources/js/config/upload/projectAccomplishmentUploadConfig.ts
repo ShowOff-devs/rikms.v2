@@ -1,25 +1,19 @@
-import ReportDetailsStep from '@/components/upload/reports/ReportDetailsStep';
 import ReportDocumentTypeStep from '@/components/upload/reports/ReportDocumentTypeStep';
-import ReportFinancialsStep from '@/components/upload/reports/ReportFinancialsStep';
-import ReportHighlightsStep from '@/components/upload/reports/ReportHighlightsStep';
 import ReportMetadataStep from '@/components/upload/reports/ReportMetadataStep';
 import ReportPAPClassificationStep from '@/components/upload/reports/ReportPAPClassificationStep';
-import ReportPerformanceStep from '@/components/upload/reports/ReportPerformanceStep';
-import ReportReviewStep from '@/components/upload/reports/ReportReviewStep';
 import ReportSDGStep from '@/components/upload/reports/ReportSDGStep';
 import {
-    createReportAIMetadataData,
-    createReportDetailsData,
-    createReportDocTypeData,
-    createReportFinancialsData,
-    createReportHighlightsData,
-    createReportPAPClassificationData,
-    createReportPerformanceData,
-    createReportReviewData,
-    createReportSDGTaggingData,
-} from '@/lib/upload/report-workflow';
-import { reportStepSchemas } from '@/lib/upload/validation';
+    PARDetailsStep,
+    PARFinancialsStep,
+    PARHighlightsStep,
+    PARPerformanceStep,
+    PARReviewStep,
+} from '@/features/reports/par/components';
+import { parWorkflow } from '@/features/reports/par/workflow';
 import type { UploadWizardConfig } from '@/types/uploadWizard';
+
+const projectAccomplishmentStepSchemas = parWorkflow.stepSchemas;
+const initialData = parWorkflow.createInitialData();
 
 export const projectAccomplishmentUploadConfig: UploadWizardConfig = {
     type: 'project-accomplishment',
@@ -35,71 +29,75 @@ export const projectAccomplishmentUploadConfig: UploadWizardConfig = {
         documentType: 'project-accomplishment',
         basePath: '/agency/upload/project-accomplishment',
     },
+    reportWorkflow: parWorkflow,
     steps: [
         {
             id: 'doc-type',
             title: 'Doc Type',
             description:
                 'Confirm this submission as a project accomplishment report.',
-            defaultValues: createReportDocTypeData('project-accomplishment'),
-            schema: reportStepSchemas.docType,
+            defaultValues: {
+                documentType: initialData.documentType,
+                selectedWorkflow: initialData.selectedWorkflow,
+            },
+            schema: projectAccomplishmentStepSchemas.docType,
             component: ReportDocumentTypeStep,
         },
         {
             id: 'details',
             title: 'Details',
             description: 'Capture project and accomplishment report details.',
-            defaultValues: createReportDetailsData(),
-            schema: reportStepSchemas.details,
-            component: ReportDetailsStep,
+            defaultValues: initialData.details,
+            schema: projectAccomplishmentStepSchemas.details,
+            component: PARDetailsStep,
         },
         {
             id: 'ai-metadata',
             title: 'AI Metadata',
             description:
                 'Review extracted metadata from the backend AI pipeline.',
-            defaultValues: createReportAIMetadataData(),
-            schema: reportStepSchemas.aiMetadata,
+            defaultValues: initialData.aiMetadata,
+            schema: projectAccomplishmentStepSchemas.aiMetadata,
             component: ReportMetadataStep,
         },
         {
             id: 'performance',
             title: 'Performance',
             description: 'Document project performance indicators.',
-            defaultValues: createReportPerformanceData(),
-            schema: reportStepSchemas.performance,
-            component: ReportPerformanceStep,
+            defaultValues: initialData.performance,
+            schema: projectAccomplishmentStepSchemas.performance,
+            component: PARPerformanceStep,
         },
         {
             id: 'pap-classification',
             title: 'PAP Classification',
             description: 'Classify the report under the appropriate PAP.',
-            defaultValues: createReportPAPClassificationData(),
-            schema: reportStepSchemas.papClassification,
+            defaultValues: initialData.papClassification,
+            schema: projectAccomplishmentStepSchemas.papClassification,
             component: ReportPAPClassificationStep,
         },
         {
             id: 'financials',
             title: 'Financials',
             description: 'Capture budget and expenditure information.',
-            defaultValues: createReportFinancialsData(),
-            schema: reportStepSchemas.financials,
-            component: ReportFinancialsStep,
+            defaultValues: initialData.financials,
+            schema: projectAccomplishmentStepSchemas.financials,
+            component: PARFinancialsStep,
         },
         {
             id: 'highlights',
             title: 'Highlights',
             description: 'Summarize accomplishments, issues, and outcomes.',
-            defaultValues: createReportHighlightsData(),
-            schema: reportStepSchemas.highlights,
-            component: ReportHighlightsStep,
+            defaultValues: initialData.highlights,
+            schema: projectAccomplishmentStepSchemas.highlights,
+            component: PARHighlightsStep,
         },
         {
             id: 'sdg-tagging',
             title: 'SDG Tagging',
             description: 'Tag the report against relevant SDG goals.',
-            defaultValues: createReportSDGTaggingData(),
-            schema: reportStepSchemas.sdgTagging,
+            defaultValues: initialData.sdgTagging,
+            schema: projectAccomplishmentStepSchemas.sdgTagging,
             component: ReportSDGStep,
             nextLabel: 'Review & Submit',
         },
@@ -108,9 +106,9 @@ export const projectAccomplishmentUploadConfig: UploadWizardConfig = {
             title: 'Review',
             description:
                 'Review the prepared project accomplishment report submission.',
-            defaultValues: createReportReviewData(),
-            schema: reportStepSchemas.review,
-            component: ReportReviewStep,
+            defaultValues: initialData.review,
+            schema: projectAccomplishmentStepSchemas.review,
+            component: PARReviewStep,
             hideNavigation: true,
         },
     ],

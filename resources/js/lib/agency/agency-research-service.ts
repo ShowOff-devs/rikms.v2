@@ -9,19 +9,25 @@ import type {
     RepositoryAuthor,
     RepositoryUpdatePayload,
 } from '@/types/repository';
+import type { ReportDocumentType } from '@/types/upload/reportWorkflow';
 
 export type AgencyResearchRecord = {
     id: number;
+    agency_id?: number | null;
+    superseded_by_id?: number | null;
     title: string;
     abstract?: string | null;
     authors: string[] | string;
     publication_year?: number | null;
     category?: string | null;
+    document_type?: 'research-study' | ReportDocumentType | null;
     sdgs?: string[];
     keywords?: string[];
     public_metadata?: PublicMetadataField[];
-    public_metadata_fields?: MetadataKey[];
+    public_metadata_fields?: PublicMetadataKey[];
+    par_supplementary_metadata?: PARSupplementaryMetadata;
     status: string;
+    capabilities?: { can_update?: boolean };
     access_level?: string | null;
     embargo_until?: string | null;
     external_url?: string | null;
@@ -33,6 +39,7 @@ export type AgencyResearchRecord = {
     report_detail?: AgencyResearchReportDetail | null;
     performance_items?: AgencyResearchPerformanceItem[];
     report_highlights?: AgencyResearchHighlight[];
+    par_monitoring?: AgencyResearchPARMonitoring;
     files?: AgencyResearchFile[];
     submitted_at?: string | null;
     created_at?: string | null;
@@ -47,6 +54,8 @@ export type AgencyResearchReportDetail = {
     id?: number;
     research_id?: number;
     reporting_period?: string | null;
+    period_start_date?: string | null;
+    period_end_date?: string | null;
     project_start_date?: string | null;
     project_end_date?: string | null;
     allotted_budget?: string | number | null;
@@ -55,6 +64,10 @@ export type AgencyResearchReportDetail = {
     utilized_amount?: string | number | null;
     physical_accomplishment_percent?: string | number | null;
     financial_as_of_date?: string | null;
+    period_allotted_budget?: string | number | null;
+    period_released_amount?: string | number | null;
+    period_obligated_amount?: string | number | null;
+    period_utilized_amount?: string | number | null;
     pap_categories?: string[];
     pap_description?: string | null;
     beneficiary_sectors?: string[];
@@ -71,6 +84,10 @@ export type AgencyResearchPerformanceItem = {
     actual_value?: string | number | null;
     target_numeric_value?: string | number | null;
     actual_numeric_value?: string | number | null;
+    cumulative_target_value?: string | number | null;
+    cumulative_actual_value?: string | number | null;
+    physical_variance?: string | number | null;
+    variance_explanation?: string | null;
     unit?: string | null;
     accomplishment_percentage?: string | number | null;
     project_status?: string | null;
@@ -78,19 +95,103 @@ export type AgencyResearchPerformanceItem = {
     sort_order?: number | null;
 };
 
+export type AgencyResearchPARMonitoring = {
+    period_start_date?: string | null;
+    period_end_date?: string | null;
+    period_allotted_budget?: string | number | null;
+    period_released_amount?: string | number | null;
+    period_obligated_amount?: string | number | null;
+    period_utilized_amount?: string | number | null;
+    performance_items?: AgencyResearchPerformanceItem[];
+    issues?: Array<{
+        id?: number;
+        description?: string | null;
+        impact?: string | null;
+        status?: string | null;
+        sort_order?: number;
+    }>;
+    corrective_actions?: Array<{
+        id?: number;
+        par_issue_id?: number | null;
+        description?: string | null;
+        owner?: string | null;
+        due_date?: string | null;
+        status?: string | null;
+        sort_order?: number;
+    }>;
+    next_period_activities?: Array<{
+        id?: number;
+        activity?: string | null;
+        target_value?: string | number | null;
+        target_unit?: string | null;
+        due_date?: string | null;
+        sort_order?: number;
+    }>;
+};
+
 export type AgencyResearchFile = {
     id: number;
     research_id: number;
+    agency_id?: number | null;
     report_highlight_id?: number | null;
     original_name: string;
     mime_type: string | null;
     size_bytes: number;
+    checksum?: string | null;
     file_type: string;
     status: string;
     archived_at?: string | null;
     uploaded_at?: string | null;
     created_at?: string | null;
+    metadata?: {
+        par_replacement?: { previous_file_id: number };
+        par_initial_upload?: { operation_id: string | null };
+        par_manual_metadata_file_id?: number;
+        par_manual_metadata_checksum?: string;
+    };
 };
+
+export type PARMainPdfState = {
+    draft_version: number;
+    updated_at: string | null;
+    can_replace: boolean;
+    file: {
+        id: number;
+        name: string;
+        size: number;
+        type: string | null;
+        operation_id: string | null;
+    };
+};
+
+export async function getPARMainPdf(id: string) {
+    const { data } = await fetchApi<PARMainPdfState>(
+        `/api/agency/research/${id}/par-main-pdf`,
+        { cache: 'no-store' },
+    );
+
+    return data;
+}
+
+export async function replacePARMainPdf(
+    id: string,
+    file: File,
+    version: number,
+    currentFile: number,
+    operation: string,
+) {
+    const body = new FormData();
+    body.append('file', file);
+    body.append('expected_draft_version', String(version));
+    body.append('expected_main_file_id', String(currentFile));
+    body.append('operation_id', operation);
+    const { data } = await fetchApi<PARMainPdfState>(
+        `/api/agency/research/${id}/par-main-pdf`,
+        { method: 'POST', body },
+    );
+
+    return data;
+}
 
 export type AgencyResearchHighlight = {
     id?: number;
@@ -111,7 +212,8 @@ export type AgencyResearchPayload = {
     sdg_tags?: string[];
     keywords?: string[];
     public_metadata?: PublicMetadataField[];
-    public_metadata_fields?: MetadataKey[];
+    public_metadata_fields?: PublicMetadataKey[];
+    par_supplementary_metadata?: PARSupplementaryMetadata;
     access_level?: string;
     embargo_until?: string | null;
     external_url?: string | null;
@@ -123,15 +225,41 @@ export type AgencyResearchPayload = {
     report_details?: AgencyResearchReportDetail;
     performance_items?: AgencyResearchPerformanceItem[];
     report_highlights?: AgencyResearchHighlight[];
+    par_issues?: AgencyResearchPARMonitoring['issues'];
+    par_corrective_actions?: AgencyResearchPARMonitoring['corrective_actions'];
+    par_next_period_activities?: AgencyResearchPARMonitoring['next_period_activities'];
     expected_updated_at?: string | null;
     expected_draft_version?: number | null;
+    expected_ai_file_id?: number;
+    expected_ai_file_checksum?: string;
+    par_manual_metadata_reason?: string;
+    par_manual_metadata_verified?: boolean;
 };
 
+export type PublicMetadataKey =
+    | MetadataKey
+    | 'publication_year'
+    | 'funding_source'
+    | 'implementing_agency'
+    | 'project_leader'
+    | 'study_location'
+    | 'sdg_tags';
+
 export type PublicMetadataField = {
-    key: MetadataKey;
+    key: PublicMetadataKey;
     label: string;
     value: string;
 };
+
+export type PARSupplementaryMetadata = Partial<
+    Record<
+        | 'methodology'
+        | 'review_of_related_literature'
+        | 'theoretical_framework'
+        | 'results_and_discussion',
+        string | null
+    >
+>;
 
 export async function createAgencyResearchDraft(
     payload: AgencyResearchPayload,
@@ -147,12 +275,43 @@ export async function createAgencyResearchDraft(
     return data;
 }
 
+export async function createAgencyReportDraft(
+    documentType: ReportDocumentType,
+    payload: AgencyResearchPayload,
+) {
+    const { data } = await fetchApi<AgencyResearchRecord>(
+        `/api/agency/research/reports/${documentType}`,
+        {
+            method: 'POST',
+            body: JSON.stringify(payload),
+        },
+    );
+
+    return data;
+}
+
 export async function getAgencyResearch(id: string | number) {
     const { data } = await fetchApi<AgencyResearchRecord>(
         `/api/agency/research/${id}`,
     );
 
     return data;
+}
+
+export async function createPARWithRetryKey(
+    payload: AgencyResearchPayload,
+    key: string,
+) {
+    const { data, meta } = await fetchApi<
+        AgencyResearchRecord,
+        { idempotency_replayed?: boolean }
+    >('/api/agency/research/reports/project-accomplishment', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': key },
+        body: JSON.stringify(payload),
+    });
+
+    return { record: data, replayed: meta?.idempotency_replayed === true };
 }
 
 export async function updateAgencyResearchDraft(
@@ -173,12 +332,21 @@ export async function updateAgencyResearchDraft(
 export async function submitAgencyResearch(
     id: string | number,
     notes?: string,
+    concurrency?: {
+        expectedUpdatedAt?: string | null;
+        expectedDraftVersion?: number | null;
+    },
 ) {
     const { data } = await fetchApi<AgencyResearchRecord>(
         `/api/agency/research/${id}/submit`,
         {
             method: 'POST',
-            body: JSON.stringify({ notes }),
+            body: JSON.stringify({
+                notes,
+                expected_updated_at: concurrency?.expectedUpdatedAt ?? null,
+                expected_draft_version:
+                    concurrency?.expectedDraftVersion ?? null,
+            }),
         },
     );
 

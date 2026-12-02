@@ -1,6 +1,10 @@
 import type { ComponentType } from 'react';
 import type { FieldErrors } from 'react-hook-form';
 import type { z } from 'zod';
+import type { PARValidationIssue } from '@/features/reports/par/validation-feedback';
+import type { ReportWorkflowDefinition } from '@/features/reports/workflow-definition';
+import type { AgencyResearchRecord } from '@/lib/agency/agency-research-service';
+import type { ReportPersistenceOverrides } from '@/lib/upload/services/report-upload-service';
 
 export type UploadFlowType =
     | 'research'
@@ -65,10 +69,21 @@ export type UploadWizardStepProps = {
     goBack: () => void;
     goNext: () => void;
     goToStep: (stepId: UploadStepId) => void;
-    saveDraft: () => Promise<boolean>;
-    applyBackendErrors: (errors: Record<string, string[] | string>) => void;
+    saveDraft: (overrides?: ReportPersistenceOverrides) => Promise<boolean>;
+    uploadPARPdf?: (file: File) => Promise<void>;
+    replacePARPdf?: (file: File) => Promise<void>;
+    writePARSupportingFile?: (
+        change: { file: File } | { removeId: string },
+    ) => Promise<void>;
+    patchPARAiEvidence?: (fileId: string, values: object) => void;
+    submitPAR?: () => Promise<AgencyResearchRecord>;
+    applyBackendErrors: (
+        errors: Record<string, string[] | string>,
+        stayOnStep?: boolean,
+    ) => void;
     markSubmissionComplete: () => void;
     errors: FieldErrors;
+    parIssues?: readonly PARValidationIssue[];
 };
 
 export type UploadWizardStep = {
@@ -93,4 +108,5 @@ export type UploadWizardConfig = {
     lockedStepIds?: UploadStepId[];
     startStepBackHref?: string;
     draftRoute?: UploadDraftRouteConfig;
+    reportWorkflow?: ReportWorkflowDefinition;
 };

@@ -291,7 +291,10 @@ class ResearchModerationTransitionService
             'archivable_id' => $research->id,
             'archived_by' => $request->user()->id,
             'reason' => $request->input('reason'),
-            'metadata' => ['previous_status' => $research->status],
+            'metadata' => [
+                'previous_status' => $research->status,
+                'scope' => 'admin',
+            ],
             'archived_at' => now(),
         ]);
 

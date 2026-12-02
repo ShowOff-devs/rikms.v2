@@ -2,6 +2,8 @@
 
 namespace App\Http\Resources;
 
+use App\Services\Reports\DocumentTypeResolver;
+use App\Support\DocumentTypes;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -12,7 +14,8 @@ class ResearchResource extends JsonResource
      */
     public function toArray(Request $request): array
     {
-        return [
+        $documentType = app(DocumentTypeResolver::class)->resolve($this->resource);
+        $data = [
             'id' => $this->id,
             'slug' => $this->slug,
             'agency_id' => $this->agency_id,
@@ -56,10 +59,22 @@ class ResearchResource extends JsonResource
                 'can_update' => $request->user()?->can('updateAgencyDraft', $this->resource) ?? false,
                 'can_submit' => $request->user()?->can('submit', $this->resource) ?? false,
             ],
+            'archive_capabilities' => $this->whenLoaded('openArchiveRecords', function () use ($request): array {
+                $archiveRecord = $this->openArchiveRecords->count() === 1
+                    ? $this->openArchiveRecords->first()
+                    : null;
+
+                return [
+                    'can_restore' => $archiveRecord !== null
+                        && ($request->user()?->can('restoreAgencyArchive', [$this->resource, $archiveRecord]) ?? false),
+                    'can_delete' => $archiveRecord !== null
+                        && ($request->user()?->can('deleteAgencyArchive', [$this->resource, $archiveRecord]) ?? false),
+                ];
+            }),
             'access_level' => $this->access_level,
             'downloads' => (int) $this->downloads,
             'views' => (int) ($this->views_count ?? 0),
-            'document_type' => $this->documentType(),
+            'document_type' => $documentType,
             'embargo_until' => $this->embargo_until?->toDateString(),
             'external_url' => $this->external_url,
             'research_owner_name' => $this->research_owner_name,
@@ -86,26 +101,56 @@ class ResearchResource extends JsonResource
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
         ];
-    }
 
-    private function documentType(): string
-    {
-        $category = str((string) $this->category)->lower()->toString();
-        $fileTypes = $this->resource->relationLoaded('files')
-            ? $this->files
-                ->where('status', '!=', 'deleted')
-                ->whereNull('archived_at')
-                ->pluck('file_type')
-            : collect();
+        if ($documentType === DocumentTypes::PROJECT_ACCOMPLISHMENT) {
+            $viewer = $request->user();
+            if ($viewer?->isActive() && $viewer->isAgencyAdmin() && $this->agency_id !== null
+                && (int) $viewer->agency_id === (int) $this->agency_id) {
+                $data['par_supplementary_metadata'] = $this->par_supplementary_metadata ?? [];
+            }
 
-        if ($fileTypes->contains('terminal-report') || str_contains($category, 'terminal report')) {
-            return 'terminal-report';
+            $detail = $this->relationLoaded('reportDetail') ? $this->reportDetail : null;
+            $data['par_monitoring'] = [
+                'period_start_date' => $detail?->period_start_date?->toDateString(),
+                'period_end_date' => $detail?->period_end_date?->toDateString(),
+                'period_allotted_budget' => $detail?->period_allotted_budget,
+                'period_released_amount' => $detail?->period_released_amount,
+                'period_obligated_amount' => $detail?->period_obligated_amount,
+                'period_utilized_amount' => $detail?->period_utilized_amount,
+                'performance_items' => $this->relationLoaded('performanceItems') ? $this->performanceItems->map(fn ($item): array => [
+                    'id' => $item->id,
+                    'cumulative_target_value' => $item->cumulative_target_value,
+                    'cumulative_actual_value' => $item->cumulative_actual_value,
+                    'physical_variance' => $item->physical_variance,
+                    'variance_explanation' => $item->variance_explanation,
+                ])->values() : [],
+                'issues' => $this->relationLoaded('parIssues') ? $this->parIssues->map(fn ($item): array => [
+                    'id' => $item->id,
+                    'description' => $item->description,
+                    'impact' => $item->impact,
+                    'status' => $item->status,
+                    'sort_order' => (int) $item->sort_order,
+                ])->values() : [],
+                'corrective_actions' => $this->relationLoaded('parCorrectiveActions') ? $this->parCorrectiveActions->map(fn ($item): array => [
+                    'id' => $item->id,
+                    'par_issue_id' => $item->par_issue_id,
+                    'description' => $item->description,
+                    'owner' => $item->owner,
+                    'due_date' => $item->due_date?->toDateString(),
+                    'status' => $item->status,
+                    'sort_order' => (int) $item->sort_order,
+                ])->values() : [],
+                'next_period_activities' => $this->relationLoaded('parNextPeriodActivities') ? $this->parNextPeriodActivities->map(fn ($item): array => [
+                    'id' => $item->id,
+                    'activity' => $item->activity,
+                    'target_value' => $item->target_value,
+                    'target_unit' => $item->target_unit,
+                    'due_date' => $item->due_date?->toDateString(),
+                    'sort_order' => (int) $item->sort_order,
+                ])->values() : [],
+            ];
         }
 
-        if ($fileTypes->contains('project-accomplishment') || str_contains($category, 'project accomplishment')) {
-            return 'project-accomplishment';
-        }
-
-        return 'research-study';
+        return $data;
     }
 }

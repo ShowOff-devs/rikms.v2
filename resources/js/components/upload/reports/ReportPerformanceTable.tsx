@@ -1,6 +1,8 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { RequiredIndicator } from '@/components/upload/shared/ReportFieldFeedback';
+import type { PARValidationIssue } from '@/features/reports/par/validation-feedback';
+import { PARValidationField } from '@/features/reports/par/ValidationFeedback';
 import {
     calculatePerformanceProject,
     createPerformanceProject,
@@ -14,6 +16,7 @@ import type {
 type ReportPerformanceTableProps = {
     data: ReportPerformanceData;
     onChange: (data: ReportPerformanceData) => void;
+    parIssues?: readonly PARValidationIssue[];
 };
 
 const statusLabels: Record<ReportPerformanceProject['projectStatus'], string> =
@@ -62,6 +65,7 @@ function statusBadgeClass(status: ReportPerformanceProject['projectStatus']) {
 export default function ReportPerformanceTable({
     data,
     onChange,
+    parIssues,
 }: ReportPerformanceTableProps) {
     const numberOrNull = (value: string) => {
         const normalized = value.replaceAll(',', '').trim();
@@ -142,84 +146,115 @@ export default function ReportPerformanceTable({
                         </div>
                     ))}
                 </div>
-                {data.performanceProjects.map((project) => (
+                {data.performanceProjects.map((project, index) => (
                     <div
                         key={project.id}
                         role="row"
+                        data-validation-field={
+                            parIssues
+                                ? `performanceProjects.${index}`
+                                : undefined
+                        }
+                        tabIndex={parIssues ? -1 : undefined}
                         className={cn(
                             tableGridClass,
                             'min-h-[68px] items-center border-t border-[#e5e7eb]',
                         )}
                     >
                         <div role="cell" className="p-2">
-                            <input
-                                value={project.projectName}
-                                onChange={(event) =>
-                                    updateProject(project.id, {
-                                        projectName: event.target.value,
-                                    })
-                                }
-                                placeholder="e.g. Conduct stakeholder training"
-                                aria-label="Activity, output, or indicator"
-                                className={inputClass}
-                            />
+                            {parIssues && (
+                                <span className="mb-1 block text-xs text-[#6a7282]">
+                                    Row {index + 1}
+                                </span>
+                            )}
+                            <PARValidationField
+                                issues={parIssues}
+                                path={`performanceProjects.${index}.projectName`}
+                            >
+                                <input
+                                    value={project.projectName}
+                                    onChange={(event) =>
+                                        updateProject(project.id, {
+                                            projectName: event.target.value,
+                                        })
+                                    }
+                                    placeholder="e.g. Conduct stakeholder training"
+                                    aria-label="Activity, output, or indicator"
+                                    className={inputClass}
+                                />
+                            </PARValidationField>
                         </div>
                         <div role="cell" className="p-2">
-                            <input
-                                type="text"
-                                inputMode="decimal"
-                                value={project.targetNumericValue ?? ''}
-                                onChange={(event) => {
-                                    const numeric = numberOrNull(
-                                        event.target.value,
-                                    );
-                                    updateProject(project.id, {
-                                        targetNumericValue: numeric,
-                                        targetValue:
-                                            numeric === null
-                                                ? null
-                                                : String(numeric),
-                                    });
-                                }}
-                                placeholder="e.g. 1,000"
-                                aria-label="Numeric target value"
-                                className={inputClass}
-                            />
+                            <PARValidationField
+                                issues={parIssues}
+                                path={`performanceProjects.${index}.targetNumericValue`}
+                            >
+                                <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={project.targetNumericValue ?? ''}
+                                    onChange={(event) => {
+                                        const numeric = numberOrNull(
+                                            event.target.value,
+                                        );
+                                        updateProject(project.id, {
+                                            targetNumericValue: numeric,
+                                            targetValue:
+                                                numeric === null
+                                                    ? null
+                                                    : String(numeric),
+                                        });
+                                    }}
+                                    placeholder="e.g. 1,000"
+                                    aria-label="Numeric target value"
+                                    className={inputClass}
+                                />
+                            </PARValidationField>
                         </div>
                         <div role="cell" className="p-2">
-                            <input
-                                type="text"
-                                inputMode="decimal"
-                                value={project.actualNumericValue ?? ''}
-                                onChange={(event) => {
-                                    const numeric = numberOrNull(
-                                        event.target.value,
-                                    );
-                                    updateProject(project.id, {
-                                        actualNumericValue: numeric,
-                                        actualValue:
-                                            numeric === null
-                                                ? null
-                                                : String(numeric),
-                                    });
-                                }}
-                                placeholder="e.g. 800"
-                                aria-label="Numeric actual value"
-                                className={inputClass}
-                            />
+                            <PARValidationField
+                                issues={parIssues}
+                                path={`performanceProjects.${index}.actualNumericValue`}
+                            >
+                                <input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={project.actualNumericValue ?? ''}
+                                    onChange={(event) => {
+                                        const numeric = numberOrNull(
+                                            event.target.value,
+                                        );
+                                        updateProject(project.id, {
+                                            actualNumericValue: numeric,
+                                            actualValue:
+                                                numeric === null
+                                                    ? null
+                                                    : String(numeric),
+                                        });
+                                    }}
+                                    placeholder="e.g. 800"
+                                    aria-label="Numeric actual value"
+                                    className={inputClass}
+                                />
+                            </PARValidationField>
                         </div>
                         <div role="cell" className="p-2">
-                            <input
-                                value={project.unit}
-                                onChange={(event) =>
-                                    updateProject(project.id, {
-                                        unit: event.target.value,
-                                    })
-                                }
-                                placeholder="e.g. trainings"
-                                aria-label="Target and actual unit"
-                                className={inputClass}
-                            />
+                            <PARValidationField
+                                issues={parIssues}
+                                path={`performanceProjects.${index}.unit`}
+                            >
+                                <input
+                                    value={project.unit}
+                                    onChange={(event) =>
+                                        updateProject(project.id, {
+                                            unit: event.target.value,
+                                        })
+                                    }
+                                    placeholder="e.g. trainings"
+                                    aria-label="Target and actual unit"
+                                    className={inputClass}
+                                />
+                            </PARValidationField>
                         </div>
                         <div
                             role="cell"

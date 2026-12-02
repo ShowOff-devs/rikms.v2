@@ -13,6 +13,10 @@ class ResearchPerformanceItem extends Model
         'actual_value',
         'target_numeric_value',
         'actual_numeric_value',
+        'cumulative_target_value',
+        'cumulative_actual_value',
+        'physical_variance',
+        'variance_explanation',
         'unit',
         'accomplishment_percentage',
         'project_status',
@@ -24,6 +28,9 @@ class ResearchPerformanceItem extends Model
         'accomplishment_percentage' => 'decimal:2',
         'target_numeric_value' => 'decimal:4',
         'actual_numeric_value' => 'decimal:4',
+        'cumulative_target_value' => 'decimal:4',
+        'cumulative_actual_value' => 'decimal:4',
+        'physical_variance' => 'decimal:4',
         'sort_order' => 'integer',
     ];
 

@@ -21,7 +21,7 @@ import {
     Sparkles,
     Upload,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import {
     Dialog,
@@ -43,9 +43,9 @@ import { repositoryCategoryColors } from '@/data/repository-display';
 import {
     getAgencyAiResults,
     processAgencyAiResults,
+    waitForAgencyAiProcessing,
 } from '@/lib/agency/agency-ai-results-service';
 import type {
-    AgencyAiResults,
     AgencyAiResultSection,
 } from '@/lib/agency/agency-ai-results-service';
 import {
@@ -94,8 +94,6 @@ const toneClasses: Record<string, string> = {
     cyan: 'bg-[#ecfeff] text-[#0891b2]',
 };
 
-const aiResultsPollIntervalMs = 3000;
-const aiResultsPollTimeoutMs = 30000;
 const successfulAiStatuses = ['completed', 'pending_review'];
 const researchCategoryOptions = Object.keys(repositoryCategoryColors);
 
@@ -575,7 +573,8 @@ function UploadStep({
             toast.update(uploadToastId, {
                 type: 'success',
                 title: 'Document uploaded',
-                description: 'The PDF passed validation and is attached to the draft.',
+                description:
+                    'The PDF passed validation and is attached to the draft.',
             });
         } catch (error) {
             const message = apiMessage(
@@ -686,10 +685,6 @@ function UploadStep({
     );
 }
 
-function sleep(ms: number) {
-    return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
 function aiResultStatus(section: AgencyAiResultSection | undefined) {
     return section?.processing_status ?? section?.status ?? 'not_available';
 }
@@ -700,10 +695,6 @@ function isSuccessfulAiStatus(status: string) {
 
 function isFailedAiStatus(status: string) {
     return status === 'failed';
-}
-
-function shouldPollAiStatus(status: string) {
-    return ['queued', 'processing', 'not_available'].includes(status);
 }
 
 function firstProcessingError(section: AgencyAiResultSection | undefined) {
@@ -739,25 +730,11 @@ function usefulAiMessage(
     return 'AI metadata extraction could not be completed right now. You can continue with manual metadata or re-run analysis later.';
 }
 
-async function pollAgencyAiResults(
-    researchId: string,
-    initialResults?: AgencyAiResults,
+async function runResearchMetadataExtraction(
+    state: AgencyUploadState,
+    signal?: AbortSignal,
+    onQueued?: () => void,
 ) {
-    const startedAt = Date.now();
-    let results = initialResults ?? (await getAgencyAiResults(researchId));
-
-    while (
-        shouldPollAiStatus(aiResultStatus(results.ai_metadata)) &&
-        Date.now() - startedAt < aiResultsPollTimeoutMs
-    ) {
-        await sleep(aiResultsPollIntervalMs);
-        results = await getAgencyAiResults(researchId);
-    }
-
-    return results;
-}
-
-async function runResearchMetadataExtraction(state: AgencyUploadState) {
     if (!state.researchId) {
         return {
             metadata: metadataFieldsTemplate.map((field) =>
@@ -774,12 +751,10 @@ async function runResearchMetadataExtraction(state: AgencyUploadState) {
         };
     }
 
-    const processedResults = await processAgencyAiResults(state.researchId);
-    const results = shouldPollAiStatus(
-        aiResultStatus(processedResults.ai_metadata),
-    )
-        ? await pollAgencyAiResults(state.researchId, processedResults)
-        : processedResults;
+    const run = await processAgencyAiResults(state.researchId, signal);
+    onQueued?.();
+    await waitForAgencyAiProcessing(state.researchId, run, { signal });
+    const results = await getAgencyAiResults(state.researchId);
     const metadata = results.ai_metadata;
     const sdgClassification = results.sdg_classification;
     const aiMetadataStatus = aiResultStatus(metadata);
@@ -854,12 +829,31 @@ function MetadataStep({
     const [aiMetadataStatus, setAiMetadataStatus] =
         useState<string>('not_available');
     const [aiMetadataError, setAiMetadataError] = useState<string | null>(null);
+    const processingController = useRef<AbortController | null>(null);
+
+    useEffect(
+        () => () => {
+            processingController.current?.abort();
+        },
+        [],
+    );
 
     const runAi = async () => {
+        if (isExtracting) {
+            return;
+        }
+
+        processingController.current?.abort();
+        const controller = new AbortController();
+        processingController.current = controller;
         setIsExtracting(true);
 
         try {
-            const result = await runResearchMetadataExtraction(state);
+            const result = await runResearchMetadataExtraction(
+                state,
+                controller.signal,
+                () => setAiMetadataStatus('queued'),
+            );
 
             setState((current) => ({
                 ...current,
@@ -873,12 +867,18 @@ function MetadataStep({
                 result.aiMetadataSucceeded ? null : result.aiMetadataError,
             );
         } catch (error) {
+            if (controller.signal.aborted) {
+                return;
+            }
+
             setAiMetadataStatus('failed');
             setAiMetadataError(
                 apiMessage(error, 'Unable to run AI metadata extraction.'),
             );
         } finally {
-            setIsExtracting(false);
+            if (!controller.signal.aborted) {
+                setIsExtracting(false);
+            }
         }
     };
 
@@ -944,7 +944,11 @@ function MetadataStep({
                         className="mt-5 h-11 rounded-[14px] bg-[#7c3aed] px-6 text-white shadow-md hover:bg-[#6d28d9]"
                     >
                         <Sparkles className="size-4" />
-                        {isExtracting ? 'Analyzing...' : 'Run AI Analysis'}
+                        {isExtracting
+                            ? aiMetadataStatus === 'queued'
+                                ? 'Queued...'
+                                : 'Analyzing...'
+                            : 'Run AI Analysis'}
                     </Button>
                 </div>
             ) : (
@@ -2095,7 +2099,11 @@ export default function UploadResearchWizard({
                 state,
                 state.researchId,
             );
-            const result = await submitAgencyResearch(draft.id);
+            const result = await submitAgencyResearch(draft.id, undefined, {
+                expectedUpdatedAt: draft.updated_at ?? null,
+                expectedDraftVersion:
+                    draft.report_detail?.draft_version ?? null,
+            });
 
             setState((current) => ({
                 ...current,

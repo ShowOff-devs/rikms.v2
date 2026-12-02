@@ -50,7 +50,7 @@ test('authenticated agency admin creates a PAR owned by their active agency', fu
     $user = parAgencyContextUser($agency);
 
     $this->actingAs($user)
-        ->postJson('/api/agency/research', parAgencyContextPayload())
+        ->postJson('/api/agency/research/reports/project-accomplishment', parAgencyContextPayload())
         ->assertCreated()
         ->assertJsonPath('data.category', 'Project Accomplishment Report')
         ->assertJsonPath('data.agency_id', $agency->id);
@@ -66,7 +66,7 @@ test('agency admin without an agency is blocked with a friendly backend message'
     $user = parAgencyContextUser(null);
 
     $this->actingAs($user)
-        ->postJson('/api/agency/research', parAgencyContextPayload())
+        ->postJson('/api/agency/research/reports/project-accomplishment', parAgencyContextPayload())
         ->assertForbidden()
         ->assertJsonPath('message', 'Your account is not assigned to an active agency.');
 
@@ -82,7 +82,7 @@ test('PAR ownership ignores an unauthorized agency supplied by the client', func
     $user = parAgencyContextUser($authenticatedAgency);
 
     $response = $this->actingAs($user)
-        ->postJson('/api/agency/research', parAgencyContextPayload([
+        ->postJson('/api/agency/research/reports/project-accomplishment', parAgencyContextPayload([
             'agency_id' => $unauthorizedAgency->id,
         ]))
         ->assertCreated()

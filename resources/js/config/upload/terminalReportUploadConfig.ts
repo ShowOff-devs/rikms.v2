@@ -7,19 +7,11 @@ import ReportPAPClassificationStep from '@/components/upload/reports/ReportPAPCl
 import ReportPerformanceStep from '@/components/upload/reports/ReportPerformanceStep';
 import ReportReviewStep from '@/components/upload/reports/ReportReviewStep';
 import ReportSDGStep from '@/components/upload/reports/ReportSDGStep';
-import {
-    createReportAIMetadataData,
-    createReportDetailsData,
-    createReportDocTypeData,
-    createReportFinancialsData,
-    createReportHighlightsData,
-    createReportPAPClassificationData,
-    createReportPerformanceData,
-    createReportReviewData,
-    createReportSDGTaggingData,
-} from '@/lib/upload/report-workflow';
-import { reportStepSchemas } from '@/lib/upload/validation';
+import { terminalReportWorkflow } from '@/features/reports/terminal/workflow';
 import type { UploadWizardConfig } from '@/types/uploadWizard';
+
+const terminalReportStepSchemas = terminalReportWorkflow.stepSchemas;
+const initialData = terminalReportWorkflow.createInitialData();
 
 export const terminalReportUploadConfig: UploadWizardConfig = {
     type: 'terminal-report',
@@ -35,21 +27,25 @@ export const terminalReportUploadConfig: UploadWizardConfig = {
         documentType: 'terminal-report',
         basePath: '/agency/upload/terminal-report',
     },
+    reportWorkflow: terminalReportWorkflow,
     steps: [
         {
             id: 'doc-type',
             title: 'Doc Type',
             description: 'Confirm this submission as a terminal report.',
-            defaultValues: createReportDocTypeData('terminal-report'),
-            schema: reportStepSchemas.docType,
+            defaultValues: {
+                documentType: initialData.documentType,
+                selectedWorkflow: initialData.selectedWorkflow,
+            },
+            schema: terminalReportStepSchemas.docType,
             component: ReportDocumentTypeStep,
         },
         {
             id: 'details',
             title: 'Details',
             description: 'Capture project and report details.',
-            defaultValues: createReportDetailsData(),
-            schema: reportStepSchemas.details,
+            defaultValues: initialData.details,
+            schema: terminalReportStepSchemas.details,
             component: ReportDetailsStep,
         },
         {
@@ -57,48 +53,48 @@ export const terminalReportUploadConfig: UploadWizardConfig = {
             title: 'AI Metadata',
             description:
                 'Review extracted metadata from the backend AI pipeline.',
-            defaultValues: createReportAIMetadataData(),
-            schema: reportStepSchemas.aiMetadata,
+            defaultValues: initialData.aiMetadata,
+            schema: terminalReportStepSchemas.aiMetadata,
             component: ReportMetadataStep,
         },
         {
             id: 'performance',
             title: 'Performance',
             description: 'Document project performance indicators.',
-            defaultValues: createReportPerformanceData(),
-            schema: reportStepSchemas.performance,
+            defaultValues: initialData.performance,
+            schema: terminalReportStepSchemas.performance,
             component: ReportPerformanceStep,
         },
         {
             id: 'pap-classification',
             title: 'PAP Classification',
             description: 'Classify the report under the appropriate PAP.',
-            defaultValues: createReportPAPClassificationData(),
-            schema: reportStepSchemas.papClassification,
+            defaultValues: initialData.papClassification,
+            schema: terminalReportStepSchemas.papClassification,
             component: ReportPAPClassificationStep,
         },
         {
             id: 'financials',
             title: 'Financials',
             description: 'Capture budget and expenditure information.',
-            defaultValues: createReportFinancialsData(),
-            schema: reportStepSchemas.financials,
+            defaultValues: initialData.financials,
+            schema: terminalReportStepSchemas.financials,
             component: ReportFinancialsStep,
         },
         {
             id: 'highlights',
             title: 'Highlights',
             description: 'Summarize accomplishments, issues, and outcomes.',
-            defaultValues: createReportHighlightsData(),
-            schema: reportStepSchemas.highlights,
+            defaultValues: initialData.highlights,
+            schema: terminalReportStepSchemas.highlights,
             component: ReportHighlightsStep,
         },
         {
             id: 'sdg-tagging',
             title: 'SDG Tagging',
             description: 'Tag the report against relevant SDG goals.',
-            defaultValues: createReportSDGTaggingData(),
-            schema: reportStepSchemas.sdgTagging,
+            defaultValues: initialData.sdgTagging,
+            schema: terminalReportStepSchemas.sdgTagging,
             component: ReportSDGStep,
             nextLabel: 'Review & Submit',
         },
@@ -106,8 +102,8 @@ export const terminalReportUploadConfig: UploadWizardConfig = {
             id: 'review',
             title: 'Review',
             description: 'Review the prepared terminal report submission.',
-            defaultValues: createReportReviewData(),
-            schema: reportStepSchemas.review,
+            defaultValues: initialData.review,
+            schema: terminalReportStepSchemas.review,
             component: ReportReviewStep,
             hideNavigation: true,
         },

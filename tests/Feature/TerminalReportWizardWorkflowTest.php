@@ -99,7 +99,7 @@ test('terminal report wizard fields persist hydrate and use canonical performanc
     $user = terminalWizardUser($agency);
 
     $created = $this->actingAs($user)
-        ->postJson('/api/agency/research', terminalWizardPayload())
+        ->postJson('/api/agency/research/reports/terminal-report', terminalWizardPayload())
         ->assertCreated()
         ->assertJsonPath('data.report_detail.pap_categories.0', 'Research and Development')
         ->assertJsonPath('data.report_detail.beneficiary_sectors.1', 'academe')
@@ -133,7 +133,7 @@ test('terminal report edits retain performance row identity and remove only omit
     $agency = terminalWizardAgency('editor-performance-identity');
     $user = terminalWizardUser($agency);
     $researchId = $this->actingAs($user)
-        ->postJson('/api/agency/research', terminalWizardPayload([
+        ->postJson('/api/agency/research/reports/terminal-report', terminalWizardPayload([
             'performance_items' => [
                 ['project_name' => 'Retained row', 'target_numeric_value' => 10, 'actual_numeric_value' => 5],
                 ['project_name' => 'Removed row', 'target_numeric_value' => 5, 'actual_numeric_value' => 5],
@@ -172,7 +172,7 @@ test('draft saving is relaxed but submission is strict and does not change statu
     $user = terminalWizardUser($agency);
 
     $researchId = $this->actingAs($user)
-        ->postJson('/api/agency/research', [
+        ->postJson('/api/agency/research/reports/terminal-report', [
             'title' => 'Incomplete Terminal Report',
             'category' => 'Terminal Report',
             'publication_year' => (int) now()->year,
@@ -210,7 +210,7 @@ test('complete terminal report submits with explicit zero financial values and a
         ],
     ]);
     $researchId = $this->actingAs($user)
-        ->postJson('/api/agency/research', $payload)
+        ->postJson('/api/agency/research/reports/terminal-report', $payload)
         ->assertCreated()
         ->json('data.id');
 
@@ -222,7 +222,9 @@ test('complete terminal report submits with explicit zero financial values and a
         ->assertCreated();
 
     $this->actingAs($user)
-        ->postJson("/api/agency/research/{$researchId}/submit")
+        ->postJson("/api/agency/research/{$researchId}/submit", [
+            'expected_draft_version' => Research::findOrFail($researchId)->reportDetail?->draft_version,
+        ])
         ->assertOk()
         ->assertJsonPath('data.status', 'submitted');
 });
@@ -233,9 +235,12 @@ test('project accomplishment report uses the shared report persistence with its 
     $agency = terminalWizardAgency('par-editor-persistence');
     $user = terminalWizardUser($agency);
     $researchId = $this->actingAs($user)
-        ->postJson('/api/agency/research', terminalWizardPayload([
+        ->postJson('/api/agency/research/reports/project-accomplishment', terminalWizardPayload([
             'title' => 'Complete Project Accomplishment Report',
             'category' => 'Project Accomplishment Report',
+            'report_details' => [
+                'reporting_period' => 'Q2',
+            ],
             'public_metadata' => [
                 ['key' => 'title', 'label' => 'Title', 'value' => 'Complete Project Accomplishment Report'],
                 ['key' => 'abstract', 'label' => 'Abstract', 'value' => 'A complete project accomplishment report.'],
@@ -261,13 +266,46 @@ test('project accomplishment report uses the shared report persistence with its 
         ->assertJsonPath('data.performance_items.0.accomplishment_percentage', '120.00')
         ->json('data.id');
 
-    $this->actingAs($user)
+    $uploaded = $this->actingAs($user)
         ->postJson("/api/agency/research/{$researchId}/files", [
             'file' => testPdfUpload('project-accomplishment.pdf'),
             'file_type' => 'project-accomplishment',
+            'expected_draft_version' => 1,
         ])
         ->assertCreated()
         ->assertJsonPath('data.file_type', 'project-accomplishment');
+
+    $url = "/api/agency/research/{$researchId}";
+    $fileId = $uploaded->json('data.id');
+    $checksum = $uploaded->json('data.checksum');
+    $version = Research::findOrFail($researchId)->reportDetail->draft_version;
+    $fallback = [
+        'expected_draft_version' => $version,
+        'expected_ai_file_id' => $fileId,
+        'expected_ai_file_checksum' => $checksum,
+        'par_manual_metadata_reason' => 'AI is disabled. I checked the source PDF.',
+        'public_metadata_fields' => [],
+        'abstract' => null,
+    ];
+
+    $this->getJson("$url/ai-results")
+        ->assertOk()->assertJsonPath('data.manual_metadata_availability', 'disabled');
+    $this->patchJson($url, $fallback)->assertUnprocessable()
+        ->assertJsonValidationErrors('par_manual_metadata_verified');
+    $fallback['par_manual_metadata_verified'] = true;
+    $this->patchJson($url, array_replace($fallback, [
+        'expected_ai_file_checksum' => str_repeat('a', 64),
+    ]))->assertConflict();
+    $this->patchJson($url, $fallback)->assertOk()
+        ->assertJsonPath('data.report_detail.draft_version', $version + 1)
+        ->assertJsonPath('data.public_metadata_fields', [])
+        ->assertJsonPath('data.files.0.metadata.par_manual_metadata_file_id', $fileId);
+    $this->assertDatabaseHas('audit_logs', [
+        'event' => 'par.manual_metadata_confirmed',
+        'agency_id' => $agency->id,
+        'user_id' => $user->id,
+        'auditable_id' => $researchId,
+    ]);
 
     $this->actingAs($user)
         ->getJson("/api/agency/research/{$researchId}")
@@ -277,9 +315,27 @@ test('project accomplishment report uses the shared report persistence with its 
         ->assertJsonPath('data.report_highlights.1.title', 'Additional PAR highlight');
 
     $this->actingAs($user)
-        ->postJson("/api/agency/research/{$researchId}/submit")
+        ->postJson("/api/agency/research/{$researchId}/submit", [
+            'expected_draft_version' => Research::findOrFail($researchId)->reportDetail?->draft_version,
+        ])
         ->assertOk()
         ->assertJsonPath('data.status', 'submitted');
+});
+
+test('a queued PAR run only enables manual continuation after the server wait threshold', function () {
+    $this->partialMock(\App\Services\PlatformSettingsService::class)
+        ->shouldReceive('aiProcessingEnabled')->andReturnTrue();
+    config(['rikms.ai_processing.stalled_after_seconds' => 600]);
+    $file = new \App\Models\ResearchFile;
+    $file->created_at = now()->subHour();
+    $run = ['status' => 'queued', 'queued_at' => now()->toISOString()];
+    $availability = app(\App\Services\Reports\PARAiMetadataAvailability::class);
+
+    $this->travel(599)->seconds();
+    expect($availability->manualFallbackState($file, $run))->toBeNull();
+    $this->travel(2)->seconds();
+    expect($availability->manualFallbackState($file, $run))->toBe('wait_exceeded');
+    $this->travelBack();
 });
 
 test('highlight supporting files are scanned associated restored removable and agency scoped', function () {
@@ -289,7 +345,7 @@ test('highlight supporting files are scanned associated restored removable and a
     $user = terminalWizardUser($agency);
     $otherUser = terminalWizardUser($otherAgency);
     $created = $this->actingAs($user)
-        ->postJson('/api/agency/research', terminalWizardPayload())
+        ->postJson('/api/agency/research/reports/terminal-report', terminalWizardPayload())
         ->assertCreated();
     $researchId = $created->json('data.id');
     $highlightId = $created->json('data.report_highlights.0.id');
@@ -331,7 +387,7 @@ test('supporting files cannot be removed after the report leaves an editable wor
     $agency = terminalWizardAgency('wizard-locked-files');
     $user = terminalWizardUser($agency);
     $created = $this->actingAs($user)
-        ->postJson('/api/agency/research', terminalWizardPayload())
+        ->postJson('/api/agency/research/reports/terminal-report', terminalWizardPayload())
         ->assertCreated();
     $researchId = $created->json('data.id');
     $highlightId = $created->json('data.report_highlights.0.id');
@@ -362,7 +418,7 @@ test('report revisions receive independent physical supporting files', function 
     $agency = terminalWizardAgency('wizard-revision-files');
     $user = terminalWizardUser($agency);
     $researchId = $this->actingAs($user)
-        ->postJson('/api/agency/research', terminalWizardPayload())
+        ->postJson('/api/agency/research/reports/terminal-report', terminalWizardPayload())
         ->assertCreated()
         ->json('data.id');
     $research = Research::query()->findOrFail($researchId);
@@ -427,7 +483,7 @@ test('terminal report draft route and api reject cross agency access', function 
     $owner = terminalWizardUser($agency);
     $outsider = terminalWizardUser($otherAgency);
     $researchId = $this->actingAs($owner)
-        ->postJson('/api/agency/research', terminalWizardPayload())
+        ->postJson('/api/agency/research/reports/terminal-report', terminalWizardPayload())
         ->assertCreated()
         ->json('data.id');
 
@@ -446,7 +502,7 @@ test('repeated draft saves retain one highlight and stale writes are rejected', 
     $agency = terminalWizardAgency('wizard-concurrency');
     $user = terminalWizardUser($agency);
     $created = $this->actingAs($user)
-        ->postJson('/api/agency/research', terminalWizardPayload())
+        ->postJson('/api/agency/research/reports/terminal-report', terminalWizardPayload())
         ->assertCreated();
     $researchId = $created->json('data.id');
     $highlightId = $created->json('data.report_highlights.0.id');
@@ -494,7 +550,7 @@ test('performance status input is restricted while valid contradictory derived v
     $invalid['performance_items'][0]['project_status'] = 'arbitrary-status';
 
     $this->actingAs($user)
-        ->postJson('/api/agency/research', $invalid)
+        ->postJson('/api/agency/research/reports/terminal-report', $invalid)
         ->assertUnprocessable()
         ->assertJsonValidationErrors(['performance_items.0.project_status']);
 
@@ -503,7 +559,7 @@ test('performance status input is restricted while valid contradictory derived v
     $valid['performance_items'][0]['project_status'] = 'not-started';
 
     $this->actingAs($user)
-        ->postJson('/api/agency/research', $valid)
+        ->postJson('/api/agency/research/reports/terminal-report', $valid)
         ->assertCreated()
         ->assertJsonPath('data.performance_items.0.accomplishment_percentage', '120.00')
         ->assertJsonPath('data.performance_items.0.project_status', 'completed');

@@ -16,6 +16,7 @@ type ConfirmationModalProps = {
     description: string;
     confirmLabel: string;
     isSubmitting?: boolean;
+    pendingLabel?: string;
     onOpenChange: (open: boolean) => void;
     onConfirm: () => void;
     children?: ReactNode;
@@ -27,6 +28,7 @@ export default function ConfirmationModal({
     description,
     confirmLabel,
     isSubmitting = false,
+    pendingLabel = 'Submitting...',
     onOpenChange,
     onConfirm,
     children,
@@ -59,7 +61,7 @@ export default function ConfirmationModal({
                         onClick={onConfirm}
                     >
                         <Check className="size-4" />
-                        {isSubmitting ? 'Submitting...' : confirmLabel}
+                        {isSubmitting ? pendingLabel : confirmLabel}
                     </Button>
                 </DialogFooter>
             </DialogContent>

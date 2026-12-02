@@ -3,6 +3,7 @@
 namespace App\Http\Requests\Agency;
 
 use App\Models\Research;
+use App\Services\Reports\ResearchFileTypePolicy;
 use App\Services\UploadLimitService;
 use App\Services\UploadQuotaService;
 use Closure;
@@ -27,8 +28,14 @@ class StoreResearchFileRequest extends FormRequest
     {
         $uploadLimit = app(UploadLimitService::class);
         $maxKb = $uploadLimit->effectiveUploadLimitKb();
+        $research = $this->route('research');
+        $expectedFileType = $research instanceof Research
+            ? app(ResearchFileTypePolicy::class)->mainFileType($research)
+            : null;
 
         return [
+            'expected_draft_version' => ['sometimes', 'integer', 'min:0'],
+            'upload_operation_id' => ['sometimes', 'uuid'],
             'file' => [
                 'required',
                 'file',
@@ -36,6 +43,11 @@ class StoreResearchFileRequest extends FormRequest
                 'mimes:pdf',
                 'mimetypes:application/pdf',
                 "max:{$maxKb}",
+                function (string $attribute, mixed $value, Closure $fail) use ($expectedFileType): void {
+                    if ($expectedFileType === null) {
+                        $fail('This record has ambiguous document classification and cannot accept a main PDF.');
+                    }
+                },
                 function (string $attribute, mixed $value, Closure $fail): void {
                     if (! $value instanceof UploadedFile || ! $this->hasPdfEnvelope($value)) {
                         $fail('Upload a valid PDF document.');
@@ -55,7 +67,16 @@ class StoreResearchFileRequest extends FormRequest
                     }
                 },
             ],
-            'file_type' => ['nullable', 'string', 'max:80'],
+            'file_type' => [
+                'nullable',
+                'string',
+                'max:80',
+                function (string $attribute, mixed $value, Closure $fail) use ($expectedFileType): void {
+                    if ($value !== null && $value !== $expectedFileType) {
+                        $fail('The file type does not match this record.');
+                    }
+                },
+            ],
             'visibility' => ['nullable', Rule::in(['private', 'agency', 'public'])],
             'access_level' => ['nullable', Rule::in(['public', 'restricted', 'private', 'embargoed'])],
         ];

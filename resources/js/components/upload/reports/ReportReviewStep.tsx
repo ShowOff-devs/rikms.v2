@@ -12,18 +12,17 @@ import { useMemo, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import ConfirmationModal from '@/components/upload/shared/ConfirmationModal';
 import ReportPreviewCard from '@/components/upload/shared/ReportPreviewCard';
+import { parWriteMessage } from '@/features/reports/par/retry';
+import { requireReportWorkflow } from '@/features/reports/workflow-definition';
 import { ApiError, apiMessage } from '@/lib/api-client';
 import {
     REPORT_STEP_IDS,
-    buildReportWorkflowData,
     formatPeso,
     getReportTypeLabel,
     metadataFieldLabels,
     sdgOptions,
 } from '@/lib/upload/report-workflow';
-import { submitReport } from '@/lib/upload/services/report-upload-service';
 import type {
-    ReportDocumentType,
     ReportReviewData,
     ReportWorkflowData,
 } from '@/types/upload/reportWorkflow';
@@ -128,7 +127,9 @@ function SuccessState({ data }: { data: ReportWorkflowData }) {
     );
 }
 
-export default function ReportReviewStep(props: UploadWizardStepProps) {
+export default function ReportReviewStep(
+    props: UploadWizardStepProps & { additionalSections?: ReactNode },
+) {
     const {
         config,
         state,
@@ -139,6 +140,7 @@ export default function ReportReviewStep(props: UploadWizardStepProps) {
         saveDraft: saveWizardDraft,
         applyBackendErrors,
         markSubmissionComplete,
+        additionalSections,
     } = props;
     const [confirmOpen, setConfirmOpen] = useState(false);
     const [savingDraft, setSavingDraft] = useState(false);
@@ -147,10 +149,8 @@ export default function ReportReviewStep(props: UploadWizardStepProps) {
     const [draftFeedback, setDraftFeedback] = useState<DraftFeedback | null>(
         null,
     );
-    const data = buildReportWorkflowData(
-        config.type as ReportDocumentType,
-        state.stepData,
-    );
+    const workflowDefinition = requireReportWorkflow(config.reportWorkflow);
+    const data = workflowDefinition.buildData(state.stepData);
     const review = stepData as ReportReviewData;
 
     const allValid = useMemo(
@@ -199,7 +199,9 @@ export default function ReportReviewStep(props: UploadWizardStepProps) {
         } catch (error) {
             setDraftFeedback({
                 tone: 'error',
-                message: apiMessage(error, 'Unable to save report draft.'),
+                message: props.submitPAR
+                    ? parWriteMessage(error, 'Unable to save report draft.')
+                    : apiMessage(error, 'Unable to save report draft.'),
             });
         } finally {
             setSavingDraft(false);
@@ -207,16 +209,30 @@ export default function ReportReviewStep(props: UploadWizardStepProps) {
     };
 
     const submit = async () => {
+        if (submitting || savingDraft) {
+            return;
+        }
+
         setSubmitting(true);
         setSubmitError(null);
-        updateReview({
-            reviewStatus: 'reviewed',
-            submissionStatus: 'pending',
-        });
+
+        if (!props.submitPAR) {
+            updateReview({
+                reviewStatus: 'reviewed',
+                submissionStatus: 'pending',
+            });
+        }
 
         try {
-            data.details.lastWizardStep = REPORT_STEP_IDS.review;
-            const result = await submitReport(data);
+            const result = props.submitPAR
+                ? await props.submitPAR()
+                : await workflowDefinition.submit({
+                      ...data,
+                      details: {
+                          ...data.details,
+                          lastWizardStep: REPORT_STEP_IDS.review,
+                      },
+                  });
 
             setStepData({
                 ...review,
@@ -228,16 +244,30 @@ export default function ReportReviewStep(props: UploadWizardStepProps) {
             markSubmissionComplete();
             setConfirmOpen(false);
         } catch (error) {
-            setSubmitError(apiMessage(error, 'Unable to submit report.'));
+            setSubmitError(
+                props.submitPAR
+                    ? parWriteMessage(error, 'Unable to submit report.')
+                    : apiMessage(error, 'Unable to submit report.'),
+            );
 
-            if (error instanceof ApiError) {
+            if (
+                error instanceof ApiError &&
+                error.status === 422 &&
+                !props.submitPAR
+            ) {
                 applyBackendErrors(error.errors);
             }
 
-            updateReview({
-                reviewStatus: 'not-reviewed',
-                submissionStatus: 'draft',
-            });
+            if (props.submitPAR) {
+                setConfirmOpen(false);
+            }
+
+            if (!props.submitPAR) {
+                updateReview({
+                    reviewStatus: 'not-reviewed',
+                    submissionStatus: 'draft',
+                });
+            }
         } finally {
             setSubmitting(false);
         }
@@ -280,7 +310,10 @@ export default function ReportReviewStep(props: UploadWizardStepProps) {
                 </div>
 
                 {submitError ? (
-                    <div className="mb-5 rounded-[12px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm font-medium text-[#b91c1c]">
+                    <div
+                        role="alert"
+                        className="mb-5 rounded-[12px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm font-medium text-[#b91c1c]"
+                    >
                         {submitError}
                     </div>
                 ) : null}
@@ -424,6 +457,7 @@ export default function ReportReviewStep(props: UploadWizardStepProps) {
                             })}
                         </div>
                     </ReviewSection>
+                    {additionalSections}
                 </div>
 
                 <div className="mt-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -444,7 +478,7 @@ export default function ReportReviewStep(props: UploadWizardStepProps) {
                             type="button"
                             variant="outline"
                             className="h-10 rounded-[14px] border-[#e5e7eb]"
-                            onClick={saveDraft}
+                            onClick={() => void saveDraft()}
                             disabled={savingDraft || submitting}
                         >
                             <Save className="size-4" />
@@ -453,7 +487,7 @@ export default function ReportReviewStep(props: UploadWizardStepProps) {
                         <Button
                             type="button"
                             className="h-10 rounded-[14px] bg-[#00a63e] px-5 text-white hover:bg-[#008236]"
-                            disabled={!allValid}
+                            disabled={!allValid || submitting || savingDraft}
                             onClick={() => setConfirmOpen(true)}
                         >
                             <Send className="size-4" />

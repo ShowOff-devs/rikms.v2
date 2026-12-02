@@ -102,7 +102,7 @@ test('terminal report details and performance rows persist and reload', function
     $user = reportPersistenceUser('agency_admin', $agency);
 
     $response = $this->actingAs($user)
-        ->postJson('/api/agency/research', reportPersistencePayload());
+        ->postJson('/api/agency/research/reports/terminal-report', reportPersistencePayload());
 
     $response
         ->assertCreated()
@@ -170,7 +170,7 @@ test('project accomplishment report supports nulls explicit zeros and repeated s
     ];
 
     $create = $this->actingAs($user)
-        ->postJson('/api/agency/research', $createPayload)
+        ->postJson('/api/agency/research/reports/project-accomplishment', $createPayload)
         ->assertCreated()
         ->assertJsonPath('data.report_detail.reporting_period', 'Annual')
         ->assertJsonPath('data.report_detail.allotted_budget', '0.00')
@@ -183,6 +183,7 @@ test('project accomplishment report supports nulls explicit zeros and repeated s
 
     $updatePayload = reportPersistencePayload([
         'title' => 'Project Accomplishment Report Updated',
+        'expected_draft_version' => $create->json('data.report_detail.draft_version'),
         'category' => 'Project Accomplishment Report',
         'report_details' => [
             'reporting_period' => 'Final',
@@ -239,7 +240,7 @@ test('failed report validation does not persist partial report metrics', functio
     $user = reportPersistenceUser('agency_admin', $agency);
 
     $this->actingAs($user)
-        ->postJson('/api/agency/research', reportPersistencePayload([
+        ->postJson('/api/agency/research/reports/terminal-report', reportPersistencePayload([
             'title' => 'Invalid Metrics Report',
             'report_details' => [
                 'reporting_period' => 'Q2',
@@ -260,7 +261,7 @@ test('omitted report child payload leaves existing report details untouched', fu
     $user = reportPersistenceUser('agency_admin', $agency);
 
     $researchId = $this->actingAs($user)
-        ->postJson('/api/agency/research', reportPersistencePayload())
+        ->postJson('/api/agency/research/reports/terminal-report', reportPersistencePayload())
         ->assertCreated()
         ->json('data.id');
 
@@ -279,7 +280,7 @@ test('explicit blank report detail update clears nullable metric fields', functi
     $user = reportPersistenceUser('agency_admin', $agency);
 
     $researchId = $this->actingAs($user)
-        ->postJson('/api/agency/research', reportPersistencePayload())
+        ->postJson('/api/agency/research/reports/terminal-report', reportPersistencePayload())
         ->assertCreated()
         ->json('data.id');
 
@@ -363,7 +364,7 @@ test('blank performance rows are ignored while meaningful rows persist', functio
     ]);
 
     $researchId = $this->actingAs($user)
-        ->postJson('/api/agency/research', $payload)
+        ->postJson('/api/agency/research/reports/terminal-report', $payload)
         ->assertCreated()
         ->assertJsonCount(1, 'data.performance_items')
         ->assertJsonPath('data.performance_items.0.project_name', 'Conduct stakeholder training')
@@ -405,7 +406,7 @@ test('super admin can read permitted report metrics', function () {
     $superAdmin = reportPersistenceUser('super_admin');
 
     $researchId = $this->actingAs($agencyUser)
-        ->postJson('/api/agency/research', reportPersistencePayload())
+        ->postJson('/api/agency/research/reports/terminal-report', reportPersistencePayload())
         ->assertCreated()
         ->json('data.id');
 
@@ -422,7 +423,7 @@ test('public research resource does not expose report financial details', functi
     $user = reportPersistenceUser('agency_admin', $agency);
 
     $researchId = $this->actingAs($user)
-        ->postJson('/api/agency/research', reportPersistencePayload([
+        ->postJson('/api/agency/research/reports/terminal-report', reportPersistencePayload([
             'status' => 'draft',
             'access_level' => 'public',
         ]))
@@ -447,7 +448,7 @@ test('invalid report detail validation rejects bad period percentage and date ra
     $user = reportPersistenceUser('agency_admin', $agency);
 
     $this->actingAs($user)
-        ->postJson('/api/agency/research', reportPersistencePayload([
+        ->postJson('/api/agency/research/reports/terminal-report', reportPersistencePayload([
             'report_details' => [
                 'reporting_period' => 'Q5',
                 'project_start_date' => '2026-06-30',
@@ -468,7 +469,7 @@ test('permanent parent deletion cascades report detail rows', function () {
     $user = reportPersistenceUser('agency_admin', $agency);
 
     $researchId = $this->actingAs($user)
-        ->postJson('/api/agency/research', reportPersistencePayload())
+        ->postJson('/api/agency/research/reports/terminal-report', reportPersistencePayload())
         ->assertCreated()
         ->json('data.id');
 

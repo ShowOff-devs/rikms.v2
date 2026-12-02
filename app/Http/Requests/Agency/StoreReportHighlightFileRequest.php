@@ -36,6 +36,7 @@ class StoreReportHighlightFileRequest extends FormRequest
         $maxKb = min(self::MAX_MB * 1024, $platformMaxKb);
 
         return [
+            'expected_draft_version' => ['sometimes', 'integer', 'min:0'],
             'file' => [
                 'required',
                 'file',

@@ -14,6 +14,8 @@ class Research extends Model
 
     protected $table = 'research';
 
+    protected $hidden = ['par_creation_key_hash', 'par_supplementary_metadata'];
+
     protected $fillable = [
         'slug',
         'agency_id',
@@ -28,10 +30,12 @@ class Research extends Model
         'document_path',
         'publication_year',
         'category',
+        'document_type',
         'sdgs',
         'keywords',
         'public_metadata',
         'public_metadata_fields',
+        'par_supplementary_metadata',
         'status',
         'access_level',
         'downloads',
@@ -59,6 +63,7 @@ class Research extends Model
         'keywords' => 'array',
         'public_metadata' => 'array',
         'public_metadata_fields' => 'array',
+        'par_supplementary_metadata' => 'encrypted:array',
         'downloads' => 'integer',
         'revision_number' => 'integer',
         'embargo_until' => 'date',
@@ -127,6 +132,16 @@ class Research extends Model
         return $this->hasMany(AccessRequest::class);
     }
 
+    public function archiveRecords()
+    {
+        return $this->morphMany(ArchiveRecord::class, 'archivable');
+    }
+
+    public function openArchiveRecords()
+    {
+        return $this->archiveRecords()->whereNull('restored_at');
+    }
+
     public function approvals()
     {
         return $this->hasMany(ResearchApproval::class);
@@ -142,9 +157,19 @@ class Research extends Model
         return $this->hasMany(ResearchFile::class);
     }
 
+    public function documentTypeFiles()
+    {
+        return $this->files()->where('status', 'active')->whereNull('archived_at');
+    }
+
     public function reportDetail()
     {
         return $this->hasOne(ResearchReportDetail::class);
+    }
+
+    public function projectReportSeries()
+    {
+        return $this->belongsTo(ProjectReportSeries::class);
     }
 
     public function performanceItems()
@@ -155,6 +180,21 @@ class Research extends Model
     public function reportHighlights()
     {
         return $this->hasMany(ResearchReportHighlight::class)->orderBy('sort_order');
+    }
+
+    public function parIssues()
+    {
+        return $this->hasMany(PARIssue::class)->orderBy('sort_order');
+    }
+
+    public function parCorrectiveActions()
+    {
+        return $this->hasMany(PARCorrectiveAction::class)->orderBy('sort_order');
+    }
+
+    public function parNextPeriodActivities()
+    {
+        return $this->hasMany(PARNextPeriodActivity::class)->orderBy('sort_order');
     }
 
     public function analyticsEvents()

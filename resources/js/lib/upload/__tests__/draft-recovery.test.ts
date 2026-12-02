@@ -4,7 +4,6 @@ import {
     mergeReportRecoveryStepData,
     migrateLegacyTerminalReportRecovery,
     parseReportRecovery,
-    reportRecoveryConflictsWithServer,
     reportRecoveryKey,
     serializeReportRecovery,
     shouldPersistReportRecovery,
@@ -104,28 +103,8 @@ describe('report browser recovery', () => {
             'Sensitive extracted document content',
         );
         expect(serialized).not.toContain('Server Agency');
-    });
-
-    it('detects a browser recovery based on an older server draft', () => {
-        const serialized = serializeReportRecovery(
-            terminalScope,
-            { activeStepId: 'details', stepData: {} },
-            { draftVersion: 3, updatedAt: '2026-11-17T01:00:00Z' },
-        );
-        const snapshot = parseReportRecovery(serialized, terminalScope);
-
-        expect(
-            reportRecoveryConflictsWithServer(snapshot, {
-                draftVersion: 4,
-                updatedAt: '2026-11-17T02:00:00Z',
-            }),
-        ).toBe(true);
-        expect(
-            reportRecoveryConflictsWithServer(snapshot, {
-                draftVersion: 3,
-                updatedAt: '2026-11-17T01:00:00Z',
-            }),
-        ).toBe(false);
+        expect(serialized).not.toContain('baseServerDraftVersion');
+        expect(serialized).not.toContain('baseServerUpdatedAt');
     });
 
     it('restores local fields without replacing the latest server concurrency and file state', () => {
@@ -140,10 +119,12 @@ describe('report browser recovery', () => {
         server.details.reportTitle = 'Server title';
 
         const merged = mergeReportRecoveryStepData(
-            { details: server.details },
+            { details: { reportTitle: 'Server title' } },
             { details: { reportTitle: 'Recovered local title' } },
+            { details: server.details },
+            { details: ['reportTitle'] },
         );
-        const details = merged.details as typeof server.details;
+        const details = merged.stepData.details as typeof server.details;
 
         expect(details.reportTitle).toBe('Recovered local title');
         expect(details.researchId).toBe('12');

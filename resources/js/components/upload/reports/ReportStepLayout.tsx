@@ -26,6 +26,7 @@ export default function ReportStepLayout({
     stepIndex,
     totalSteps,
     errors,
+    parIssues,
     icon,
     title,
     description,
@@ -61,7 +62,7 @@ export default function ReportStepLayout({
                     </div>
                 </div>
                 <div className="pt-5">
-                    <UploadValidationSummary errors={errors} />
+                    {!parIssues && <UploadValidationSummary errors={errors} />}
                     {children}
                 </div>
             </section>

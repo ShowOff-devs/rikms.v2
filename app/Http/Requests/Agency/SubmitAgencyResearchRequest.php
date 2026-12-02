@@ -22,6 +22,8 @@ class SubmitAgencyResearchRequest extends FormRequest
     {
         return [
             'notes' => ['nullable', 'string', 'max:2000'],
+            'expected_updated_at' => ['sometimes', 'nullable', 'date'],
+            'expected_draft_version' => ['sometimes', 'nullable', 'integer', 'min:0'],
         ];
     }
 }

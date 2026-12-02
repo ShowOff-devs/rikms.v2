@@ -1,5 +1,7 @@
 import { Check, Eye, Pencil } from 'lucide-react';
 import { RequiredIndicator } from '@/components/upload/shared/ReportFieldFeedback';
+import type { PARValidationIssue } from '@/features/reports/par/validation-feedback';
+import { PARValidationField } from '@/features/reports/par/ValidationFeedback';
 import { metadataFieldLabels } from '@/lib/upload/report-workflow';
 import { cn } from '@/lib/utils';
 import type {
@@ -12,6 +14,8 @@ type MetadataSectionCardProps = {
     metadata: ReportAIMetadataData;
     onValueChange: (key: ReportMetadataKey, value: string) => void;
     onVisibilityToggle: (key: ReportMetadataKey) => void;
+    onCopySuggestion?: (key: ReportMetadataKey) => void;
+    parIssues?: readonly PARValidationIssue[];
 };
 
 function getValue(metadata: ReportAIMetadataData, key: ReportMetadataKey) {
@@ -25,11 +29,25 @@ export default function MetadataSectionCard({
     metadata,
     onValueChange,
     onVisibilityToggle,
+    onCopySuggestion,
+    parIssues,
 }: MetadataSectionCardProps) {
     const isPublic = metadata.selectedPublicMetadata.includes(fieldKey);
     const wasEdited = metadata.userEditedFields.includes(fieldKey);
     const isArrayField = fieldKey === 'keywords' || fieldKey === 'authors';
     const isRequired = fieldKey === 'title' || fieldKey === 'abstract';
+    const suggestion = metadata.suggestions?.[fieldKey];
+    const hasSuggestion =
+        onCopySuggestion && metadata.suggestedFields?.includes(fieldKey);
+    const source = wasEdited
+        ? 'Manually edited'
+        : metadata.aiAcceptedFields?.includes(fieldKey)
+          ? 'Accepted AI suggestion'
+          : metadata.aiGeneratedFields.includes(fieldKey)
+            ? 'Copied AI suggestion'
+            : getValue(metadata, fieldKey).trim()
+              ? 'Previously saved'
+              : 'Empty';
 
     return (
         <section className="rounded-[14px] border border-[#e5e7eb] bg-white p-4">
@@ -52,11 +70,17 @@ export default function MetadataSectionCard({
                         ) : (
                             <Check className="size-3" />
                         )}
-                        {wasEdited ? 'User Edited' : 'AI Generated'}
+                        {onCopySuggestion
+                            ? source
+                            : wasEdited
+                              ? 'User Edited'
+                              : 'AI Generated'}
                     </span>
                 </div>
                 <button
                     type="button"
+                    aria-pressed={isPublic}
+                    aria-label={`Public visibility for ${metadataFieldLabels[fieldKey]}`}
                     onClick={() => onVisibilityToggle(fieldKey)}
                     className={cn(
                         'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold',
@@ -69,29 +93,58 @@ export default function MetadataSectionCard({
                     {isPublic ? 'Public' : 'Private'}
                 </button>
             </div>
+            {hasSuggestion && (
+                <div className="mb-3 rounded border border-violet-200 bg-violet-50 p-3 text-sm">
+                    <p className="font-semibold">AI suggestion</p>
+                    <p className="my-2 whitespace-pre-wrap">
+                        {Array.isArray(suggestion)
+                            ? suggestion.join(', ')
+                            : suggestion}
+                    </p>
+                    <button
+                        type="button"
+                        className="font-semibold text-violet-800 underline"
+                        onClick={() => onCopySuggestion(fieldKey)}
+                    >
+                        Copy AI suggestion for {metadataFieldLabels[fieldKey]}
+                    </button>
+                </div>
+            )}
             {isArrayField ? (
-                <input
-                    data-validation-field={
-                        isRequired ? 'extractedMetadata' : undefined
-                    }
-                    value={getValue(metadata, fieldKey)}
-                    onChange={(event) =>
-                        onValueChange(fieldKey, event.target.value)
-                    }
-                    className="h-10 w-full rounded-[10px] border border-[#d1d5dc] px-3 text-sm outline-none focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/10"
-                />
+                <PARValidationField
+                    issues={parIssues}
+                    path={`extractedMetadata.${fieldKey}`}
+                >
+                    <input
+                        aria-label={metadataFieldLabels[fieldKey]}
+                        data-validation-field={
+                            isRequired ? 'extractedMetadata' : undefined
+                        }
+                        value={getValue(metadata, fieldKey)}
+                        onChange={(event) =>
+                            onValueChange(fieldKey, event.target.value)
+                        }
+                        className="h-10 w-full rounded-[10px] border border-[#d1d5dc] px-3 text-sm outline-none focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/10"
+                    />
+                </PARValidationField>
             ) : (
-                <textarea
-                    data-validation-field={
-                        isRequired ? 'extractedMetadata' : undefined
-                    }
-                    value={getValue(metadata, fieldKey)}
-                    onChange={(event) =>
-                        onValueChange(fieldKey, event.target.value)
-                    }
-                    rows={fieldKey === 'title' ? 2 : 4}
-                    className="w-full rounded-[10px] border border-[#d1d5dc] px-3 py-2 text-sm outline-none focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/10"
-                />
+                <PARValidationField
+                    issues={parIssues}
+                    path={`extractedMetadata.${fieldKey}`}
+                >
+                    <textarea
+                        aria-label={metadataFieldLabels[fieldKey]}
+                        data-validation-field={
+                            isRequired ? 'extractedMetadata' : undefined
+                        }
+                        value={getValue(metadata, fieldKey)}
+                        onChange={(event) =>
+                            onValueChange(fieldKey, event.target.value)
+                        }
+                        rows={fieldKey === 'title' ? 2 : 4}
+                        className="w-full rounded-[10px] border border-[#d1d5dc] px-3 py-2 text-sm outline-none focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/10"
+                    />
+                </PARValidationField>
             )}
         </section>
     );

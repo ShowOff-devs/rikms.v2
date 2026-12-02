@@ -29,10 +29,14 @@ import {
     repositoryAccessTypeLabels,
     repositoryStatusLabels,
 } from '@/data/repository-display';
+import { newPARCreationKey } from '@/features/reports/par/retry';
 import { useSmartSync } from '@/hooks/use-smart-sync';
 import { getAgencyAiResults } from '@/lib/agency/agency-ai-results-service';
 import type { AgencyAiResults } from '@/lib/agency/agency-ai-results-service';
-import { getAgencyResearch } from '@/lib/agency/agency-research-service';
+import {
+    getAgencyResearch,
+    replacePARMainPdf,
+} from '@/lib/agency/agency-research-service';
 import type {
     AgencyResearchHighlight,
     AgencyResearchRecord,
@@ -57,6 +61,7 @@ import {
     submitReport,
     uploadReportFile,
     uploadReportHighlightFile,
+    verifiedPARAnalysisFromResults,
 } from '@/lib/upload/services/report-upload-service';
 import type { ReportPersistenceOverrides } from '@/lib/upload/services/report-upload-service';
 import type { RepositoryAccessType, RepositoryItem } from '@/types/repository';
@@ -436,6 +441,21 @@ export function ReportEditPage({
 
             if (currentVersionSaved) {
                 hydrate(saved);
+            } else if (documentType === 'project-accomplishment' && !submit) {
+                setForm((current) =>
+                    current && current.details.researchId === String(saved.id)
+                        ? {
+                              ...current,
+                              details: {
+                                  ...current.details,
+                                  serverDraftVersion:
+                                      saved.report_detail?.draft_version ??
+                                      null,
+                                  serverUpdatedAt: saved.updated_at ?? null,
+                              },
+                          }
+                        : current,
+                );
             }
 
             const nextItem = await getRepositoryItemById(repositoryId);
@@ -481,7 +501,29 @@ export function ReportEditPage({
         );
 
         try {
-            await uploadReportFile(repositoryId, file, documentType);
+            const version =
+                documentType === 'project-accomplishment'
+                    ? (form?.details.serverDraftVersion ?? 0)
+                    : undefined;
+
+            if (version !== undefined && form?.details.uploadedFileId) {
+                await replacePARMainPdf(
+                    repositoryId,
+                    file,
+                    version,
+                    Number(form.details.uploadedFileId),
+                    newPARCreationKey(),
+                );
+            } else {
+                await uploadReportFile(
+                    repositoryId,
+                    file,
+                    documentType,
+                    version,
+                    version === undefined ? undefined : newPARCreationKey(),
+                );
+            }
+
             await reload();
             toast.update(uploadToastId, {
                 type: 'success',
@@ -543,7 +585,21 @@ export function ReportEditPage({
                 throw new Error('Unable to save the highlight.');
             }
 
-            await uploadReportHighlightFile(repositoryId, highlight.id, file);
+            const version =
+                documentType === 'project-accomplishment'
+                    ? (saved.report_detail?.draft_version ?? 0)
+                    : undefined;
+
+            if (version !== undefined) {
+                hydrate(saved);
+            }
+
+            await uploadReportHighlightFile(
+                repositoryId,
+                highlight.id,
+                file,
+                version,
+            );
             await reload();
             setDirty(false);
             toast.update(uploadToastId, {
@@ -574,7 +630,13 @@ export function ReportEditPage({
         const removeToastId = toast.loading('Removing supporting file');
 
         try {
-            await removeReportFile(repositoryId, fileId);
+            await removeReportFile(
+                repositoryId,
+                fileId,
+                documentType === 'project-accomplishment'
+                    ? (form?.details.serverDraftVersion ?? 0)
+                    : undefined,
+            );
             await reload();
             toast.update(removeToastId, {
                 type: 'success',
@@ -614,7 +676,14 @@ export function ReportEditPage({
         setFileBusy(true);
 
         try {
-            await uploadReportHighlightFile(repositoryId, highlight.id, file);
+            await uploadReportHighlightFile(
+                repositoryId,
+                highlight.id,
+                file,
+                documentType === 'project-accomplishment'
+                    ? (form?.details.serverDraftVersion ?? 0)
+                    : undefined,
+            );
             await reload();
             setMessage('Supporting file uploaded securely.');
         } catch (error) {
@@ -663,7 +732,14 @@ export function ReportEditPage({
         }
     };
 
-    const suggestions = metadataSuggestions(aiResults);
+    const parAnalysis =
+        documentType === 'project-accomplishment' && aiResults && form
+            ? verifiedPARAnalysisFromResults(form.details, aiResults)
+            : null;
+    const suggestions =
+        documentType === 'project-accomplishment'
+            ? (parAnalysis?.suggestions ?? {})
+            : metadataSuggestions(aiResults);
     const processingStatus =
         aiResults?.ai_metadata.processing_status ??
         aiResults?.ai_metadata.status ??
@@ -776,6 +852,9 @@ export function ReportEditPage({
                                         <MetadataSection
                                             data={form}
                                             suggestions={suggestions}
+                                            suggestionSource={
+                                                parAnalysis ?? undefined
+                                            }
                                             processingStatus={processingStatus}
                                             disabled={!editable}
                                             onChange={change}

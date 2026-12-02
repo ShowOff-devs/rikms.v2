@@ -376,7 +376,7 @@ test('malware scanner failures fail closed and do not promote the upload', funct
     $this->actingAs($user)->postJson("/api/agency/research/{$research->id}/files", [
         'file' => testPdfUpload('scanner-failure.pdf', 64),
     ])->assertUnprocessable()
-        ->assertJsonPath('message', 'The uploaded file could not be accepted because it failed the document safety check.');
+        ->assertJsonPath('message', 'The document safety scanner is temporarily unavailable. Try again later.');
 
     expect(ResearchFile::query()->where('agency_id', $agency->id)->count())->toBe(0)
         ->and(Storage::disk('local')->allFiles())->toBe([]);
@@ -402,7 +402,7 @@ test('scanner timeout fails closed with a safe response and sanitized log', func
     $this->actingAs($user)->postJson("/api/agency/research/{$research->id}/files", [
         'file' => testPdfUpload('scanner-timeout.pdf', 64),
     ])->assertUnprocessable()
-        ->assertJsonPath('message', 'The uploaded file could not be accepted because it failed the document safety check.');
+        ->assertJsonPath('message', 'The document safety scan timed out. Try again.');
 
     expect(ResearchFile::query()->where('agency_id', $agency->id)->count())->toBe(0)
         ->and(Storage::disk('local')->allFiles())->toBe([]);
@@ -427,7 +427,7 @@ test('malformed scanner response fails closed', function () {
     $this->actingAs($user)->postJson("/api/agency/research/{$research->id}/files", [
         'file' => testPdfUpload('malformed-response.pdf', 64),
     ])->assertUnprocessable()
-        ->assertJsonPath('message', 'The uploaded file could not be accepted because it failed the document safety check.');
+        ->assertJsonPath('message', 'The document safety scanner returned an invalid response. Try again later.');
 
     expect(ResearchFile::query()->where('agency_id', $agency->id)->count())->toBe(0)
         ->and(Storage::disk('local')->allFiles())->toBe([]);
@@ -484,7 +484,7 @@ test('failed promotion returns a safe error and cleans quarantine', function () 
     Bus::fake();
     Storage::fake('local');
     $storage = Mockery::mock(QuarantinedUploadStorage::class);
-    $storage->shouldReceive('promote')->once()->andReturnFalse();
+    $storage->shouldReceive('promoteScanned')->once()->andReturnFalse();
     $storage->shouldReceive('cleanup')->once()->andReturnTrue();
     $this->app->instance(QuarantinedUploadStorage::class, $storage);
     [$agency, $user, $research] = pilotUploadContext('pilot-upload-promotion-failure');

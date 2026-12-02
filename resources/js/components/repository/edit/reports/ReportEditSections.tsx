@@ -25,6 +25,7 @@ import {
 } from '@/lib/upload/report-workflow';
 import { cn } from '@/lib/utils';
 import type {
+    ReportAIMetadataData,
     ReportAIMetadataFields,
     ReportMetadataKey,
     ReportWorkflowData,
@@ -370,17 +371,26 @@ function KeywordEditor({
 export function MetadataSection({
     data,
     suggestions,
+    suggestionSource,
     processingStatus,
     disabled,
     onChange,
 }: {
     data: ReportWorkflowData;
     suggestions: Partial<ReportAIMetadataFields>;
+    suggestionSource?: Pick<
+        ReportAIMetadataData,
+        'analysisSourceFileId' | 'analysisSourceChecksum' | 'aiAcceptedFields'
+    >;
     processingStatus: string;
     disabled: boolean;
     onChange: (data: ReportWorkflowData) => void;
 }) {
-    const updateField = (key: ReportMetadataKey, rawValue: string) => {
+    const updateField = (
+        key: ReportMetadataKey,
+        rawValue: string,
+        copySuggestion = false,
+    ) => {
         const value =
             key === 'keywords' || key === 'authors'
                 ? rawValue
@@ -390,11 +400,22 @@ export function MetadataSection({
                 : rawValue;
         const extractedMetadata = {
             ...data.aiMetadata.extractedMetadata,
+            ...(data.documentType === 'project-accomplishment'
+                ? {
+                      title: data.details.reportTitle,
+                      abstract: data.details.reportDescription,
+                  }
+                : {}),
             [key]: value,
         };
-        const userEditedFields = data.aiMetadata.userEditedFields.includes(key)
-            ? data.aiMetadata.userEditedFields
-            : [...data.aiMetadata.userEditedFields, key];
+        const userEditedFields =
+            copySuggestion && suggestionSource
+                ? data.aiMetadata.userEditedFields.filter(
+                      (field) => field !== key,
+                  )
+                : data.aiMetadata.userEditedFields.includes(key)
+                  ? data.aiMetadata.userEditedFields
+                  : [...data.aiMetadata.userEditedFields, key];
         const next = {
             ...data,
             aiMetadata: {
@@ -402,6 +423,25 @@ export function MetadataSection({
                 extractedMetadata,
                 userEditedFields,
                 metadataValidated: true,
+                aiGeneratedFields:
+                    copySuggestion && suggestionSource
+                        ? [
+                              ...new Set([
+                                  ...data.aiMetadata.aiGeneratedFields,
+                                  key,
+                              ]),
+                          ]
+                        : data.aiMetadata.aiGeneratedFields.filter(
+                              (field) => field !== key,
+                          ),
+                ...(copySuggestion && suggestionSource
+                    ? {
+                          analysisSourceFileId:
+                              suggestionSource.analysisSourceFileId,
+                          analysisSourceChecksum:
+                              suggestionSource.analysisSourceChecksum,
+                      }
+                    : {}),
             },
         };
 
@@ -443,10 +483,25 @@ export function MetadataSection({
                     ? suggestion.join(', ')
                     : (suggestion ?? '');
                 const current = metadataText(
-                    data.aiMetadata.extractedMetadata,
+                    data.documentType === 'project-accomplishment'
+                        ? {
+                              ...data.aiMetadata.extractedMetadata,
+                              title: data.details.reportTitle,
+                              abstract: data.details.reportDescription,
+                          }
+                        : data.aiMetadata.extractedMetadata,
                     key,
                 );
                 const isLong = !['title', 'keywords', 'authors'].includes(key);
+                const source = data.aiMetadata.userEditedFields.includes(key)
+                    ? 'Manually edited'
+                    : data.aiMetadata.aiGeneratedFields.includes(key)
+                      ? 'Copied AI suggestion'
+                      : suggestionSource?.aiAcceptedFields?.includes(key)
+                        ? 'Accepted AI suggestion'
+                        : current.trim()
+                          ? 'Previously saved'
+                          : 'Empty';
 
                 return (
                     <div
@@ -456,6 +511,12 @@ export function MetadataSection({
                         <div className="flex flex-wrap items-center justify-between gap-2">
                             <label className="text-sm font-bold text-[#101828]">
                                 {metadataFieldLabels[key]}
+                                {data.documentType ===
+                                    'project-accomplishment' && (
+                                    <span className="ml-2 text-xs font-normal text-[#4a5565]">
+                                        {source}
+                                    </span>
+                                )}
                             </label>
                             <label className="flex items-center gap-2 text-xs font-semibold text-[#4a5565]">
                                 <input
@@ -509,11 +570,13 @@ export function MetadataSection({
                                     type="button"
                                     disabled={disabled}
                                     onClick={() =>
-                                        updateField(key, suggestionText)
+                                        updateField(key, suggestionText, true)
                                     }
                                     className="shrink-0 text-xs font-bold text-[#6d28d9] disabled:opacity-50"
                                 >
-                                    Apply suggestion
+                                    {suggestionSource
+                                        ? 'Copy suggestion'
+                                        : 'Apply suggestion'}
                                 </button>
                             </div>
                         ) : null}

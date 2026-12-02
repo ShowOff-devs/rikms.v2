@@ -8,6 +8,7 @@ type UploadStepperProps = {
     completedStepIds?: UploadStepId[];
     lockedStepIds?: UploadStepId[];
     invalidStepIds?: UploadStepId[];
+    validationCounts?: Partial<Record<UploadStepId, number>>;
     onStepSelect: (stepId: UploadStepId) => void;
 };
 
@@ -17,6 +18,7 @@ export default function UploadStepper({
     completedStepIds = [],
     lockedStepIds = [],
     invalidStepIds = [],
+    validationCounts,
     onStepSelect,
 }: UploadStepperProps) {
     return (
@@ -29,7 +31,9 @@ export default function UploadStepper({
                     const isComplete = completedStepIds.includes(step.id);
                     const isActive = step.id === activeStepId;
                     const isLocked = lockedStepIds.includes(step.id);
-                    const isInvalid = invalidStepIds.includes(step.id);
+                    const count = validationCounts?.[step.id] ?? 0;
+                    const isInvalid =
+                        count > 0 || invalidStepIds.includes(step.id);
                     const canSelect =
                         !isLocked && (isActive || isComplete || isInvalid);
 
@@ -79,6 +83,16 @@ export default function UploadStepper({
                                     )}
                                 >
                                     {step.title}
+                                    {count > 0 && (
+                                        <span className="ml-1">
+                                            ({count}
+                                            <span className="sr-only">
+                                                {' '}
+                                                invalid fields
+                                            </span>
+                                            )
+                                        </span>
+                                    )}
                                 </span>
                             </button>
 
