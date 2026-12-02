@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\AccessRequest;
 use App\Models\Research;
 use App\Models\ResearchAnalyticsEvent;
+use App\Models\ResearchFile;
+use App\Services\Reports\DocumentTypeResolver;
 use App\Support\ApiResponse;
 use App\Support\CsvExport;
 use Dompdf\Dompdf;
@@ -29,6 +31,8 @@ class AgencyAnalyticsController extends Controller
     private const PDF_RECORD_LIMIT = 500;
 
     private ?array $cachedFilterOptions = null;
+
+    private array $legacyDocumentTypes = [];
 
     public function show(Request $request): JsonResponse
     {
@@ -160,7 +164,7 @@ class AgencyAnalyticsController extends Controller
 
         $this->ensureDashboardLimit($records);
 
-        return $this->applyDocumentTypeFilter($records, $filters);
+        return $records;
     }
 
     private function filteredResearchQuery(Request $request, array $filters): Builder
@@ -182,32 +186,70 @@ class AgencyAnalyticsController extends Controller
             ->when($filters['sdg'] !== 'all', function ($query) use ($filters): void {
                 $query->whereJsonContains('sdgs', $filters['sdg']);
             })
-            ->latest();
+            ->when($filters['documentType'] !== 'all', fn (Builder $query) => $this->applyDocumentTypeFilter($query, $filters['documentType']))
+            ->latest()
+            ->orderByDesc('id');
     }
 
-    private function applyDocumentTypeFilter(Collection $records, array $filters): Collection
+    private function applyDocumentTypeFilter(Builder $query, string $label): void
     {
+        $resolver = app(DocumentTypeResolver::class);
+        $type = match ($label) {
+            'Terminal Report' => 'terminal-report',
+            'Project Accomplishment Report' => 'project-accomplishment',
+            'Unclassified' => null,
+            default => 'research-study',
+        };
 
-        if ($filters['documentType'] === 'all') {
-            return $records;
+        $legacyTypes = array_map('strval', array_keys($this->legacyDocumentTypes[$label] ?? []));
+
+        if ($type !== 'research-study' && $legacyTypes === []) {
+            $resolver->constrain($query, $type);
+
+            return;
         }
 
-        $documentType = (string) $filters['documentType'];
+        $column = $query->getConnection()->getDriverName() === 'mysql' ? 'BINARY file_type' : 'file_type';
+        $latestFile = ResearchFile::query()->selectRaw($column)
+            ->whereColumn('research_id', 'research.id')
+            ->where('status', 'active')->whereNull('archived_at')
+            ->whereRaw("$column NOT IN (?, ?, ?)", ['', '0', 'report-highlight-supporting'])
+            ->orderByDesc('uploaded_at')->orderByDesc('id')->limit(1);
+        $sql = 'COALESCE(('.$latestFile->toSql().'), ?)';
+        $bindings = [...$latestFile->getBindings(), ''];
 
-        return $records
-            ->filter(fn (Research $research): bool => $this->documentType($research) === $documentType)
-            ->values();
+        if ($label === 'Research Study') {
+            $legacyTypes = [...$legacyTypes, '', 'research', 'research-study', 'research_document'];
+        }
+
+        $filterLegacyFile = fn (Builder $legacy) => $legacy->whereRaw(
+            "$sql IN (".implode(', ', array_fill(0, count($legacyTypes), '?')).')',
+            [...$bindings, ...$legacyTypes],
+        );
+
+        if ($label === 'Research Study') {
+            $resolver->constrain($query, $type, $filterLegacyFile);
+
+            return;
+        }
+
+        $query->where(function (Builder $matches) use ($type, $resolver, $filterLegacyFile): void {
+            if ($type !== 'research-study') {
+                $resolver->constrain($matches, $type);
+            }
+
+            $matches->orWhere(function (Builder $legacy) use ($resolver, $filterLegacyFile): void {
+                $legacy->whereNull('research.document_type');
+                $resolver->constrain($legacy, 'research-study', $filterLegacyFile);
+            });
+        });
     }
 
     private function lazyFilteredResearch(Request $request, array $filters): LazyCollection
     {
-        $documentType = (string) $filters['documentType'];
-
         return $this->filteredResearchQuery($request, $filters)
             ->reorder('id')
-            ->lazyById(250)
-            ->filter(fn (Research $research): bool => $documentType === 'all'
-                || $this->documentType($research) === $documentType);
+            ->lazyById(250);
     }
 
     private function ensureDashboardLimit(Collection $records): void
@@ -389,19 +431,21 @@ class AgencyAnalyticsController extends Controller
         $accessTypes = [];
 
         $records = Research::query()
+            ->select('id', 'publication_year', 'document_type', 'category', 'sdgs', 'access_level', 'external_url')
             ->where('agency_id', $request->user()->agency_id)
             ->whereNull('archived_at')
             ->whereNull('superseded_by_id')
             ->whereNotIn('status', ['archived', 'superseded'])
             ->with([
                 'files' => fn ($query) => $query
+                    ->select('id', 'research_id', 'file_type', 'status', 'archived_at', 'uploaded_at')
                     ->whereNull('archived_at')
                     ->where('status', 'active')
                     ->orderByDesc('uploaded_at')
                     ->orderByDesc('id'),
             ])
             ->reorder('id')
-            ->lazyById(250);
+            ->lazyById(500);
 
         foreach ($records as $research) {
             if ($research->publication_year !== null) {
@@ -467,26 +511,28 @@ class AgencyAnalyticsController extends Controller
 
     private function documentType(Research $research): string
     {
-        $category = str((string) $research->category)->lower()->toString();
+        $inspection = app(DocumentTypeResolver::class)->inspect($research);
+        $documentType = $inspection['document_type'];
 
-        if (str_contains($category, 'terminal report')) {
-            return 'Terminal Report';
+        if ($documentType === 'research-study' && $inspection['source'] === 'legacy-default') {
+            $legacyFileType = $research->files
+                ->pluck('file_type')
+                ->filter()
+                ->first(fn (string $type): bool => $type !== 'report-highlight-supporting');
+
+            if (! in_array($legacyFileType, [null, 'research', 'research-study', 'research_document'], true)) {
+                $label = str((string) $legacyFileType)->replace(['-', '_'], ' ')->headline()->toString();
+                $this->legacyDocumentTypes[$label][$legacyFileType] = true;
+
+                return $label;
+            }
         }
 
-        if (str_contains($category, 'project accomplishment')) {
-            return 'Project Accomplishment Report';
-        }
-
-        $fileType = $research->files
-            ->pluck('file_type')
-            ->filter()
-            ->first(fn (string $type): bool => $type !== 'report-highlight-supporting');
-
-        return match ($fileType) {
-            null, 'research', 'research-study', 'research_document' => 'Research Study',
+        return match ($documentType) {
             'terminal-report' => 'Terminal Report',
-            'project-accomplishment', 'project-accomplishment-report' => 'Project Accomplishment Report',
-            default => str($fileType)->replace(['-', '_'], ' ')->headline()->toString(),
+            'project-accomplishment' => 'Project Accomplishment Report',
+            'research-study' => 'Research Study',
+            default => 'Unclassified',
         };
     }
 

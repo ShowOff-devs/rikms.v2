@@ -127,6 +127,10 @@ class AdminProjectReportAnalyticsController extends Controller
             'agency:id,name,short_name',
             'reportDetail',
             'performanceItems',
+            'projectReportSeries.project:id,agency_id,project_code,title',
+            'parIssues',
+            'parCorrectiveActions',
+            'parNextPeriodActivities',
             'files' => fn ($query) => $query
                 ->select('id', 'research_id', 'file_type', 'status', 'archived_at')
                 ->whereNull('archived_at')

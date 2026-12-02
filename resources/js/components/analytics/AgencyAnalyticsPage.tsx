@@ -166,10 +166,12 @@ export function AgencyAnalyticsPage() {
             if (result.success) {
                 setFeedback(`${result.fileName} is ready for download.`);
             }
-        } catch {
+        } catch (error) {
             setIsExportOpen(false);
             setFeedback(
-                'Unable to export repository analytics. Please try again.',
+                error instanceof Error
+                    ? error.message
+                    : 'Unable to export repository analytics. Please try again.',
             );
             setFeedbackIsError(true);
         } finally {

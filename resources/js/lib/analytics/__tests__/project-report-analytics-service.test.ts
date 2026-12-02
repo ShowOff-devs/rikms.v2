@@ -25,6 +25,22 @@ describe('project report analytics navigation state', () => {
         });
     });
 
+    it('persists project, reporting-date, and counting filters', () => {
+        expect(
+            projectReportStateFromSearch(
+                '?view=project-reports&project_id=12&period_date_from=2026-01-01&period_date_to=2026-03-31&count_mode=logical',
+            ),
+        ).toEqual({
+            filters: {
+                project_id: '12',
+                period_date_from: '2026-01-01',
+                period_date_to: '2026-03-31',
+                count_mode: 'logical',
+            },
+            page: 1,
+        });
+    });
+
     it('builds an analytics URL without empty or all-value filters', () => {
         expect(
             projectReportAnalyticsPath(

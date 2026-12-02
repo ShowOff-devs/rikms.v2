@@ -1,4 +1,4 @@
-import { fetchApi } from '@/lib/api-client';
+import { fetchApi, rateLimitMessage } from '@/lib/api-client';
 import { downloadResponseFile } from '@/lib/download-file';
 import type {
     ProjectReportAgencyComparison,
@@ -24,6 +24,10 @@ const persistedFilterKeys: (keyof ProjectReportAnalyticsFilters)[] = [
     'funding_source',
     'date_from',
     'date_to',
+    'period_date_from',
+    'period_date_to',
+    'project_id',
+    'count_mode',
 ];
 
 type RecordsOptions = {
@@ -363,7 +367,11 @@ export async function exportAgencyProjectReportAnalytics(
     );
 
     if (!response.ok) {
-        throw new Error('Unable to export agency project report analytics.');
+        throw new Error(
+            response.status === 429
+                ? rateLimitMessage(response, 'Too many export requests.')
+                : 'Unable to export agency project report analytics.',
+        );
     }
 
     return downloadResponseFile(

@@ -13,6 +13,7 @@ import {
     WalletCards,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { PARMonitoringAnalyticsPanel } from '@/components/analytics/PARMonitoringAnalyticsPanel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -42,6 +43,7 @@ import type {
     ProjectReportStatusAnalytics,
     ProjectReportSummary,
     ProjectReportWorkflowStatus,
+    PARMonitoringAnalytics,
     ReportCompletenessClassification,
 } from '@/types/project-report-analytics';
 
@@ -99,12 +101,16 @@ const initialFilters: ProjectReportAnalyticsFilters = {
     funding_source: '',
     date_from: '',
     date_to: '',
+    period_date_from: '',
+    period_date_to: '',
+    count_mode: 'versions',
 };
 
 type ProjectReportAnalyticsState = {
     summary: ProjectReportSummary;
     status: ProjectReportStatusAnalytics;
     budget: ProjectReportBudgetAnalytics;
+    monitoring: PARMonitoringAnalytics;
 };
 
 type ProjectReportRecordsState = {
@@ -334,9 +340,11 @@ export function ProjectReportAnalyticsSection() {
                 format,
             );
             setExportMessage(`${result.fileName} is ready.`);
-        } catch {
+        } catch (error) {
             setExportMessage(
-                'Project report analytics could not be exported. Please try again.',
+                error instanceof Error
+                    ? error.message
+                    : 'Project report analytics could not be exported. Please try again.',
             );
         } finally {
             setExportingFormat(null);
@@ -458,6 +466,10 @@ export function ProjectReportAnalyticsSection() {
                         <BudgetAnalyticsPanel budget={analytics.budget} />
                     </section>
 
+                    <PARMonitoringAnalyticsPanel
+                        monitoring={analytics.monitoring}
+                    />
+
                     {isRecordsLoading ? (
                         <Skeleton className="h-[420px] rounded-[14px]" />
                     ) : recordsError ? (
@@ -523,7 +535,7 @@ function ProjectReportFilters({
                 />
                 <FilterInput
                     id="publication_year"
-                    label="Publication Year"
+                    label="Reporting Year"
                     type="number"
                     min="1900"
                     max="2100"
@@ -601,6 +613,44 @@ function ProjectReportFilters({
                     type="date"
                     value={filters.date_to ?? ''}
                     onChange={(value) => onFilterChange('date_to', value)}
+                />
+                <FilterInput
+                    id="project_id"
+                    label="Project ID"
+                    type="number"
+                    value={filters.project_id ?? ''}
+                    onChange={(value) => onFilterChange('project_id', value)}
+                />
+                <FilterInput
+                    id="period_date_from"
+                    label="Reporting Period From"
+                    type="date"
+                    value={filters.period_date_from ?? ''}
+                    onChange={(value) =>
+                        onFilterChange('period_date_from', value)
+                    }
+                />
+                <FilterInput
+                    id="period_date_to"
+                    label="Reporting Period To"
+                    type="date"
+                    value={filters.period_date_to ?? ''}
+                    onChange={(value) =>
+                        onFilterChange('period_date_to', value)
+                    }
+                />
+                <FilterSelect
+                    id="count_mode"
+                    label="Count Basis"
+                    placeholder="Research versions"
+                    value={filters.count_mode ?? 'versions'}
+                    options={['versions', 'logical']}
+                    format={(value) =>
+                        value === 'logical'
+                            ? 'Logical report series'
+                            : 'Research versions'
+                    }
+                    onChange={(value) => onFilterChange('count_mode', value)}
                 />
             </div>
 
@@ -709,8 +759,13 @@ function ProjectReportSummaryCards({
     const cards = [
         {
             id: 'total',
-            label: 'Total Reports',
-            value: formatNumber(summary.total_reports),
+            label:
+                summary.count_mode === 'logical'
+                    ? 'Logical Reports'
+                    : 'Research Versions',
+            value: formatNumber(
+                summary.counted_reports ?? summary.total_reports,
+            ),
             icon: FileText,
             tone: 'bg-[#eff6ff] text-[#1e3a8a]',
         },

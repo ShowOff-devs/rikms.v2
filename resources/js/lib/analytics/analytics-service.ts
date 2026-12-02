@@ -1,4 +1,4 @@
-import { fetchApi } from '@/lib/api-client';
+import { fetchApi, rateLimitMessage } from '@/lib/api-client';
 import { downloadResponseFile } from '@/lib/download-file';
 import type {
     AccessRequestBreakdown,
@@ -107,7 +107,11 @@ export async function exportAgencyAnalyticsReport(
     });
 
     if (!response.ok) {
-        throw new Error('Unable to export agency analytics report.');
+        throw new Error(
+            response.status === 429
+                ? rateLimitMessage(response, 'Too many export requests.')
+                : 'Unable to export agency analytics report.',
+        );
     }
 
     const { fileName } = await downloadResponseFile(

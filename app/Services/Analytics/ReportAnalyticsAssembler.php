@@ -7,8 +7,8 @@ use App\Models\Research;
 class ReportAnalyticsAssembler
 {
     public function __construct(
-        private readonly ReportTypeResolver $reportTypeResolver = new ReportTypeResolver,
-        private readonly ReportCompletenessService $completeness = new ReportCompletenessService,
+        private readonly ReportTypeResolver $reportTypeResolver,
+        private readonly ReportCompletenessService $completeness,
         private readonly BudgetUtilizationService $budget = new BudgetUtilizationService,
         private readonly ProjectAccomplishmentService $accomplishment = new ProjectAccomplishmentService,
     ) {}

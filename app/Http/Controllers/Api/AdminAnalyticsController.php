@@ -11,9 +11,11 @@ use App\Models\ResearchAnalyticsEvent;
 use App\Models\ResearchFile;
 use App\Models\SecurityEvent;
 use App\Models\User;
+use App\Services\Reports\DocumentTypeResolver;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
 use App\Support\CsvExport;
+use App\Support\DocumentTypes;
 use Dompdf\Dompdf;
 use Dompdf\Options;
 use Illuminate\Database\Eloquent\Builder;
@@ -502,24 +504,8 @@ class AdminAnalyticsController extends Controller
 
     private function applyResearchDocumentTypeFilter(Builder $query, string $documentType): void
     {
-        if (in_array($documentType, ['terminal-report', 'project-accomplishment'], true)) {
-            $query->where(function (Builder $query) use ($documentType): void {
-                $query->whereHas('files', fn (Builder $query) => $query->where('file_type', $documentType)->where('status', '!=', 'deleted')->whereNull('archived_at'))
-                    ->orWhere('category', 'like', $documentType === 'terminal-report' ? '%terminal report%' : '%project accomplishment%');
-            });
-
-            return;
-        }
-
-        if ($documentType === 'research-study') {
-            $query->whereDoesntHave('files', fn (Builder $query) => $query->whereIn('file_type', ['terminal-report', 'project-accomplishment'])->where('status', '!=', 'deleted')->whereNull('archived_at'))
-                ->where(function (Builder $query): void {
-                    $query->whereNull('category')
-                        ->orWhere(function (Builder $query): void {
-                            $query->where('category', 'not like', '%terminal report%')
-                                ->where('category', 'not like', '%project accomplishment%');
-                        });
-                });
+        if (in_array($documentType, DocumentTypes::ALL, true)) {
+            app(DocumentTypeResolver::class)->constrain($query, $documentType);
 
             return;
         }

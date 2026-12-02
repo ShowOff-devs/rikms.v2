@@ -35,4 +35,5 @@ class ProjectReportAnalyticsRecordResource extends JsonResource
             'accomplishment' => $analytics['accomplishment'],
         ];
     }
+
 }
