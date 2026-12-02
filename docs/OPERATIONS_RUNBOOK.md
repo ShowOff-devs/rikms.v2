@@ -10,9 +10,9 @@ No global percentage gate is enabled yet. Record several successful main-branch 
 
 ## Queue contract
 
-The worker has a 120-second execution timeout. `DB_QUEUE_RETRY_AFTER` or `REDIS_QUEUE_RETRY_AFTER`, according to the selected driver, must remain longer than the worker timeout to prevent a second worker from acquiring a still-running job. Metadata and SDG jobs use three attempts with 10, 30, and 60-second backoff. PDF parsing uses one 120-second attempt because parser failures are recorded as terminal results. Access-decision mail notifications use three attempts, a 60-second timeout, and the same bounded backoff.
+The worker has a 120-second execution timeout. `DB_QUEUE_RETRY_AFTER` or `REDIS_QUEUE_RETRY_AFTER`, according to the selected driver, must remain longer than the worker timeout to prevent a second worker from acquiring a still-running job. The project default of 180 seconds provides a 60-second margin. PDF parsing, metadata extraction, and SDG classification each use three attempts with 10, 30, and 60-second backoff for transient failures. Permanent authority, stale-file, invalid-file, and missing-prerequisite failures terminate immediately and prevent downstream chain stages. Access-decision mail notifications use three attempts, a 60-second timeout, and the same bounded backoff.
 
-Handled provider/application failures are written as explicit failed pipeline results and are not retried blindly. Unhandled queue failures are stored through `QUEUE_FAILED_DRIVER=database-uuids` in `failed_jobs`.
+The AI chain runs on the database connection and dedicated `ai-processing` queue in this order: PDF parsing, metadata extraction, then SDG classification. Each stage revalidates the authoritative file identity before work begins. Exhausted failures are stored through `QUEUE_FAILED_DRIVER=database-uuids` in `failed_jobs`, while safe run progress is stored in existing research-file metadata.
 
 Install the examples from `deploy/systemd` after adjusting the deployment path and service account:
 
@@ -31,7 +31,7 @@ php artisan queue:restart
 sudo systemctl reload-or-restart rikms-queue.service
 ```
 
-The worker prioritizes the lightweight `health` queue and then processes the application `default` queue. It receives `SIGTERM`, has 130 seconds to finish its current 120-second job, and is recycled after one hour to pick up code and release memory. The scheduler timer invokes `schedule:run` every minute. Laravel monitors both database queues every minute, schedules the opted-in agency weekly digest on Monday, and schedules the opted-in monthly analytics report on the first day of each month. All scheduled jobs use overlap prevention; agency emails also use a single-server lock.
+The worker prioritizes the lightweight `health` queue, then `ai-processing`, then the application `default` queue. It receives `SIGTERM`, has 130 seconds to finish its current 120-second job, and is recycled after one hour to pick up code and release memory. The scheduler timer invokes `schedule:run` every minute. Laravel monitors database queues every minute, schedules the opted-in agency weekly digest on Monday, and schedules the opted-in monthly analytics report on the first day of each month. All scheduled jobs use overlap prevention; agency emails also use a single-server lock.
 
 Every scheduler invocation records a scheduler heartbeat and queues a lightweight worker-heartbeat job. A fresh scheduler heartbeat proves that `schedule:run` is executing; a fresh worker heartbeat proves that the database worker consumed a recently queued job. Both default to stale after 300 seconds. Verify them without exposing application data:
 
@@ -103,4 +103,4 @@ php artisan rikms:storage-reconcile
 
 It reports missing research objects, unreferenced private objects, abandoned quarantine objects, orphaned MongoDB AI results, and AI status mismatches. Repair is deliberately fail-closed. Review the dry-run output first, set `STORAGE_RECONCILIATION_REPAIR_ENABLED=true` for the maintenance window, then run `php artisan rikms:storage-reconcile --repair`. Disable repair again afterward. A repaired missing object is marked `missing`; it is never silently recreated or presented as downloadable.
 
-If an upload succeeded but queue dispatch failed, inspect queue/database health and the file's storage object, then requeue that single idempotent pipeline with `php artisan rikms:ai-requeue <research-file-id>`. Do not bulk requeue files without reviewing provider capacity and failure history.
+If an upload succeeded but queue dispatch failed, inspect queue/database health and the file's storage object. After the approved cutover and only when the file remains authoritative, an Agency Admin may initiate the run again through the Process AI action; the stable file/checksum identity prevents an active duplicate. For a row already present in `failed_jobs`, use `queue:retry <failed-job-uuid>` only after inspecting that exact payload and current authority. Do not bulk retry files or touch preserved recovery jobs.

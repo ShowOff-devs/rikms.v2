@@ -3,6 +3,7 @@
 use App\Models\Agency;
 use App\Models\ArchiveRecord;
 use App\Models\AuditLog;
+use App\Models\Permission;
 use App\Models\PlatformSetting;
 use App\Models\Research;
 use App\Models\ResearchFile;
@@ -44,6 +45,13 @@ function phase2FollowUpUser(Agency $agency): User
             'is_active' => true,
         ],
     );
+    foreach (['archive.manage', 'archive.restore'] as $permissionSlug) {
+        $permission = Permission::updateOrCreate(
+            ['slug' => $permissionSlug],
+            ['name' => $permissionSlug, 'module' => 'archive'],
+        );
+        $role->permissions()->syncWithoutDetaching([$permission->id]);
+    }
     $user->roles()->syncWithoutDetaching([
         $role->id => ['assigned_at' => now()],
     ]);
@@ -195,6 +203,8 @@ test('AI dispatch failure after commit retains the committed upload and its audi
     $research = phase2FollowUpResearch($agency, $user, 'ai-dispatch');
     $this->app->instance(AiPipelineDispatcher::class, new class extends AiPipelineDispatcher
     {
+        public function __construct() {}
+
         public function dispatch(ResearchFile $file): void
         {
             throw new RuntimeException('Forced AI dispatch failure after commit.');

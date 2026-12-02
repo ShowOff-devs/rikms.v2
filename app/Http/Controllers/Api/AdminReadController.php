@@ -90,11 +90,7 @@ class AdminReadController extends Controller
         $query = Agency::query()
             ->whereNull('archived_at')
             ->when($request->user()->adminAccessScope() === 'agency', fn (Builder $query) => $query->whereKey($request->user()->agency_id))
-            ->with(['users' => function ($query): void {
-                $query->where('role', 'agency_admin')
-                    ->orWhereHas('roles', fn (Builder $query) => $query->where('slug', 'agency_admin'))
-                    ->with('roles');
-            }])
+            ->with('agencyAdmins.roles')
             ->withCount('research')
             ->when($request->filled('status'), fn (Builder $query) => $query->where('status', $request->string('status')))
             ->when($request->filled('type'), function (Builder $query) use ($request): void {
@@ -162,7 +158,7 @@ class AdminReadController extends Controller
 
         return ApiResponse::success(
             'Admin agency detail retrieved.',
-            (new AgencyResource($agency->load(['users.roles'])->loadCount('research')))->resolve($request),
+            (new AgencyResource($agency->load('agencyAdmins.roles')->loadCount('research')))->resolve($request),
         );
     }
 
@@ -388,22 +384,34 @@ class AdminReadController extends Controller
     {
         if (in_array($documentType, ['terminal-report', 'project-accomplishment'], true)) {
             $query->where(function (Builder $query) use ($documentType): void {
-                $query->whereHas('files', fn (Builder $query) => $query->where('file_type', $documentType)->where('status', '!=', 'deleted')->whereNull('archived_at'))
-                    ->orWhere('category', 'like', $documentType === 'terminal-report' ? '%terminal report%' : '%project accomplishment%');
+                $query->where('document_type', $documentType)
+                    ->orWhere(function (Builder $query) use ($documentType): void {
+                        $query->whereNull('document_type')
+                            ->where(function (Builder $query) use ($documentType): void {
+                                $query->whereHas('files', fn (Builder $query) => $query->where('file_type', $documentType)->where('status', '!=', 'deleted')->whereNull('archived_at'))
+                                    ->orWhere('category', 'like', $documentType === 'terminal-report' ? '%terminal report%' : '%project accomplishment%');
+                            });
+                    });
             });
 
             return;
         }
 
         if ($documentType === 'research-study') {
-            $query->whereDoesntHave('files', fn (Builder $query) => $query->whereIn('file_type', ['terminal-report', 'project-accomplishment'])->where('status', '!=', 'deleted')->whereNull('archived_at'))
-                ->where(function (Builder $query): void {
-                    $query->whereNull('category')
-                        ->orWhere(function (Builder $query): void {
-                            $query->where('category', 'not like', '%terminal report%')
-                                ->where('category', 'not like', '%project accomplishment%');
-                        });
-                });
+            $query->where(function (Builder $query): void {
+                $query->where('document_type', 'research-study')
+                    ->orWhere(function (Builder $query): void {
+                        $query->whereNull('document_type')
+                            ->whereDoesntHave('files', fn (Builder $query) => $query->whereIn('file_type', ['terminal-report', 'project-accomplishment'])->where('status', '!=', 'deleted')->whereNull('archived_at'))
+                            ->where(function (Builder $query): void {
+                                $query->whereNull('category')
+                                    ->orWhere(function (Builder $query): void {
+                                        $query->where('category', 'not like', '%terminal report%')
+                                            ->where('category', 'not like', '%project accomplishment%');
+                                    });
+                            });
+                    });
+            });
         }
     }
 
@@ -434,15 +442,15 @@ class AdminReadController extends Controller
     public function accessRequests(Request $request): JsonResponse
     {
         $query = AccessRequest::query()
-            ->when($request->user()->adminAccessScope() === 'agency', fn (Builder $query) => $query->whereHas('research', fn (Builder $query) => $query->where('agency_id', $request->user()->agency_id)))
+            ->when($request->user()->adminAccessScope() === 'agency', fn (Builder $query) => $query
+                ->where('agency_id', $request->user()->agency_id)
+                ->whereHas('research', fn (Builder $query) => $query->where('agency_id', $request->user()->agency_id)))
             ->with(['research.agency', 'requester', 'reviewer'])
             ->when($request->filled('agency_id'), function (Builder $query) use ($request): void {
                 $agencyId = $request->integer('agency_id');
 
-                $query->where(function (Builder $query) use ($agencyId): void {
-                    $query->where('agency_id', $agencyId)
-                        ->orWhereHas('research', fn (Builder $query) => $query->where('agency_id', $agencyId));
-                });
+                $query->where('agency_id', $agencyId)
+                    ->whereHas('research', fn (Builder $query) => $query->where('agency_id', $agencyId));
             })
             ->when($request->filled('status'), fn (Builder $query) => $query->where('status', $request->string('status')))
             ->when($request->filled('research_id'), fn (Builder $query) => $query->where('research_id', $request->integer('research_id')))

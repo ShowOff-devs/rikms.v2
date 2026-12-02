@@ -537,6 +537,7 @@ test('agency admin can approve and deny pending access requests for own agency',
     $agency = createPhase3Agency('decision-agency');
     $user = createPhase3User('agency_admin', $agency);
     $research = createPhase3Research($agency, $user, 'published');
+    testRestrictedMainPdf($research);
     $approveRequest = AccessRequest::create([
         'research_id' => $research->id,
         'agency_id' => $agency->id,

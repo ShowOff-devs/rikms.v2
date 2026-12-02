@@ -82,6 +82,40 @@ test('legacy CSP reports are normalized without sensitive raw fields', function 
         ->not->toContain('private inline content');
 });
 
+test('same-origin browser CSP reports bypass CSRF without exempting normal API writes', function () {
+    $this->app->detectEnvironment(fn (): string => 'local');
+
+    $server = [
+        'CONTENT_TYPE' => 'application/csp-report',
+        'HTTP_ORIGIN' => 'http://localhost',
+        'HTTP_USER_AGENT' => 'Mozilla/5.0 Chrome/140.0 Safari/537.36',
+    ];
+
+    $this->call(
+        'POST',
+        '/api/security/csp-reports',
+        [],
+        [],
+        [],
+        $server,
+        json_encode(cspCollectorLegacyPayload(), JSON_THROW_ON_ERROR),
+    )->assertNoContent();
+
+    $this->call(
+        'POST',
+        '/api/agency/research',
+        [],
+        [],
+        [],
+        [
+            'CONTENT_TYPE' => 'application/json',
+            'HTTP_ACCEPT' => 'application/json',
+            'HTTP_ORIGIN' => 'http://localhost',
+        ],
+        json_encode(['title' => 'CSRF must still be required'], JSON_THROW_ON_ERROR),
+    )->assertStatus(419);
+});
+
 test('duplicate CSP violations are aggregated by fingerprint', function () {
     cspCollectorPost($this, cspCollectorLegacyPayload())->assertNoContent();
     cspCollectorPost($this, cspCollectorLegacyPayload())->assertNoContent();

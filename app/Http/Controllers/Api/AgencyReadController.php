@@ -17,6 +17,7 @@ use App\Models\ResearchFile;
 use App\Support\ApiResponse;
 use App\Support\Statuses;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -70,7 +71,14 @@ class AgencyReadController extends Controller
                     'count' => (int) $record->aggregate,
                 ]),
             'recent_research' => ResearchResource::collection(
-                (clone $researchQuery)->with(['agency', 'latestModerationDecision.reviewer', 'reportDetail', 'performanceItems', 'reportHighlights.files'])->latest()->limit(5)->get(),
+                (clone $researchQuery)->with([
+                    'agency',
+                    'latestModerationDecision.reviewer',
+                    'reportDetail',
+                    'performanceItems',
+                    'reportHighlights.files' => fn (Relation $query) => $query
+                        ->where('agency_id', $request->user()->agency_id),
+                ])->latest()->limit(5)->get(),
             )->resolve($request),
             'recent_activity' => AuditLogResource::collection(
                 $this->agencyAuditLogQuery($request)->with(['user', 'agency'])->latest('created_at')->limit(5)->get(),
@@ -81,7 +89,16 @@ class AgencyReadController extends Controller
     public function research(Request $request): JsonResponse
     {
         $query = $this->agencyResearchQuery($request)
-            ->with(['agency', 'uploader', 'latestModerationDecision.reviewer', 'files', 'reportDetail', 'performanceItems', 'reportHighlights.files'])
+            ->with([
+                'agency',
+                'uploader',
+                'latestModerationDecision.reviewer',
+                'files' => fn ($query) => $query->where('agency_id', $request->user()->agency_id),
+                'reportDetail',
+                'performanceItems',
+                'reportHighlights.files' => fn ($query) => $query
+                    ->where('agency_id', $request->user()->agency_id),
+            ])
             ->when($request->filled('status'), fn (Builder $query) => $query->where('status', $request->string('status')))
             ->when($request->filled('publication_year'), fn (Builder $query) => $query->where('publication_year', $request->integer('publication_year')))
             ->when($request->filled('access_level'), fn (Builder $query) => $query->where('access_level', $request->string('access_level')))
@@ -116,14 +133,34 @@ class AgencyReadController extends Controller
 
         return ApiResponse::success(
             'Agency research detail retrieved.',
-            (new ResearchResource($research->load(['agency', 'uploader', 'latestModerationDecision.reviewer', 'files', 'reportDetail', 'performanceItems', 'reportHighlights.files'])))->resolve($request),
+            (new ResearchResource($research->load([
+                'agency',
+                'uploader',
+                'latestModerationDecision.reviewer',
+                'files' => fn ($query) => $query->where('agency_id', $request->user()->agency_id),
+                'reportDetail',
+                'performanceItems',
+                'reportHighlights.files' => fn ($query) => $query
+                    ->where('agency_id', $request->user()->agency_id),
+            ])))->resolve($request),
         );
     }
 
     public function accessRequests(Request $request): JsonResponse
     {
         $query = $this->agencyAccessRequestQuery($request)
-            ->with(['research.agency', 'requester', 'reviewer'])
+            ->with([
+                'research' => fn ($query) => $query->withTrashed()->with('agency'),
+                'requester',
+                'reviewer',
+                'auditLogs' => fn ($query) => $query->with('user')->whereIn('event', [
+                    'access_request.submitted',
+                    'access_request.approved',
+                    'access_request.denied',
+                    'access_request.override_denied',
+                    'access_request.audit_reviewed',
+                ]),
+            ])
             ->when($request->filled('status'), fn (Builder $query) => $query->where('status', $request->string('status')))
             ->when($request->filled('research_id'), fn (Builder $query) => $query->where('research_id', $request->integer('research_id')))
             ->orderBy('created_at', $this->sortDirection($request));
@@ -243,7 +280,9 @@ class AgencyReadController extends Controller
             return $query;
         }
 
-        return $query->whereHas('research', fn (Builder $query) => $query->where('agency_id', $request->user()->agency_id));
+        return $query
+            ->where('agency_id', $request->user()->agency_id)
+            ->whereHas('research', fn (Builder $query) => $query->withTrashed()->where('agency_id', $request->user()->agency_id));
     }
 
     private function agencyNotificationQuery(Request $request): Builder
@@ -268,10 +307,9 @@ class AgencyReadController extends Controller
             return $query;
         }
 
-        return $query->where(function (Builder $query) use ($request): void {
-            $query->where('agency_id', $request->user()->agency_id)
-                ->orWhereHas('research', fn (Builder $query) => $query->where('agency_id', $request->user()->agency_id));
-        });
+        return $query
+            ->where('agency_id', $request->user()->agency_id)
+            ->whereHas('research', fn (Builder $query) => $query->where('agency_id', $request->user()->agency_id));
     }
 
     private function agencyAuditLogQuery(Request $request): Builder

@@ -606,11 +606,12 @@ test('agency admin user creation succeeds when invitation mail cannot be deliver
         ->and($createdUser->isAgencyAdmin())->toBeTrue();
 });
 
-test('agency management can assign a real agency admin user to an agency', function () {
+test('agency management adds an administrator without removing existing administrators', function () {
     $agency = createPhase8Agency('assign-admin-agency');
     $superAdmin = createPhase8User('super_admin');
     $previousAdmin = createPhase8User('agency_admin', $agency);
     $newAdmin = createPhase8User('agency_admin');
+    $ordinaryUser = createPhase8User('researcher', $agency);
 
     $this->actingAs($previousAdmin)
         ->postJson("/api/admin/agencies/{$agency->id}/assign-admin", [
@@ -623,17 +624,59 @@ test('agency management can assign a real agency admin user to an agency', funct
             'admin_user_id' => $newAdmin->id,
         ])
         ->assertOk()
-        ->assertJsonPath('data.agency_admins.0.id', $newAdmin->id)
-        ->assertJsonPath('data.agency_admins.0.email', $newAdmin->email);
+        ->assertJsonCount(2, 'data.agency_admins')
+        ->assertJsonPath('data.agency_admins.1.id', $newAdmin->id);
 
     expect($newAdmin->fresh()->agency_id)->toBe($agency->id)
-        ->and($previousAdmin->fresh()->agency_id)->toBeNull()
+        ->and($previousAdmin->fresh()->agency_id)->toBe($agency->id)
         ->and(AuditLog::query()->where('event', 'agency.admin_assigned')->exists())->toBeTrue();
 
     $this->actingAs($superAdmin)
         ->getJson('/api/admin/agencies?per_page=100')
         ->assertOk()
-        ->assertJsonFragment(['email' => $newAdmin->email]);
+        ->assertJsonFragment(['email' => $newAdmin->email])
+        ->assertJsonMissing(['email' => $ordinaryUser->email]);
+
+    $this->getJson("/api/admin/agencies/{$agency->id}")
+        ->assertOk()
+        ->assertJsonCount(2, 'data.agency_admins')
+        ->assertJsonMissing(['email' => $ordinaryUser->email]);
+});
+
+test('admin initiated agency password resets are rate limited and logged', function () {
+    Notification::fake();
+    $agency = createPhase8Agency('agency-admin-reset-limit');
+    $admin = createPhase8User('super_admin');
+    $this->actingAs($admin);
+
+    foreach (range(1, 6) as $_) {
+        $target = createPhase8User('agency_admin', $agency);
+        $this->postJson("/api/admin/agency-admin-users/{$target->id}/password-reset")->assertOk();
+    }
+
+    $target = createPhase8User('agency_admin', $agency);
+    $this->postJson("/api/admin/agency-admin-users/{$target->id}/password-reset")
+        ->assertTooManyRequests()->assertHeader('Retry-After');
+    Notification::assertNotSentTo($target, ResetPassword::class);
+    $this->assertDatabaseHas('security_events', [
+        'user_id' => $admin->id,
+        'event_type' => 'credential_operation.rate_limited',
+    ]);
+});
+
+test('agency archival rolls back its status and administrator assignments if audit fails', function () {
+    $agency = createPhase8Agency('archive-audit-failure');
+    $admin = createPhase8User('agency_admin', $agency);
+    $superAdmin = createPhase8User('super_admin');
+    $this->mock(\App\Services\RequiredAuditWriter::class, function ($audit): void {
+        $audit->shouldReceive('record')->once()->andThrow(new RuntimeException('Audit unavailable'));
+    });
+
+    $this->actingAs($superAdmin)->postJson("/api/admin/agencies/{$agency->id}/archive")->assertStatus(500);
+
+    expect($agency->fresh()->archived_at)->toBeNull()
+        ->and($agency->fresh()->status)->toBe('active')
+        ->and($admin->fresh()->agency_id)->toBe($agency->id);
 });
 
 test('agency management create update status and archive write relational agencies', function () {

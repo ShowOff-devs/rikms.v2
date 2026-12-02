@@ -6,6 +6,7 @@ use App\Http\Resources\PublicResearchResource;
 use App\Models\Agency;
 use App\Models\Research;
 use App\Models\ResearchFile;
+use App\Support\DocumentTypes;
 use App\Support\Statuses;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
@@ -186,10 +187,27 @@ class PublicResearchQueryService
                 });
             })
             ->when($parameters['categories'] !== [], fn (Builder $query) => $query->whereIn('category', $parameters['categories']))
-            ->when($parameters['documentTypes'] !== [], fn (Builder $query) => $query->whereHas(
-                'files',
-                fn (Builder $query) => $query->whereIn('file_type', $parameters['documentTypes'])->where('status', 'active')->whereNull('archived_at'),
-            ))
+            ->when($parameters['documentTypes'] !== [], function (Builder $query) use ($parameters): void {
+                $canonical = collect($parameters['documentTypes'])
+                    ->filter(fn (string $type): bool => in_array($type, DocumentTypes::ALL, true))
+                    ->values()
+                    ->all();
+
+                $query->where(function (Builder $query) use ($parameters, $canonical): void {
+                    if ($canonical !== []) {
+                        $query->whereIn('document_type', $canonical);
+                    }
+
+                    $method = $canonical === [] ? 'where' : 'orWhere';
+                    $query->{$method}(function (Builder $query) use ($parameters): void {
+                        $query->whereNull('document_type')
+                            ->whereHas(
+                                'files',
+                                fn (Builder $query) => $query->whereIn('file_type', $parameters['documentTypes'])->where('status', 'active')->whereNull('archived_at'),
+                            );
+                    });
+                });
+            })
             ->when($parameters['sdgs'] !== [], function (Builder $query) use ($parameters): void {
                 $query->where(function (Builder $query) use ($parameters): void {
                     foreach ($parameters['sdgs'] as $sdg) {

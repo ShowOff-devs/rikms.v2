@@ -107,7 +107,32 @@ return [
         'worker_heartbeat_cache_key' => 'rikms:runtime:worker-heartbeat',
     ],
 
+    'pdf_jobs' => [
+        'reconciliation_execution_enabled' => filter_var(env('PDF_JOB_RECONCILIATION_EXECUTION_ENABLED', false), FILTER_VALIDATE_BOOL),
+    ],
+
+    'ai_processing' => [
+        'trigger_per_user_minute' => (int) env('AI_PROCESSING_TRIGGER_PER_USER_MINUTE', 3),
+        'trigger_per_agency_minute' => (int) env('AI_PROCESSING_TRIGGER_PER_AGENCY_MINUTE', 10),
+        'trigger_per_research_hour' => (int) env('AI_PROCESSING_TRIGGER_PER_RESEARCH_HOUR', 6),
+        'stalled_after_seconds' => (int) env('AI_PROCESSING_STALLED_AFTER_SECONDS', 1800),
+    ],
+
+    'agency_rate_limits' => [
+        'document-upload' => ['user' => (int) env('AGENCY_DOCUMENT_UPLOAD_USER_PER_MINUTE', 12), 'agency' => (int) env('AGENCY_DOCUMENT_UPLOAD_AGENCY_PER_MINUTE', 40), 'resource' => (int) env('AGENCY_DOCUMENT_UPLOAD_RESEARCH_PER_MINUTE', 15)],
+        'image-upload' => ['user' => (int) env('AGENCY_IMAGE_UPLOAD_USER_PER_MINUTE', 6), 'agency' => (int) env('AGENCY_IMAGE_UPLOAD_AGENCY_PER_MINUTE', 20)],
+        'analytics' => ['user' => (int) env('AGENCY_ANALYTICS_USER_PER_MINUTE', 60), 'agency' => (int) env('AGENCY_ANALYTICS_AGENCY_PER_MINUTE', 180)],
+        'export' => ['user' => (int) env('AGENCY_EXPORT_USER_PER_MINUTE', 6), 'agency' => (int) env('AGENCY_EXPORT_AGENCY_PER_MINUTE', 24)],
+        'access-decision' => ['user' => (int) env('AGENCY_ACCESS_DECISION_USER_PER_MINUTE', 20), 'agency' => (int) env('AGENCY_ACCESS_DECISION_AGENCY_PER_MINUTE', 60), 'resource' => (int) env('AGENCY_ACCESS_DECISION_REQUEST_PER_MINUTE', 8)],
+    ],
+
     'uploads' => [
+        'in_flight_global' => (int) env('AGENCY_UPLOAD_IN_FLIGHT_GLOBAL', 8),
+        'in_flight_per_agency' => (int) env('AGENCY_UPLOAD_IN_FLIGHT_PER_AGENCY', 2),
+        'in_flight_retry_after' => (int) env('AGENCY_UPLOAD_IN_FLIGHT_RETRY_AFTER', 10),
+        'image_max_kib' => (int) env('AGENCY_IMAGE_MAX_KIB', 2048),
+        'image_max_dimension' => (int) env('AGENCY_IMAGE_MAX_DIMENSION', 2048),
+        'image_max_pixels' => (int) env('AGENCY_IMAGE_MAX_PIXELS', 3000000),
         'quarantine_disk' => env('UPLOAD_QUARANTINE_DISK', 'upload_quarantine'),
         'storage_disk' => env('UPLOAD_STORAGE_DISK', 'private_uploads'),
         'malware_scanner' => env('MALWARE_SCANNER', 'none'),
@@ -115,6 +140,10 @@ return [
         'clamav_port' => (int) env('CLAMAV_PORT', 0),
         'clamav_timeout_seconds' => (float) env('CLAMAV_TIMEOUT_SECONDS', 0),
         'clamav_stream_max_length_mb' => (int) env('CLAMAV_STREAM_MAX_LENGTH_MB', 100),
+        'quarantine_prefix' => env('UPLOAD_QUARANTINE_PREFIX', 'research/quarantine'),
+        'scan_temp_directory' => env('UPLOAD_SCAN_TEMP_DIRECTORY', sys_get_temp_dir()),
+        'scan_temp_min_free_mb' => (int) env('UPLOAD_SCAN_TEMP_MIN_FREE_MB', 64),
+        'scan_read_timeout_seconds' => (float) env('UPLOAD_SCAN_READ_TIMEOUT_SECONDS', 120),
         'pdf_max_text_chars' => (int) env('AI_PDF_MAX_TEXT_CHARS', 200000),
         'agency_quota_mb' => (int) env('UPLOAD_AGENCY_QUOTA_MB', 10240),
         'reconciliation_repair_enabled' => filter_var(env('STORAGE_RECONCILIATION_REPAIR_ENABLED', false), FILTER_VALIDATE_BOOL),

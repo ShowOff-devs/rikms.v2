@@ -207,6 +207,7 @@ test('deployed environments accept the complete captcha contract', function () {
     $originalDatabase = config('database.default');
     $this->app->detectEnvironment(fn (): string => 'production');
     config()->set([
+        'cache.limiter' => 'database',
         'app.env' => 'production',
         'app.debug' => false,
         'app.url' => 'https://rikms.example.test',

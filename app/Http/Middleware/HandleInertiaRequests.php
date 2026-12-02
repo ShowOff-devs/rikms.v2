@@ -3,6 +3,7 @@
 namespace App\Http\Middleware;
 
 use App\Models\User;
+use App\Services\SafeAgencyImageUpload;
 use App\Services\UploadLimitService;
 use Illuminate\Http\Request;
 use Inertia\Middleware;
@@ -84,6 +85,7 @@ class HandleInertiaRequests extends Middleware
                 'phpPostMaxSizeMb' => $uploadLimits['php_post_max_size_mb'],
                 'effectiveMb' => $uploadLimits['effective_mb'],
             ],
+            'agencyImageLimits' => fn () => app(SafeAgencyImageUpload::class)->limits(),
             'flash' => [
                 'success' => fn () => $request->session()->get('success'),
                 'info' => fn () => $request->session()->get('info'),

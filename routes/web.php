@@ -3,6 +3,8 @@
 use App\Http\Controllers\ApprovedAccessController;
 use App\Models\Agency;
 use App\Models\Research;
+use App\Services\Reports\DocumentTypeResolver;
+use App\Support\DocumentTypes;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
@@ -108,7 +110,7 @@ Route::middleware(['auth', 'verified', 'role:agency_admin', 'agency.scope'])->gr
     Route::inertia('/agency/upload/terminal-report', 'agency/upload/terminal-report')->name('agency.upload.terminal-report');
     Route::get('/agency/upload/terminal-report/{research}', function (Request $request, Research $research) {
         abort_unless($request->user()?->can('updateAgencyDraft', $research), 403);
-        abort_unless(str_contains(mb_strtolower((string) $research->category), 'terminal report'), 404);
+        abort_unless(app(DocumentTypeResolver::class)->resolve($research) === DocumentTypes::TERMINAL_REPORT, 404);
 
         return Inertia::render('agency/upload/terminal-report', [
             'researchId' => (string) $research->id,
@@ -117,7 +119,7 @@ Route::middleware(['auth', 'verified', 'role:agency_admin', 'agency.scope'])->gr
     Route::inertia('/agency/upload/project-accomplishment', 'agency/upload/project-accomplishment')->name('agency.upload.project-accomplishment');
     Route::get('/agency/upload/project-accomplishment/{research}', function (Request $request, Research $research) {
         abort_unless($request->user()?->can('updateAgencyDraft', $research), 403);
-        abort_unless(str_contains(mb_strtolower((string) $research->category), 'project accomplishment report'), 404);
+        abort_unless(app(DocumentTypeResolver::class)->resolve($research) === DocumentTypes::PROJECT_ACCOMPLISHMENT, 404);
 
         return Inertia::render('agency/upload/project-accomplishment', [
             'researchId' => (string) $research->id,

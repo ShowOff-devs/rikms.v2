@@ -7,12 +7,16 @@ use App\Models\User;
 use App\Services\MalwareScanner\ClamAvMalwareScanner;
 use App\Services\MalwareScanner\FakeMalwareScanner;
 use App\Services\MalwareScanner\NullMalwareScanner;
+use App\Services\PrivilegedCredentialSessions;
+use App\Support\ApiResponse;
 use App\Support\SecurityEventLogger;
 use Carbon\CarbonImmutable;
 use Illuminate\Auth\Events\Failed;
 use Illuminate\Auth\Events\Login;
 use Illuminate\Auth\Events\Logout;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Cache\RateLimiting\Unlimited;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Date;
@@ -165,6 +169,11 @@ class AppServiceProvider extends ServiceProvider
 
         if (! in_array((string) config('database.default'), ['mysql', 'mariadb'], true)) {
             $violations[] = 'DB_CONNECTION must be mysql or mariadb outside local/testing environments';
+        }
+
+        $limiterStore = config('cache.limiter') ?? config('cache.default');
+        if (! in_array(config("cache.stores.{$limiterStore}.driver"), ['database', 'redis'], true)) {
+            $violations[] = 'Agency API rate limits require a shared database or Redis cache outside local/testing environments';
         }
 
         if (config('rikms.uploads.malware_scanner') !== 'clamav') {
@@ -358,6 +367,85 @@ class AppServiceProvider extends ServiceProvider
 
     protected function configureRateLimiters(): void
     {
+        foreach (['agency-credential-change' => [5, 30], 'agency-admin-reset' => [6, 30]] as $name => [$perUser, $perIp]) {
+            RateLimiter::for($name, function (Request $request) use ($name, $perUser, $perIp): array|Unlimited {
+                $actor = $request->user();
+                if ($name === 'agency-credential-change' && ! $actor?->isAgencyAdmin() && ! $actor?->isSuperAdmin()) {
+                    return Limit::none();
+                }
+
+                $ip = hash('sha256', (string) $request->ip());
+                $userKey = $actor?->getAuthIdentifier() ?? $ip;
+                $blocked = function (Request $request, array $headers) use ($actor, $name, $userKey): JsonResponse {
+                    RateLimiter::attempt("security-event:{$name}:{$userKey}", 1, function () use ($request, $actor, $name): void {
+                        SecurityEventLogger::record($request, 'credential_operation.rate_limited', $actor, 'medium', [
+                            'operation' => $request->route()?->getName(),
+                            'limiter' => $name,
+                        ]);
+                    }, 300);
+
+                    return ApiResponse::error('Too many credential requests. Wait before trying again.', [], 429)
+                        ->withHeaders($headers);
+                };
+
+                return [
+                    Limit::perMinute($perUser)->by("user:{$userKey}")->response($blocked),
+                    Limit::perMinute($perIp)->by("ip:{$ip}")->response($blocked),
+                ];
+            });
+        }
+
+        foreach (['document-upload', 'image-upload', 'analytics', 'export', 'access-decision'] as $operation) {
+            RateLimiter::for('agency-'.$operation, function (Request $request) use ($operation): array {
+                $actor = $request->user();
+                $agency = (int) $actor?->agency_id;
+                $user = (int) $actor?->getAuthIdentifier();
+                $policy = config('rikms.agency_rate_limits.'.$operation);
+                $response = fn (Request $request, array $headers): JsonResponse => response()
+                    ->json(['message' => 'Too many requests for this action.', 'errors' => []], 429)
+                    ->withHeaders($headers);
+
+                $limits = [
+                    Limit::perMinute(max(1, $policy['user']))->by("agency:{$agency}:user:{$user}")->response($response),
+                    Limit::perMinute(max(1, $policy['agency']))->by("agency:{$agency}")->response($response),
+                ];
+                $resource = $request->route('research') ?? $request->route('accessRequest');
+                $id = $resource instanceof Model ? $resource->getKey() : $resource;
+
+                if (isset($policy['resource']) && $id !== null) {
+                    $normalized = ctype_digit((string) $id) ? ltrim((string) $id, '0') : hash('sha256', (string) $id);
+                    $limits[] = Limit::perMinute(max(1, $policy['resource']))
+                        ->by("agency:{$agency}:resource:{$normalized}")->response($response);
+                }
+
+                return $limits;
+            });
+        }
+
+        RateLimiter::for('ai-processing', function (Request $request): array {
+            $actor = $request->user();
+            $research = $request->route('research');
+            $researchId = is_object($research) ? $research->getKey() : $research;
+            $response = fn (Request $request, array $headers): JsonResponse => response()
+                ->json([
+                    'message' => 'Too many AI processing requests. Wait before trying again.',
+                    'errors' => ['code' => ['AI_PROCESSING_RATE_LIMITED']],
+                ], 429)
+                ->withHeaders($headers);
+
+            return [
+                Limit::perMinute(max(1, (int) config('rikms.ai_processing.trigger_per_user_minute', 3)))
+                    ->by('ai-processing:user:'.($actor?->getAuthIdentifier() ?? hash('sha256', (string) $request->ip())))
+                    ->response($response),
+                Limit::perMinute(max(1, (int) config('rikms.ai_processing.trigger_per_agency_minute', 10)))
+                    ->by('ai-processing:agency:'.($actor?->agency_id ?? 'none'))
+                    ->response($response),
+                Limit::perHour(max(1, (int) config('rikms.ai_processing.trigger_per_research_hour', 6)))
+                    ->by('ai-processing:research:'.($actor?->agency_id ?? 'none').':'.$researchId)
+                    ->response($response),
+            ];
+        });
+
         RateLimiter::for('public-api', fn (Request $request): Limit => Limit::perMinute(
             max(1, (int) config('rikms.security.public_api_per_minute', 60)),
         )->by('public-api:'.hash('sha256', (string) $request->ip())));
@@ -432,6 +520,10 @@ class AppServiceProvider extends ServiceProvider
     {
         Event::listen(Login::class, function (Login $event): void {
             $user = $event->user instanceof User ? $event->user : null;
+
+            if ($event->guard === 'web' && $user && request()->hasSession()) {
+                request()->session()->put(PrivilegedCredentialSessions::SESSION_KEY, $user->credential_session_version);
+            }
 
             SecurityEventLogger::record(request(), 'login.success', $user, 'low', [
                 'remember' => $event->remember,

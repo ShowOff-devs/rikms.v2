@@ -1,15 +1,18 @@
 <?php
 
+use App\Jobs\ParsePdfDocumentJob;
 use App\Models\Agency;
 use App\Models\ArchiveRecord;
 use App\Models\AuditLog;
 use App\Models\Notification;
+use App\Models\Permission;
 use App\Models\PlatformSetting;
 use App\Models\Research;
 use App\Models\ResearchFile;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\PlatformSettingsService;
+use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
 
 function enablePhase5AiProcessing(): void
@@ -45,7 +48,7 @@ function createPhase5Agency(string $slug): Agency
 
 function createPhase5Role(string $slug): Role
 {
-    return Role::updateOrCreate(
+    $role = Role::updateOrCreate(
         ['slug' => $slug],
         [
             'name' => str($slug)->replace('_', ' ')->title()->toString(),
@@ -54,6 +57,18 @@ function createPhase5Role(string $slug): Role
             'is_active' => true,
         ],
     );
+
+    if ($slug === 'agency_admin') {
+        foreach (['archive.manage', 'archive.restore'] as $permissionSlug) {
+            $permission = Permission::updateOrCreate(
+                ['slug' => $permissionSlug],
+                ['name' => $permissionSlug, 'module' => 'archive'],
+            );
+            $role->permissions()->syncWithoutDetaching([$permission->id]);
+        }
+    }
+
+    return $role;
 }
 
 function createPhase5User(string $role, ?Agency $agency = null): User
@@ -226,19 +241,22 @@ test('agency AI results expose failed relational pipeline status with processing
 });
 
 test('agency AI process endpoint rejects research records without uploaded files', function () {
+    config(['queue.default' => 'database']);
     enablePhase5AiProcessing();
 
     $agency = createPhase5Agency('phase-five-ai-process-no-file');
     $agencyAdmin = createPhase5User('agency_admin', $agency);
-    $research = createPhase5Research($agency, $agencyAdmin, 'submitted');
+    $research = createPhase5Research($agency, $agencyAdmin, 'draft');
 
     $this->actingAs($agencyAdmin)
         ->postJson("/api/agency/research/{$research->id}/ai-results/process")
         ->assertUnprocessable()
-        ->assertJsonPath('message', 'Upload a PDF research document before running AI analysis.');
+        ->assertJsonPath('message', 'No active authoritative main PDF is available for this research version.')
+        ->assertJsonPath('errors.code.0', 'MAIN_PDF_NOT_FOUND');
 });
 
 test('agency AI process endpoint enforces agency scope', function () {
+    config(['queue.default' => 'database']);
     $ownAgency = createPhase5Agency('phase-five-ai-process-own');
     $otherAgency = createPhase5Agency('phase-five-ai-process-other');
     $agencyAdmin = createPhase5User('agency_admin', $ownAgency);
@@ -254,32 +272,35 @@ test('agency AI process endpoint enforces agency scope', function () {
         ->assertForbidden();
 });
 
-test('agency AI process endpoint runs latest file pipeline synchronously when mongodb is unavailable', function () {
+test('agency AI process endpoint queues the authoritative latest file without calling mongodb inline', function () {
+    config(['queue.default' => 'database']);
+    Queue::fake();
     config(['database.connections.mongodb.dsn' => null]);
     enablePhase5AiProcessing();
 
     $agency = createPhase5Agency('phase-five-ai-process-skipped');
     $agencyAdmin = createPhase5User('agency_admin', $agency);
-    $research = createPhase5Research($agency, $agencyAdmin, 'submitted');
+    $research = createPhase5Research($agency, $agencyAdmin, 'draft');
     $olderFile = createPhase5ResearchFile($research, $agency, $agencyAdmin, [
         'ai_processing' => 'queued',
     ]);
-    $olderFile->forceFill(['uploaded_at' => now()->subMinutes(5)])->save();
+    $olderFile->forceFill([
+        'uploaded_at' => now()->subMinutes(5),
+        'status' => 'archived',
+        'archived_at' => now()->subMinute(),
+    ])->save();
     $latestFile = createPhase5ResearchFile($research, $agency, $agencyAdmin, [
         'ai_processing' => 'queued',
     ]);
 
     $this->actingAs($agencyAdmin)
         ->postJson("/api/agency/research/{$research->id}/ai-results/process")
-        ->assertOk()
-        ->assertJsonPath('data.pdf_parsing_result.file_id', $latestFile->id)
-        ->assertJsonPath('data.pdf_parsing_result.status', 'skipped')
-        ->assertJsonPath('data.ai_metadata.status', 'skipped')
-        ->assertJsonPath('data.sdg_classification.status', 'skipped');
+        ->assertAccepted()
+        ->assertJsonPath('data.file_id', $latestFile->id)
+        ->assertJsonPath('data.status', 'queued');
 
-    expect($latestFile->refresh()->metadata['ai_processing']['pdf_parsing']['status'])->toBe('skipped')
-        ->and($latestFile->metadata['ai_processing']['ai_metadata']['status'])->toBe('skipped')
-        ->and($latestFile->metadata['ai_processing']['sdg_classification']['status'])->toBe('skipped')
+    Queue::assertPushed(ParsePdfDocumentJob::class, 1);
+    expect($latestFile->refresh()->metadata['ai_processing']['run']['status'])->toBe('queued')
         ->and($olderFile->refresh()->metadata['ai_processing'])->toBe('queued');
 });
 
@@ -288,15 +309,15 @@ test('agency admin can archive list and restore own non published research only'
     $otherAgency = createPhase5Agency('phase-five-archive-other');
     $agencyAdmin = createPhase5User('agency_admin', $agency);
     $otherAdmin = createPhase5User('agency_admin', $otherAgency);
-    $research = createPhase5Research($agency, $agencyAdmin, 'submitted');
+    $research = createPhase5Research($agency, $agencyAdmin, 'draft');
     $publishedResearch = createPhase5Research($agency, $agencyAdmin, 'published');
-    $otherResearch = createPhase5Research($otherAgency, $otherAdmin, 'submitted');
+    $otherResearch = createPhase5Research($otherAgency, $otherAdmin, 'draft');
 
     $this->actingAs($agencyAdmin)
         ->postJson("/api/agency/research/{$publishedResearch->id}/archive", [
             'reason' => 'Agency tried to archive published record.',
         ])
-        ->assertUnprocessable();
+        ->assertForbidden();
 
     $this->actingAs($agencyAdmin)
         ->postJson("/api/agency/research/{$otherResearch->id}/archive", [
@@ -319,7 +340,7 @@ test('agency admin can archive list and restore own non published research only'
     $this->actingAs($agencyAdmin)
         ->postJson("/api/agency/research/{$research->id}/restore")
         ->assertOk()
-        ->assertJsonPath('data.status', 'submitted');
+        ->assertJsonPath('data.status', 'draft');
 
     $this->assertDatabaseHas('audit_logs', ['event' => 'agency.research.archived']);
     $this->assertDatabaseHas('audit_logs', ['event' => 'agency.research.restored']);
@@ -330,13 +351,13 @@ test('agency admin can delete own archived research from archive', function () {
     $otherAgency = createPhase5Agency('phase-five-archive-delete-other');
     $agencyAdmin = createPhase5User('agency_admin', $agency);
     $otherAdmin = createPhase5User('agency_admin', $otherAgency);
-    $research = createPhase5Research($agency, $agencyAdmin, 'submitted');
-    $otherResearch = createPhase5Research($otherAgency, $otherAdmin, 'submitted');
+    $research = createPhase5Research($agency, $agencyAdmin, 'draft');
+    $otherResearch = createPhase5Research($otherAgency, $otherAdmin, 'draft');
     $activeResearch = createPhase5Research($agency, $agencyAdmin, 'submitted');
 
     $this->actingAs($agencyAdmin)
         ->deleteJson("/api/agency/research/{$activeResearch->id}/archive")
-        ->assertUnprocessable();
+        ->assertForbidden();
 
     $this->actingAs($agencyAdmin)
         ->postJson("/api/agency/research/{$research->id}/archive", [
