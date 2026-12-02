@@ -13,10 +13,12 @@ use App\Notifications\AccessRequestApprovedNotification;
 use App\Notifications\AccessRequestDeniedNotification;
 use App\Notifications\ResearchOwnerAccessRequestNotification;
 use App\Services\AccessRequestEmailNotificationService;
+use App\Services\RequiredAuditWriter;
 use App\Support\AccessRequestEmailNotificationResult;
 use App\Support\AccessRequestMailFailureAuditor;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Http\Request as HttpRequest;
+use Illuminate\Notifications\AnonymousNotifiable;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification as NotificationFacade;
@@ -651,6 +653,7 @@ test('agency admin can see and decide the public request for own agency only', f
     $otherAdmin = createPhase7User('agency_admin', $otherAgency);
     $ownResearch = createPhase7Research($ownAgency, $ownAdmin);
     $otherResearch = createPhase7Research($otherAgency, $otherAdmin);
+    testRestrictedMainPdf($ownResearch);
 
     $created = $this->postJson(
         "/api/public/research/{$ownResearch->slug}/access-requests",
@@ -697,6 +700,7 @@ test('agency access approval queues requester email notification after status up
     $agency = createPhase7Agency('phase-7-approval-email-agency');
     $agencyAdmin = createPhase7User('agency_admin', $agency);
     $research = createPhase7Research($agency, $agencyAdmin);
+    testRestrictedMainPdf($research);
     $accessRequest = AccessRequest::create([
         'research_id' => $research->id,
         'agency_id' => $agency->id,
@@ -738,42 +742,26 @@ test('agency access approval queues requester email notification after status up
 });
 
 test('approved access token opens landing page and downloads only its restricted research pdf', function () {
-    Storage::fake('local');
+    NotificationFacade::fake();
 
     $agency = createPhase7Agency('phase-7-token-download-agency');
     $agencyAdmin = createPhase7User('agency_admin', $agency);
     $research = createPhase7Research($agency, $agencyAdmin);
-    Storage::disk('local')->put("research/{$research->id}/approved.pdf", 'Approved PDF contents');
-    $file = ResearchFile::create([
-        'research_id' => $research->id,
-        'agency_id' => $agency->id,
-        'uploaded_by' => $agencyAdmin->id,
-        'original_name' => 'approved-research.pdf',
-        'stored_name' => 'approved.pdf',
-        'disk' => 'local',
-        'path' => "research/{$research->id}/approved.pdf",
-        'mime_type' => 'application/pdf',
-        'extension' => 'pdf',
-        'size_bytes' => 21,
-        'file_type' => 'research_document',
-        'visibility' => 'private',
-        'access_level' => 'restricted',
-        'status' => 'active',
-        'uploaded_at' => now(),
-    ]);
-    $token = str()->random(64);
+    $file = testRestrictedMainPdf($research);
     $accessRequest = AccessRequest::create([
         'research_id' => $research->id,
         'agency_id' => $agency->id,
         'requester_name' => 'Approved Token Researcher',
         'requester_email' => 'approved-token@example.test',
         'purpose' => 'Approved token download test',
-        'status' => 'approved',
+        'status' => 'pending',
         'requested_at' => now(),
-        'access_token_hash' => hash('sha256', $token),
-        'access_token_generated_at' => now(),
-        'access_expires_at' => now()->addDay(),
     ]);
+
+    $this->actingAs($agencyAdmin)
+        ->postJson("/api/agency/access-requests/{$accessRequest->id}/approve", ['expires_at' => now()->addDay()->toISOString()])
+        ->assertOk();
+    $token = basename(NotificationFacade::sent(new AnonymousNotifiable, AccessRequestApprovedNotification::class)->sole()->data['access_url']);
 
     $this->get("/approved-access/{$token}")
         ->assertOk()
@@ -849,6 +837,7 @@ test('approved access tokens fail closed for invalid request states', function (
     'revoked approval' => ['revoked', fn (AccessRequest $request) => $request->update(['access_revoked_at' => now()])],
     'archived access request' => ['revoked', fn (AccessRequest $request) => $request->update(['archived_at' => now()])],
     'invalid requester email' => ['invalid', fn (AccessRequest $request) => $request->update(['requester_email' => 'invalid'])],
+    'legacy grant without file binding' => ['invalid', fn () => null],
     'archived file' => ['invalid', fn (AccessRequest $request, Research $research, ResearchFile $file) => $file->update(['status' => 'archived', 'archived_at' => now()])],
     'archived research' => ['invalid', fn (AccessRequest $request, Research $research) => $research->update(['status' => 'archived', 'archived_at' => now()])],
     'superseded research' => ['invalid', function (AccessRequest $request, Research $research): void {
@@ -858,6 +847,40 @@ test('approved access tokens fail closed for invalid request states', function (
         $research->update(['status' => 'superseded', 'superseded_by_id' => $replacement->id]);
     }],
 ]);
+
+test('a newly issued token stops working after its authorization changes', function (string $case) {
+    NotificationFacade::fake();
+    $agency = createPhase7Agency('phase-7-grant-change');
+    $admin = createPhase7User('agency_admin', $agency);
+    $research = createPhase7Research($agency, $admin);
+    $file = testRestrictedMainPdf($research);
+    $accessRequest = AccessRequest::create([
+        'research_id' => $research->id,
+        'agency_id' => $agency->id,
+        'requester_email' => 'grant@example.test',
+        'status' => 'pending',
+    ]);
+    $this->actingAs($admin)->postJson("/api/agency/access-requests/{$accessRequest->id}/approve")->assertOk();
+    $token = basename(NotificationFacade::sent(new AnonymousNotifiable, AccessRequestApprovedNotification::class)->sole()->data['access_url']);
+    $this->get("/approved-access/{$token}")->assertOk();
+
+    match ($case) {
+        'unpublished' => $research->update(['status' => 'draft']),
+        'archived' => $research->update(['archived_at' => now()]),
+        'deleted' => $research->delete(),
+        'inactive-agency' => $agency->update(['status' => 'inactive']),
+        'restored' => $research->update(['restored_at' => now()]),
+        'republished' => $research->update(['published_at' => now()->addMinute()]),
+        'public' => $research->update(['access_level' => 'public']),
+        'expired' => $accessRequest->update(['access_expires_at' => now()->subMinute()]),
+        'different-recipient' => $accessRequest->update(['requester_email' => 'changed@example.test']),
+        'different-file' => $file->update(['checksum' => hash('sha256', 'replacement')]),
+        'different-token' => $accessRequest->update(['access_token_hash' => hash('sha256', $token = str()->random(64))]),
+    };
+
+    $this->get("/approved-access/{$token}/download")->assertForbidden();
+    expect($accessRequest->fresh()->access_token_last_used_at)->toBeNull();
+})->with(['unpublished', 'archived', 'deleted', 'inactive-agency', 'restored', 'republished', 'public', 'expired', 'different-recipient', 'different-file', 'different-token']);
 
 test('malformed approved access token returns a safe error without exposing records', function () {
     $this->get('/approved-access/not-a-valid-token')->assertForbidden();
@@ -955,6 +978,7 @@ test('duplicate finalized access decision does not send a duplicate requester em
     $agency = createPhase7Agency('phase-7-duplicate-email-agency');
     $agencyAdmin = createPhase7User('agency_admin', $agency);
     $research = createPhase7Research($agency, $agencyAdmin);
+    testRestrictedMainPdf($research);
     $accessRequest = AccessRequest::create([
         'research_id' => $research->id,
         'agency_id' => $agency->id,
@@ -986,6 +1010,7 @@ test('finalized access decisions cannot be reversed or repeated with new emails'
     $agency = createPhase7Agency('phase-7-finalized-email-agency');
     $agencyAdmin = createPhase7User('agency_admin', $agency);
     $research = createPhase7Research($agency, $agencyAdmin);
+    testRestrictedMainPdf($research);
     $approveThenDeny = AccessRequest::create([
         'research_id' => $research->id,
         'agency_id' => $agency->id,
@@ -1041,6 +1066,7 @@ test('missing requester email skips email notification without blocking decision
     $agency = createPhase7Agency('phase-7-missing-email-agency');
     $agencyAdmin = createPhase7User('agency_admin', $agency);
     $research = createPhase7Research($agency, $agencyAdmin);
+    testRestrictedMainPdf($research);
     $accessRequest = AccessRequest::create([
         'research_id' => $research->id,
         'agency_id' => $agency->id,
@@ -1065,6 +1091,7 @@ test('email notification dispatch failure does not roll back access decision', f
     $agency = createPhase7Agency('phase-7-email-failure-agency');
     $agencyAdmin = createPhase7User('agency_admin', $agency);
     $research = createPhase7Research($agency, $agencyAdmin);
+    testRestrictedMainPdf($research);
     $accessRequest = AccessRequest::create([
         'research_id' => $research->id,
         'agency_id' => $agency->id,
@@ -1105,6 +1132,7 @@ test('decision rollback does not dispatch requester email notification', functio
     $agency = createPhase7Agency('phase-7-rollback-email-agency');
     $agencyAdmin = createPhase7User('agency_admin', $agency);
     $research = createPhase7Research($agency, $agencyAdmin);
+    testRestrictedMainPdf($research);
     $accessRequest = AccessRequest::create([
         'research_id' => $research->id,
         'agency_id' => $agency->id,
@@ -1132,6 +1160,100 @@ test('decision rollback does not dispatch requester email notification', functio
 
     expect($accessRequest->fresh()->status)->toBe('pending');
     NotificationFacade::assertNothingSent();
+});
+
+test('approval leaves an ineligible request pending without creating a grant or notification', function (string $case, int $status) {
+    NotificationFacade::fake();
+    $agency = createPhase7Agency('phase-7-ineligible');
+    $admin = createPhase7User('agency_admin', $agency);
+    $research = createPhase7Research($agency, $admin);
+    $file = testRestrictedMainPdf($research);
+    $accessRequest = AccessRequest::create([
+        'research_id' => $research->id,
+        'agency_id' => $agency->id,
+        'requester_email' => 'ineligible@example.test',
+        'status' => 'pending',
+    ]);
+
+    match ($case) {
+        'draft', 'submitted' => $research->update(['status' => $case]),
+        'archived' => $research->update(['archived_at' => now()]),
+        'deleted' => $research->delete(),
+        'public' => $research->update(['access_level' => 'public']),
+        'embargo' => $research->update(['embargo_until' => now()->addDays(2)]),
+        'file-public' => $file->update(['visibility' => 'public']),
+        'file-supporting' => $file->update(['file_type' => 'supporting_document']),
+        'file-missing' => Storage::disk('local')->delete($file->path),
+        'agency-missing' => $accessRequest->update(['agency_id' => null]),
+        'agency-mismatch' => $accessRequest->update(['agency_id' => createPhase7Agency('phase-7-other-ineligible')->id]),
+        'revoked' => $accessRequest->update(['access_revoked_at' => now()]),
+    };
+
+    $this->actingAs($admin)
+        ->postJson("/api/agency/access-requests/{$accessRequest->id}/approve")
+        ->assertStatus($status);
+
+    expect($accessRequest->fresh()->status)->toBe('pending')
+        ->and($accessRequest->fresh()->access_token_hash)->toBeNull();
+    $this->assertDatabaseMissing('audit_logs', ['event' => 'access_request.approved']);
+    $this->assertDatabaseMissing('notifications', ['type' => 'access_request.approved']);
+    NotificationFacade::assertNothingSent();
+})->with([
+    ['draft', 409], ['submitted', 409], ['archived', 409], ['deleted', 403],
+    ['public', 409], ['embargo', 409], ['file-public', 409], ['file-supporting', 409],
+    ['file-missing', 409], ['agency-missing', 403], ['agency-mismatch', 403], ['revoked', 409],
+]);
+
+test('a mandatory approval audit failure rolls back status grant and notifications', function () {
+    NotificationFacade::fake();
+    $agency = createPhase7Agency('phase-7-required-audit');
+    $admin = createPhase7User('agency_admin', $agency);
+    $research = createPhase7Research($agency, $admin);
+    testRestrictedMainPdf($research);
+    $accessRequest = AccessRequest::create([
+        'research_id' => $research->id,
+        'agency_id' => $agency->id,
+        'requester_email' => 'audit@example.test',
+        'status' => 'pending',
+    ]);
+    $this->mock(RequiredAuditWriter::class)->shouldReceive('record')->once()
+        ->andThrow(new RuntimeException('Forced mandatory audit failure'));
+
+    $this->actingAs($admin)->postJson("/api/agency/access-requests/{$accessRequest->id}/approve")
+        ->assertServerError();
+
+    expect($accessRequest->fresh()->status)->toBe('pending')
+        ->and($accessRequest->fresh()->access_token_hash)->toBeNull()
+        ->and($accessRequest->fresh()->reviewed_at)->toBeNull();
+    $this->assertDatabaseMissing('notifications', ['type' => 'access_request.approved']);
+    NotificationFacade::assertNothingSent();
+});
+
+test('read-only reconciliation identifies a stale pending request and the agency list explains it', function () {
+    $agency = createPhase7Agency('phase-7-eligibility-audit');
+    $admin = createPhase7User('agency_admin', $agency);
+    $research = createPhase7Research($agency, $admin, 'request_required', 'draft');
+    $accessRequest = AccessRequest::create([
+        'research_id' => $research->id,
+        'agency_id' => $agency->id,
+        'requester_email' => 'private-audit@example.test',
+        'status' => 'pending',
+    ]);
+    $snapshot = $accessRequest->fresh()->getRawOriginal();
+
+    $this->artisan('rikms:audit-access-request-eligibility', ['--expect-database' => 'invalid'])->assertFailed();
+    $this->artisan('rikms:audit-access-request-eligibility', [
+        '--expect-database' => DB::connection()->getDatabaseName(),
+        '--request' => $accessRequest->id,
+    ])->expectsOutputToContain('research_draft')
+        ->doesntExpectOutputToContain('private-audit@example.test')
+        ->assertSuccessful();
+
+    $this->actingAs($admin)->getJson('/api/agency/access-requests')
+        ->assertOk()
+        ->assertJsonPath('data.0.approval_eligibility.allowed', false)
+        ->assertJsonPath('data.0.approval_eligibility.reason', 'The research is a draft and must be published before access can be approved.');
+    expect($accessRequest->fresh()->getRawOriginal())->toBe($snapshot);
 });
 
 test('queued notification failure writes sanitized audit entries', function (string $notificationClass, string $decisionStatus) {

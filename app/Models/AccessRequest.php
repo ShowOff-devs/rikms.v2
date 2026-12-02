@@ -71,6 +71,24 @@ class AccessRequest extends Model
         return $normalized !== '' ? $normalized : null;
     }
 
+    public function recipientEmail(): ?string
+    {
+        $email = $this->requester_email ?: $this->requester?->email;
+
+        return filter_var($email, FILTER_VALIDATE_EMAIL) !== false ? $email : null;
+    }
+
+    public function isPendingDecision(): bool
+    {
+        return $this->status === Statuses::ACCESS_REQUEST_PENDING
+            && $this->reviewed_at === null
+            && $this->reviewed_by === null
+            && $this->archived_at === null
+            && $this->access_revoked_at === null
+            && $this->access_token_hash === null
+            && $this->access_token_generated_at === null;
+    }
+
     public static function activeDuplicateKey(int $researchId, string $requesterEmail): string
     {
         return hash('sha256', $researchId.':'.static::normalizeRequesterEmail($requesterEmail));

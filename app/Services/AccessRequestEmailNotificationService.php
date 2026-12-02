@@ -22,7 +22,7 @@ class AccessRequestEmailNotificationService
     ): AccessRequestEmailNotificationResult {
         $accessRequest->loadMissing(['research.agency', 'requester', 'agency']);
 
-        $email = $this->recipientEmail($accessRequest);
+        $email = $accessRequest->recipientEmail();
 
         if ($email === null) {
             Log::warning('Access request email notification skipped because requester email is missing or invalid.', [
@@ -56,17 +56,6 @@ class AccessRequestEmailNotificationService
     protected function dispatchNotification(string $email, object $notification): void
     {
         NotificationFacade::route('mail', $email)->notify($notification);
-    }
-
-    private function recipientEmail(AccessRequest $accessRequest): ?string
-    {
-        $email = $accessRequest->requester_email ?: $accessRequest->requester?->email;
-
-        if (! is_string($email) || filter_var($email, FILTER_VALIDATE_EMAIL) === false) {
-            return null;
-        }
-
-        return $email;
     }
 
     /**

@@ -14,6 +14,7 @@ import {
     getAccessRequestDecisionMessage,
     getAccessRequests,
 } from '@/lib/access-requests/access-request-service';
+import { ApiError } from '@/lib/api-client';
 import { useAgencySession } from '@/lib/auth/agency-auth';
 import { toast } from '@/lib/toast';
 import type {
@@ -51,8 +52,8 @@ export function AccessRequestsPage() {
         feedback: { message: string; type: 'success' | 'error' } | null,
     ) => {
         if (!feedback) {
-return;
-}
+            return;
+        }
 
         toast.show({
             type: feedback.type,
@@ -144,7 +145,11 @@ return;
         request: AccessRequest,
         decision: DecisionState['decision'],
     ) => {
-        if (request.status !== 'pending') {
+        if (
+            request.status !== 'pending' ||
+            (decision === 'approved' &&
+                request.approvalEligibility?.allowed === false)
+        ) {
             return;
         }
 
@@ -213,6 +218,39 @@ return;
                         : 'Unable to save access request decision.',
                 type: 'error',
             });
+
+            if (
+                error instanceof ApiError &&
+                [403, 404, 409].includes(error.status)
+            ) {
+                setDecisionState(null);
+                const approval = error.errors.approval;
+                const approvalReason = Array.isArray(approval)
+                    ? approval[0]
+                    : approval;
+                const updateEligibility = (rows: AccessRequest[]) =>
+                    approvalReason
+                        ? rows.map((row) =>
+                              row.id === decisionState.request.id &&
+                              row.status === 'pending'
+                                  ? {
+                                        ...row,
+                                        approvalEligibility: {
+                                            allowed: false,
+                                            reason: approvalReason,
+                                        },
+                                    }
+                                  : row,
+                          )
+                        : rows;
+
+                setRequests(updateEligibility);
+                void getAccessRequests()
+                    .then((rows) => setRequests(updateEligibility(rows)))
+                    .catch(() => {
+                        // Keep the current list if the refresh is unavailable.
+                    });
+            }
         }
 
         setIsSavingDecision(false);

@@ -33,8 +33,11 @@ export function AccessRequestActions({
                     <button
                         type="button"
                         onClick={() => onApprove(request)}
-                        className="flex size-7 items-center justify-center rounded-[8px] text-[#008236] hover:bg-[#f0fdf4]"
-                        title="Approve"
+                        disabled={
+                            request.approvalEligibility?.allowed === false
+                        }
+                        className="flex size-7 items-center justify-center rounded-[8px] text-[#008236] hover:bg-[#f0fdf4] disabled:opacity-40"
+                        title={request.approvalEligibility?.reason ?? 'Approve'}
                         aria-label={`Approve request from ${request.requesterName}`}
                     >
                         <Check className="size-4" />

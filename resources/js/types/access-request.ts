@@ -7,6 +7,13 @@ export type AccessRequestDateFilter = 'all' | 'march-2025' | 'february-2025';
 export type AccessRequestStatusFilter = AccessRequestStatus | 'all';
 
 export type AccessRequest = {
+    approvalEligibility?: { allowed: boolean; reason: string | null };
+    decisionHistory?: {
+        id: string;
+        action: string;
+        actor: string;
+        timestamp: string | null;
+    }[];
     id: string;
     requesterName: string;
     requesterEmail: string;

@@ -4,13 +4,14 @@ namespace App\Notifications;
 
 use App\Support\AccessRequestMailFailureAuditor;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeEncrypted;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
 use Illuminate\Notifications\Notification;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
-class AccessRequestApprovedNotification extends Notification implements ShouldQueue
+class AccessRequestApprovedNotification extends Notification implements ShouldBeEncrypted, ShouldQueue
 {
     use Queueable;
 

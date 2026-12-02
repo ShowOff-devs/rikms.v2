@@ -3,17 +3,22 @@
 namespace App\Http\Controllers;
 
 use App\Models\AccessRequest;
+use App\Models\Research;
 use App\Models\ResearchFile;
+use App\Services\RestrictedAccessEligibility;
 use App\Support\AuditLogger;
 use App\Support\ResearchAnalyticsTracker;
 use App\Support\Statuses;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
 use Symfony\Component\HttpFoundation\Response;
 
 class ApprovedAccessController extends Controller
 {
+    public function __construct(private readonly RestrictedAccessEligibility $eligibility) {}
+
     public function show(Request $request, string $token): Response
     {
         [$accessRequest, $state, $file] = $this->resolve($token);
@@ -23,7 +28,7 @@ class ApprovedAccessController extends Controller
 
             return Inertia::render('approved-access', [
                 'state' => $state,
-            ])->toResponse($request)->setStatusCode(403);
+            ])->toResponse($request)->setStatusCode(403)->withHeaders($this->privateHeaders());
         }
 
         AuditLogger::record($request, 'access_request.approved_access_viewed', $accessRequest, metadata: [
@@ -41,21 +46,27 @@ class ApprovedAccessController extends Controller
                 ?: 'Responsible agency',
             'expiresAt' => $accessRequest->access_expires_at?->toISOString(),
             'downloadUrl' => route('approved-access.download', ['token' => $token]),
-        ])->toResponse($request);
+        ])->toResponse($request)->withHeaders($this->privateHeaders());
     }
 
     public function download(Request $request, string $token): Response
     {
-        [$accessRequest, $state, $file] = $this->resolve($token);
+        [$accessRequest, $state, $file] = DB::transaction(function () use ($token): array {
+            $resolved = $this->resolve($token, lock: true);
+            if ($resolved[1] === 'valid') {
+                $resolved[0]->forceFill(['access_token_last_used_at' => now()])->save();
+                $resolved[0]->research->increment('downloads');
+            }
+
+            return $resolved;
+        }, 3);
 
         if (! $accessRequest || $state !== 'valid' || ! $file) {
             $this->auditFailure($request, $accessRequest, $token, $state);
 
-            abort(403, 'This access link is invalid or no longer available.');
+            abort(403, 'This access link is invalid or no longer available.', $this->privateHeaders());
         }
 
-        $accessRequest->forceFill(['access_token_last_used_at' => now()])->save();
-        $accessRequest->research->increment('downloads');
         ResearchAnalyticsTracker::recordDownload($request, $accessRequest->research, $file, 'approved_access');
 
         AuditLogger::record($request, 'access_request.approved_file_downloaded', $accessRequest, metadata: [
@@ -68,24 +79,31 @@ class ApprovedAccessController extends Controller
             'result' => 'success',
         ]);
 
-        return Storage::disk($file->disk)->download($file->path, $file->original_name);
+        return Storage::disk($file->disk)->download($file->path, $file->original_name, $this->privateHeaders());
     }
 
     /**
      * @return array{0: AccessRequest|null, 1: string, 2: ResearchFile|null}
      */
-    private function resolve(string $token): array
+    private function resolve(string $token, bool $lock = false): array
     {
         if (! preg_match('/^[A-Za-z0-9]{64}$/', $token)) {
             return [null, 'invalid', null];
         }
 
-        $accessRequest = AccessRequest::query()
-            ->with(['research.agency'])
-            ->where('access_token_hash', hash('sha256', $token))
-            ->first();
+        $tokenHash = hash('sha256', $token);
+        $accessRequest = AccessRequest::query()->where('access_token_hash', $tokenHash)->first();
+        $research = $accessRequest
+            ? Research::query()->when($lock, fn ($query) => $query->lockForUpdate())->find($accessRequest->research_id)
+            : null;
 
-        if (! $accessRequest || ! filter_var($accessRequest->requester_email, FILTER_VALIDATE_EMAIL)) {
+        if ($lock && $accessRequest) {
+            $accessRequest = AccessRequest::query()->lockForUpdate()->find($accessRequest->id);
+        }
+
+        if (! $accessRequest
+            || ! hash_equals((string) $accessRequest->access_token_hash, $tokenHash)
+            || $accessRequest->recipientEmail() === null) {
             return [$accessRequest, 'invalid', null];
         }
 
@@ -101,30 +119,30 @@ class ApprovedAccessController extends Controller
             return [$accessRequest, 'expired', null];
         }
 
-        $research = $accessRequest->research;
-
-        if (! $research
-            || $research->status !== Statuses::RESEARCH_PUBLISHED
-            || $research->archived_at
-            || $research->superseded_by_id) {
+        [$reason, $file] = $this->eligibility->inspect($accessRequest, $research, lockFile: $lock);
+        if ($reason !== null) {
             return [$accessRequest, 'invalid', null];
         }
 
-        $file = $research->files()
-            ->whereNull('archived_at')
-            ->where('status', 'active')
-            ->where(function ($query): void {
-                $query->where('mime_type', 'application/pdf')->orWhere('extension', 'pdf');
-            })
-            ->orderByDesc('uploaded_at')
-            ->orderByDesc('id')
-            ->first();
+        $grant = $accessRequest->auditLogs()
+            ->where('event', 'access_request.approved')
+            ->first()?->metadata ?? [];
 
-        if (! $file || ! Storage::disk($file->disk)->exists($file->path)) {
+        if ((int) ($grant['file_id'] ?? 0) !== (int) $file->id
+            || ! hash_equals((string) ($grant['grant_identity'] ?? ''), $this->eligibility->grantIdentity($accessRequest, $research, $file))
+            || ! $this->eligibility->objectAvailable($file)) {
             return [$accessRequest, 'invalid', null];
         }
+
+        $accessRequest->setRelation('research', $research);
 
         return [$accessRequest, 'valid', $file];
+    }
+
+    /** @return array<string, string> */
+    private function privateHeaders(): array
+    {
+        return ['Cache-Control' => 'private, no-store', 'Referrer-Policy' => 'no-referrer'];
     }
 
     private function auditFailure(Request $request, ?AccessRequest $accessRequest, string $token, string $state): void

@@ -101,6 +101,17 @@ export function AccessRequestDetailsModal({
                         </p>
                     </section>
 
+                    {isPending &&
+                    request.approvalEligibility?.allowed === false ? (
+                        <p
+                            role="status"
+                            className="rounded-[10px] bg-amber-50 p-4 text-sm text-amber-900"
+                        >
+                            {request.approvalEligibility.reason ??
+                                'This request cannot be approved.'}
+                        </p>
+                    ) : null}
+
                     {request.status !== 'pending' ? (
                         <section className="rounded-[10px] border border-[#e5e7eb] bg-[#f9fafb] p-4 text-sm text-[#4a5565]">
                             <p>
@@ -118,6 +129,23 @@ export function AccessRequestDetailsModal({
                                     Denial reason: {request.denialReason}
                                 </p>
                             ) : null}
+                        </section>
+                    ) : null}
+                    {request.decisionHistory?.length ? (
+                        <section className="text-sm text-[#4a5565]">
+                            <h3 className="font-semibold text-[#1e2939]">
+                                Request history
+                            </h3>
+                            <ul className="mt-2 space-y-1">
+                                {request.decisionHistory.map((entry) => (
+                                    <li key={entry.id}>
+                                        {entry.action} by {entry.actor}
+                                        {entry.timestamp
+                                            ? ` · ${new Date(entry.timestamp).toLocaleString()}`
+                                            : ''}
+                                    </li>
+                                ))}
+                            </ul>
                         </section>
                     ) : null}
                 </div>
@@ -142,7 +170,11 @@ export function AccessRequestDetailsModal({
                             <button
                                 type="button"
                                 onClick={() => onApprove(request)}
-                                className="h-9 rounded-[8px] bg-[#1e3a8a] px-4 text-sm font-medium text-white"
+                                disabled={
+                                    request.approvalEligibility?.allowed ===
+                                    false
+                                }
+                                className="h-9 rounded-[8px] bg-[#1e3a8a] px-4 text-sm font-medium text-white disabled:opacity-40"
                             >
                                 Approve
                             </button>

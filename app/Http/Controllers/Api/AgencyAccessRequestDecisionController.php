@@ -8,9 +8,11 @@ use App\Http\Requests\Agency\DenyAccessRequestRequest;
 use App\Http\Resources\AccessRequestResource;
 use App\Models\AccessRequest;
 use App\Models\Notification;
+use App\Models\Research;
 use App\Services\AccessRequestEmailNotificationService;
+use App\Services\RequiredAuditWriter;
+use App\Services\RestrictedAccessEligibility;
 use App\Support\ApiResponse;
-use App\Support\AuditLogger;
 use App\Support\Statuses;
 use App\Support\UserNotificationPreferences;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -23,6 +25,8 @@ class AgencyAccessRequestDecisionController extends Controller
 {
     public function __construct(
         private readonly AccessRequestEmailNotificationService $emailNotifications,
+        private readonly RequiredAuditWriter $audit,
+        private readonly RestrictedAccessEligibility $eligibility,
     ) {}
 
     public function approve(ApproveAccessRequestRequest $request, AccessRequest $accessRequest): JsonResponse
@@ -38,20 +42,27 @@ class AgencyAccessRequestDecisionController extends Controller
     private function decide(Request $request, AccessRequest $accessRequest, string $status, string $message): JsonResponse
     {
         $result = DB::transaction(function () use ($request, $accessRequest, $status): array {
+            // Match the research-first lock order used by moderation and file changes.
+            $research = Research::withTrashed()->lockForUpdate()->find($accessRequest->research_id);
             $lockedAccessRequest = AccessRequest::query()
-                ->with('research')
                 ->whereKey($accessRequest->id)
                 ->lockForUpdate()
                 ->firstOrFail();
 
+            $lockedAccessRequest->setRelation('research', $research);
             $this->authorizeLockedDecision($request, $lockedAccessRequest);
 
-            if ($lockedAccessRequest->status !== Statuses::ACCESS_REQUEST_PENDING) {
-                return [
-                    'processed' => false,
-                    'email_notification' => 'skipped',
-                    'access_request' => $lockedAccessRequest,
-                ];
+            if (! $lockedAccessRequest->isPendingDecision()) {
+                return ['error' => 'already_processed'];
+            }
+
+            $file = null;
+            if ($status === Statuses::ACCESS_REQUEST_APPROVED) {
+                [$reason, $file] = $this->eligibility->inspect($lockedAccessRequest, $research, lockFile: true);
+
+                if ($reason !== null || ! $this->eligibility->objectAvailable($file)) {
+                    return ['error' => $reason ?? 'document_ineligible'];
+                }
             }
 
             $oldValues = $lockedAccessRequest->only([
@@ -67,7 +78,9 @@ class AgencyAccessRequestDecisionController extends Controller
             $accessExpiresAt = $status === Statuses::ACCESS_REQUEST_APPROVED
                 ? $request->date('expires_at')
                 : null;
-            $accessToken = $status === Statuses::ACCESS_REQUEST_APPROVED ? Str::random(64) : null;
+            $accessToken = $status === Statuses::ACCESS_REQUEST_APPROVED && $lockedAccessRequest->recipientEmail() !== null
+                ? Str::random(64)
+                : null;
 
             $lockedAccessRequest->update([
                 'status' => $status,
@@ -133,7 +146,7 @@ class AgencyAccessRequestDecisionController extends Controller
                 $accessToken,
             );
 
-            AuditLogger::record(
+            $this->audit->record(
                 $request,
                 'access_request.'.$status,
                 $lockedAccessRequest,
@@ -151,18 +164,29 @@ class AgencyAccessRequestDecisionController extends Controller
                     'access_expires_at' => $lockedAccessRequest->access_expires_at?->toISOString(),
                     'notification_type' => 'access_request.'.$status.'.email',
                     'email_notification' => $emailNotification->status,
-                ],
+                ] + ($file ? [
+                    'file_id' => $file->id,
+                    'grant_identity' => $this->eligibility->grantIdentity($lockedAccessRequest->refresh(), $research, $file),
+                ] : []),
             );
 
             return [
-                'processed' => true,
                 'email_notification' => $emailNotification,
                 'access_request' => $lockedAccessRequest,
             ];
-        });
+        }, 3);
 
-        if ($result['processed'] === false) {
+        if (($result['error'] ?? null) === 'already_processed') {
             return ApiResponse::error('This access request has already been processed.', [], 409);
+        }
+
+        if (isset($result['error'])) {
+            $reasonMessage = $this->eligibility->message($result['error']);
+
+            return ApiResponse::error($reasonMessage, [
+                'approval' => [$reasonMessage],
+                'code' => ['ACCESS_REQUEST_INELIGIBLE'],
+            ], 409);
         }
 
         return ApiResponse::success(
@@ -176,12 +200,8 @@ class AgencyAccessRequestDecisionController extends Controller
     {
         $user = $request->user();
 
-        if (
-            ! $user?->isAgencyAdmin()
-            || $user->agency_id === null
-            || $accessRequest->research === null
-            || (int) $accessRequest->research->agency_id !== (int) $user->agency_id
-        ) {
+        if ($user?->cannot('decide', $accessRequest) !== false
+            || (int) $accessRequest->research_id !== (int) $accessRequest->research?->id) {
             throw new AuthorizationException;
         }
     }
