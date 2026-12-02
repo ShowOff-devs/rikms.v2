@@ -2,6 +2,7 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\PrivilegedCredentialSessions;
 use App\Services\SessionTimeoutResolver;
 use App\Support\ApiResponse;
 use App\Support\SecurityEventLogger;
@@ -22,6 +23,19 @@ class EnforceUserSessionTimeout
 
         if (! $user || ! $request->hasSession()) {
             return $next($request);
+        }
+
+        if ($user->credential_session_version !== null
+            && $request->session()->get(PrivilegedCredentialSessions::SESSION_KEY) !== $user->credential_session_version) {
+            Auth::guard('web')->logoutCurrentDevice();
+            $request->session()->invalidate();
+            $request->session()->regenerateToken();
+
+            if ($request->is('api/*') || $request->expectsJson()) {
+                return ApiResponse::error('Your credentials changed. Sign in again to continue.', [], 401);
+            }
+
+            return redirect()->route($user->canAccessAdminPortal() ? 'admin.login' : 'agency.login');
         }
 
         $timeoutMinutes = $this->timeoutResolver->resolve($user->security_preferences ?? []);

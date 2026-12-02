@@ -9,7 +9,12 @@ Route::middleware(['auth'])->group(function () {
     Route::redirect('settings', '/settings/profile');
 
     Route::get('settings/profile', [ProfileController::class, 'edit'])->name('profile.edit');
-    Route::patch('settings/profile', [ProfileController::class, 'update'])->name('profile.update');
+    Route::patch('settings/profile', [ProfileController::class, 'update'])
+        ->middleware('throttle:agency-credential-change')
+        ->name('profile.update');
+    Route::get('settings/profile/confirm-email/{nonce}', [ProfileController::class, 'confirmEmail'])
+        ->middleware(['signed', 'super_admin.2fa', 'throttle:6,1'])
+        ->name('profile.email.confirm');
 });
 
 Route::middleware(['auth', 'verified'])->group(function () {
@@ -18,7 +23,7 @@ Route::middleware(['auth', 'verified'])->group(function () {
     Route::get('settings/password', [PasswordController::class, 'edit'])->name('user-password.edit');
 
     Route::put('settings/password', [PasswordController::class, 'update'])
-        ->middleware('throttle:6,1')
+        ->middleware(['throttle:agency-credential-change', 'throttle:6,1'])
         ->name('user-password.update');
 
     Route::inertia('settings/appearance', 'settings/appearance')->name('appearance.edit');

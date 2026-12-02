@@ -10,7 +10,6 @@ export type NotificationSettings = {
     notifyNewAccessRequests: boolean;
     notifyRequestApprovalsDenials: boolean;
     notifyNewResearchUploads: boolean;
-    browserNotifications: boolean;
     weeklyDigest: boolean;
     monthlyAnalyticsReport: boolean;
 };
@@ -49,7 +48,7 @@ export type PasswordChangePayload = {
 };
 
 export type ProfilePhotoUploadResult = {
-    profilePhotoUrl: string;
+    profilePhotoUrl: string | null;
     fileName: string;
     uploadedAt: string;
 };

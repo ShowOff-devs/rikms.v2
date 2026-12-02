@@ -1,4 +1,4 @@
-import { Bell, FileBarChart, Mail, Monitor } from 'lucide-react';
+import { Bell, FileBarChart, Mail } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { NotificationSettings } from '@/types/settings';
 
@@ -22,9 +22,9 @@ export function NotificationSettingsPanel({
 
             <div className="mt-5 grid gap-6">
                 <NotificationGroup
-                    icon={Mail}
-                    title="Email Notifications"
-                    description="Messages sent to your agency admin email."
+                    icon={Bell}
+                    title="Agency Activity"
+                    description="Notifications for research and access-request activity."
                 >
                     <ToggleRow
                         label="New access requests"
@@ -62,24 +62,10 @@ export function NotificationSettingsPanel({
                 </NotificationGroup>
 
                 <NotificationGroup
-                    icon={Bell}
-                    title="Other Notifications"
-                    description="Browser alerts, digests, and reporting reminders."
+                    icon={Mail}
+                    title="Scheduled Emails"
+                    description="Digests and reports sent to your agency admin email."
                 >
-                    <ToggleRow
-                        icon={Monitor}
-                        label="Browser notifications"
-                        description="Browser notifications are not available during the pilot release."
-                        checked={notifications.browserNotifications}
-                        disabled
-                        disabledReason="Not available during pilot"
-                        onCheckedChange={(checked) =>
-                            onNotificationChange(
-                                'browserNotifications',
-                                checked,
-                            )
-                        }
-                    />
                     <ToggleRow
                         label="Weekly digest"
                         description="Receive a summary of your agency's research and access-request activity every Monday."
@@ -142,16 +128,12 @@ function ToggleRow({
     label,
     description,
     checked,
-    disabled,
-    disabledReason,
     onCheckedChange,
 }: {
     icon?: typeof Bell;
     label: string;
     description: string;
     checked: boolean;
-    disabled?: boolean;
-    disabledReason?: string;
     onCheckedChange: (checked: boolean) => void;
 }) {
     return (
@@ -169,16 +151,10 @@ function ToggleRow({
                     <span className="mt-0.5 block text-xs leading-4 text-[#6a7282]">
                         {description}
                     </span>
-                    {disabledReason ? (
-                        <span className="mt-1 inline-flex rounded-full bg-[#f3f4f6] px-2 py-0.5 text-[10px] leading-4 font-semibold text-[#6a7282]">
-                            {disabledReason}
-                        </span>
-                    ) : null}
                 </span>
             </div>
             <ToggleSwitch
                 checked={checked}
-                disabled={disabled}
                 onCheckedChange={onCheckedChange}
                 label={label}
             />
@@ -188,12 +164,10 @@ function ToggleRow({
 
 function ToggleSwitch({
     checked,
-    disabled,
     onCheckedChange,
     label,
 }: {
     checked: boolean;
-    disabled?: boolean;
     onCheckedChange: (checked: boolean) => void;
     label: string;
 }) {
@@ -203,9 +177,8 @@ function ToggleSwitch({
             role="switch"
             aria-checked={checked}
             aria-label={label}
-            disabled={disabled}
             onClick={() => onCheckedChange(!checked)}
-            className={`relative h-6 w-11 shrink-0 rounded-full transition disabled:cursor-not-allowed disabled:opacity-60 ${
+            className={`relative h-6 w-11 shrink-0 rounded-full transition ${
                 checked ? 'bg-[#1e3a8a]' : 'bg-[#d1d5dc]'
             }`}
         >
