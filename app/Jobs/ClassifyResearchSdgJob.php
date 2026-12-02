@@ -2,11 +2,15 @@
 
 namespace App\Jobs;
 
+use App\Exceptions\PermanentAiPipelineException;
+use App\Jobs\Concerns\FencesAiPipelineAttempt;
 use App\Models\Mongo\AiMetadata;
 use App\Models\Mongo\PdfParsingResult;
+use App\Models\Mongo\SdgClassification;
 use App\Models\ResearchFile;
 use App\Services\AI\OpenAiSdgClassifier;
 use App\Services\AiPipelineResultWriter;
+use App\Services\AiPipelineRunManager;
 use App\Services\PlatformSettingsService;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
@@ -17,7 +21,7 @@ use Throwable;
 
 class ClassifyResearchSdgJob implements ShouldQueue
 {
-    use Queueable;
+    use FencesAiPipelineAttempt, Queueable;
 
     public int $timeout = 120;
 
@@ -31,12 +35,49 @@ class ClassifyResearchSdgJob implements ShouldQueue
         public int $fileId,
         public ?int $agencyId,
         public ?int $uploadedByUserId,
+        public ?string $fileChecksum = null,
     ) {}
 
-    public function handle(AiPipelineResultWriter $writer, ?OpenAiSdgClassifier $classifier = null): void
-    {
+    public function handle(
+        AiPipelineResultWriter $writer,
+        ?OpenAiSdgClassifier $classifier = null,
+        ?AiPipelineRunManager $runs = null,
+    ): void {
+        $runs ??= app(AiPipelineRunManager::class);
+
+        if (! $this->canStartLegacyPipeline()) {
+            return;
+        }
+
+        if ($this->fileChecksum) {
+            try {
+                $runs->startStage($this->researchId, $this->fileId, $this->agencyId, $this->fileChecksum, 'sdg_classification', $this->attemptId);
+            } catch (PermanentAiPipelineException $exception) {
+                if ($this->job) {
+                    $this->fail($exception);
+
+                    return;
+                }
+
+                throw $exception;
+            }
+        }
+
         if (! app(PlatformSettingsService::class)->aiProcessingEnabled()) {
-            $writer->markAiProcessingSkipped($this->fileId);
+            $this->publishForAttempt(fn () => $writer->markAiProcessingSkipped($this->fileId));
+
+            if ($this->fileChecksum) {
+                throw new \RuntimeException('AI-assisted processing is disabled.');
+            }
+
+            return;
+        }
+
+        if ($this->attemptId !== null && SdgClassification::query()
+            ->where('research_id', $this->researchId)->where('file_id', $this->fileId)
+            ->where('agency_id', $this->agencyId)->where('file_checksum', $this->fileChecksum)
+            ->where('processing_status', 'completed')->exists()) {
+            $runs->completeStage($this->fileId, $this->fileChecksum, 'sdg_classification', $this->attemptId);
 
             return;
         }
@@ -48,40 +89,120 @@ class ClassifyResearchSdgJob implements ShouldQueue
             $pdf = $this->latestCompletedPdfParsingResult();
 
             if (! $metadata || ! $pdf || ! is_string($pdf->extracted_text) || trim($pdf->extracted_text) === '') {
-                $writer->writeSdgClassificationFailure(
+                $this->publishForAttempt(fn () => $writer->writeSdgClassificationFailure(
                     $this->researchId,
                     $this->fileId,
                     $this->agencyId,
                     $this->uploadedByUserId,
                     'Completed AI metadata and extracted PDF text are required for SDG classification.',
-                );
+                ));
+
+                $this->failPermanently('missing_classification_prerequisites', $runs);
 
                 return;
             }
 
             $result = $classifier->classify($this->classificationPayload($metadata, $pdf));
 
-            $writer->writeSdgClassificationResult(
+            $this->publishForAttempt(fn () => $writer->writeSdgClassificationResult(
                 $this->researchId,
                 $this->fileId,
                 $this->agencyId,
                 $this->uploadedByUserId,
                 $result,
-            );
+                ...($this->attemptId !== null ? [true] : []),
+            ));
+
+            if ($this->fileChecksum) {
+                $runs->completeStage($this->fileId, $this->fileChecksum, 'sdg_classification', $this->attemptId);
+            }
         } catch (Throwable $exception) {
+            if ($exception instanceof PermanentAiPipelineException) {
+                throw $exception;
+            }
+
             Log::warning('OpenAI research SDG classification failed.', [
                 'research_id' => $this->researchId,
                 'file_id' => $this->fileId,
                 'error' => $exception->getMessage(),
             ]);
 
-            $writer->writeSdgClassificationFailure(
+            if ($this->fileChecksum) {
+                throw $exception;
+            }
+
+            $this->publishForAttempt(fn () => $writer->writeSdgClassificationFailure(
                 $this->researchId,
                 $this->fileId,
                 $this->agencyId,
                 $this->uploadedByUserId,
                 $exception->getMessage(),
-            );
+            ));
+        }
+    }
+
+    public function failed(?Throwable $exception): void
+    {
+        $message = $exception instanceof PermanentAiPipelineException
+            ? $exception->reason
+            : 'SDG classification exhausted its retry limit.';
+
+        try {
+            $this->publishForAttempt(fn () => app(AiPipelineResultWriter::class)->writeSdgClassificationFailure(
+                $this->researchId,
+                $this->fileId,
+                $this->agencyId,
+                $this->uploadedByUserId,
+                $message,
+            ));
+        } catch (Throwable $writeException) {
+            Log::warning('Unable to persist failed SDG classification result.', [
+                'research_id' => $this->researchId,
+                'file_id' => $this->fileId,
+                'error' => $writeException->getMessage(),
+            ]);
+        }
+
+        if ($this->fileChecksum) {
+            try {
+                app(AiPipelineRunManager::class)->failStage(
+                    $this->fileId,
+                    $this->fileChecksum,
+                    'sdg_classification',
+                    $message,
+                    $exception instanceof PermanentAiPipelineException && str_starts_with($exception->reason, 'stale'),
+                    $this->attemptId,
+                );
+            } catch (Throwable $statusException) {
+                Log::warning('Unable to persist failed SDG pipeline status.', [
+                    'research_id' => $this->researchId,
+                    'file_id' => $this->fileId,
+                    'error' => $statusException->getMessage(),
+                ]);
+            }
+        }
+    }
+
+    private function failPermanently(string $reason, AiPipelineRunManager $runs): void
+    {
+        if ($this->fileChecksum) {
+            try {
+                $runs->failStage($this->fileId, $this->fileChecksum, 'sdg_classification', $reason, false, $this->attemptId);
+            } catch (Throwable) {
+                // Preserve terminal queue behavior even when the run became stale concurrently.
+            }
+        }
+
+        $exception = new PermanentAiPipelineException($reason);
+
+        if ($this->job) {
+            $this->fail($exception);
+
+            return;
+        }
+
+        if ($this->fileChecksum) {
+            throw $exception;
         }
     }
 

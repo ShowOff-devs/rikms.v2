@@ -7,7 +7,9 @@ use App\Services\AiPipelineDispatcher;
 use App\Services\AiPipelineResultWriter;
 use App\Services\PlatformSettingsService;
 use App\Services\ResearchFileStorage;
+use App\Support\DocumentTypes;
 use Illuminate\Console\Command;
+use Illuminate\Http\Request;
 use Throwable;
 
 class RequeueAiProcessing extends Command
@@ -50,12 +52,26 @@ class RequeueAiProcessing extends Command
             return self::FAILURE;
         }
 
-        $writer->markAiProcessingQueued((int) $file->id);
+        $isPAR = $file->file_type === DocumentTypes::PROJECT_ACCOMPLISHMENT;
+        if (! $isPAR) {
+            $writer->markAiProcessingQueued((int) $file->id);
+        }
 
         try {
-            $dispatcher->dispatch($file);
+            if ($isPAR) {
+                $run = $dispatcher->startPAR((int) $file->research_id, Request::create('/'), (int) $file->id);
+                if ($run['run']['status'] === 'failed') {
+                    $this->error('AI processing could not be requeued.');
+
+                    return self::FAILURE;
+                }
+            } else {
+                $dispatcher->dispatch($file);
+            }
         } catch (Throwable $exception) {
-            $writer->markAiProcessingFailed((int) $file->id, 'AI processing could not be requeued.');
+            if (! $isPAR) {
+                $writer->markAiProcessingFailed((int) $file->id, 'AI processing could not be requeued.');
+            }
             report($exception);
             $this->error('AI processing could not be requeued.');
 

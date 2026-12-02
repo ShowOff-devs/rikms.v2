@@ -18,9 +18,7 @@ class AiPipelineResultWriter
     public function writePdfParsingResult(int $researchId, int $fileId, ?int $agencyId, ?int $uploadedByUserId, array $result): void
     {
         if (! $this->mongodbConfigured()) {
-            $this->markFilePipeline($fileId, 'pdf_parsing', 'skipped', 'MONGODB_URI is not configured.');
-
-            return;
+            throw new \RuntimeException('The PDF result store is unavailable.');
         }
 
         $file = ResearchFile::query()->find($fileId);
@@ -31,10 +29,20 @@ class AiPipelineResultWriter
         $succeeded = (bool) ($result['success'] ?? false);
         $error = (string) ($result['error'] ?? 'PDF text extraction failed.');
         $method = (string) ($result['method'] ?? 'smalot/pdfparser');
+        $idempotencyKey = $this->pipelineKey($fileId, 'pdf_parsing');
 
         try {
+            if (PdfParsingResult::query()
+                ->where('idempotency_key', $idempotencyKey)
+                ->where('processing_status', 'completed')
+                ->exists()) {
+                $this->markFilePipeline($fileId, 'pdf_parsing', 'completed');
+
+                return;
+            }
+
             PdfParsingResult::query()->updateOrCreate([
-                'idempotency_key' => $this->pipelineKey($fileId, 'pdf_parsing'),
+                'idempotency_key' => $idempotencyKey,
             ], array_merge($payload, [
                 'page_count' => $result['page_count'] ?? null,
                 'extracted_text' => $text,
@@ -63,16 +71,31 @@ class AiPipelineResultWriter
                 'error' => $this->sanitizeString($exception->getMessage()),
             ]);
 
-            $this->recordPdfFailure($payload, $fileId, $exception);
+            if ($this->isDuplicateKey($exception)) {
+                $existing = PdfParsingResult::query()
+                    ->where('idempotency_key', $idempotencyKey)
+                    ->first();
+
+                if ($existing?->processing_status === 'completed') {
+                    $this->markFilePipeline($fileId, 'pdf_parsing', 'completed');
+
+                    return;
+                }
+            }
+
+            throw new \RuntimeException('The PDF result store could not persist the idempotent result.', previous: $exception);
         }
     }
 
     /**
      * @param  array<string, mixed>  $metadata
      */
-    public function writeAiMetadataResult(int $researchId, int $fileId, ?int $agencyId, ?int $uploadedByUserId, array $metadata): void
+    public function writeAiMetadataResult(int $researchId, int $fileId, ?int $agencyId, ?int $uploadedByUserId, array $metadata, bool $requirePersistence = false): void
     {
         if (! $this->mongodbConfigured()) {
+            if ($requirePersistence) {
+                throw new \RuntimeException('The AI metadata result store is unavailable.');
+            }
             $this->markFilePipeline($fileId, 'ai_metadata', 'skipped', 'MONGODB_URI is not configured.');
 
             return;
@@ -81,9 +104,13 @@ class AiPipelineResultWriter
         $metadata = $this->sanitizeForMongo($metadata);
 
         try {
+            if ($this->hasProtectedReview(AiMetadata::class, $this->pipelineKey($fileId, 'ai_metadata'))) {
+                return;
+            }
+
             AiMetadata::query()->updateOrCreate([
                 'idempotency_key' => $this->pipelineKey($fileId, 'ai_metadata'),
-            ], [
+            ], array_merge($this->fileIdentityPayload($fileId), [
                 'research_id' => $researchId,
                 'file_id' => $fileId,
                 'agency_id' => $agencyId,
@@ -107,7 +134,7 @@ class AiPipelineResultWriter
                 'processing_status' => 'completed',
                 'processing_errors' => [],
                 'processed_at' => now(),
-            ]);
+            ]));
 
             Log::info('AI metadata saved successfully.', [
                 'research_id' => $researchId,
@@ -126,6 +153,9 @@ class AiPipelineResultWriter
                 'text_length' => 0,
                 'error' => $message,
             ]);
+            if ($requirePersistence) {
+                throw new \RuntimeException('The AI metadata result could not be persisted.', previous: $exception);
+            }
         }
 
     }
@@ -145,9 +175,13 @@ class AiPipelineResultWriter
         $rawResponse = $this->sanitizeForMongo($rawResponse);
 
         try {
+            if ($this->hasProtectedReview(AiMetadata::class, $this->pipelineKey($fileId, 'ai_metadata'))) {
+                return;
+            }
+
             AiMetadata::query()->updateOrCreate([
                 'idempotency_key' => $this->pipelineKey($fileId, 'ai_metadata'),
-            ], [
+            ], array_merge($this->fileIdentityPayload($fileId), [
                 'research_id' => $researchId,
                 'file_id' => $fileId,
                 'agency_id' => $agencyId,
@@ -165,7 +199,7 @@ class AiPipelineResultWriter
                 'processing_status' => 'failed',
                 'processing_errors' => [$message],
                 'processed_at' => now(),
-            ]);
+            ]));
         } catch (Throwable $exception) {
             Log::warning('Unable to write failed AI metadata MongoDB result.', [
                 'research_id' => $researchId,
@@ -191,9 +225,7 @@ class AiPipelineResultWriter
             ->first();
 
         $storedAgencyId = $latestForFile?->agency_id;
-        $shouldFilterByAgency = $agencyId !== null
-            && $storedAgencyId !== null
-            && $this->agencyIdsMatch($storedAgencyId, $agencyId);
+        $shouldFilterByAgency = $agencyId !== null;
 
         $query = PdfParsingResult::query()
             ->where('research_id', $researchId)
@@ -228,9 +260,12 @@ class AiPipelineResultWriter
     /**
      * @param  array<string, mixed>  $classification
      */
-    public function writeSdgClassificationResult(int $researchId, int $fileId, ?int $agencyId, ?int $uploadedByUserId, array $classification): void
+    public function writeSdgClassificationResult(int $researchId, int $fileId, ?int $agencyId, ?int $uploadedByUserId, array $classification, bool $requirePersistence = false): void
     {
         if (! $this->mongodbConfigured()) {
+            if ($requirePersistence) {
+                throw new \RuntimeException('The SDG result store is unavailable.');
+            }
             $this->markFilePipeline($fileId, 'sdg_classification', 'skipped', 'MONGODB_URI is not configured.');
 
             return;
@@ -242,9 +277,13 @@ class AiPipelineResultWriter
         $overallConfidence = min(1.0, max(0.0, (float) ($classification['overall_confidence'] ?? 0.0)));
 
         try {
+            if ($this->hasProtectedReview(SdgClassification::class, $this->pipelineKey($fileId, 'sdg_classification'))) {
+                return;
+            }
+
             SdgClassification::query()->updateOrCreate([
                 'idempotency_key' => $this->pipelineKey($fileId, 'sdg_classification'),
-            ], $this->sanitizeForMongo([
+            ], $this->sanitizeForMongo(array_merge($this->fileIdentityPayload($fileId), [
                 'research_id' => $researchId,
                 'file_id' => $fileId,
                 'agency_id' => $agencyId,
@@ -263,7 +302,7 @@ class AiPipelineResultWriter
                 'processing_status' => 'completed',
                 'processing_errors' => [],
                 'processed_at' => now(),
-            ]));
+            ])));
 
             $this->markFilePipeline($fileId, 'sdg_classification', 'completed');
         } catch (Throwable $exception) {
@@ -276,6 +315,9 @@ class AiPipelineResultWriter
                 'text_length' => 0,
                 'error' => $message,
             ]);
+            if ($requirePersistence) {
+                throw new \RuntimeException('The SDG result could not be persisted.', previous: $exception);
+            }
         }
     }
 
@@ -294,9 +336,13 @@ class AiPipelineResultWriter
         $rawResponse = $this->sanitizeForMongo($rawResponse);
 
         try {
+            if ($this->hasProtectedReview(SdgClassification::class, $this->pipelineKey($fileId, 'sdg_classification'))) {
+                return;
+            }
+
             SdgClassification::query()->updateOrCreate([
                 'idempotency_key' => $this->pipelineKey($fileId, 'sdg_classification'),
-            ], $this->sanitizeForMongo([
+            ], $this->sanitizeForMongo(array_merge($this->fileIdentityPayload($fileId), [
                 'research_id' => $researchId,
                 'file_id' => $fileId,
                 'agency_id' => $agencyId,
@@ -318,7 +364,7 @@ class AiPipelineResultWriter
                 'processing_status' => 'failed',
                 'processing_errors' => [$message],
                 'processed_at' => now(),
-            ]));
+            ])));
         } catch (Throwable $exception) {
             Log::warning('Unable to write failed SDG classification MongoDB result.', [
                 'research_id' => $researchId,
@@ -331,39 +377,6 @@ class AiPipelineResultWriter
         $this->markFilePipeline($fileId, 'sdg_classification', 'failed', $message);
     }
 
-    private function recordPdfFailure(array $payload, int $fileId, Throwable $exception): void
-    {
-        $payload = $this->sanitizeForMongo($payload);
-        $message = $this->sanitizeString($exception->getMessage());
-
-        try {
-            PdfParsingResult::query()->updateOrCreate([
-                'idempotency_key' => $this->pipelineKey($fileId, 'pdf_parsing'),
-            ], array_merge($payload, [
-                'page_count' => null,
-                'extracted_text' => '',
-                'text_length' => 0,
-                'sections' => [],
-                'tables' => [],
-                'figures' => [],
-                'extraction_method' => 'smalot/pdfparser',
-                'parser_version' => 'smalot/pdfparser',
-                'processing_status' => 'failed',
-                'processing_errors' => [$message],
-                'processed_at' => now(),
-            ]));
-        } catch (Throwable $mongoException) {
-            Log::warning('Unable to write PDF parsing MongoDB failure result.', [
-                'research_id' => $payload['research_id'],
-                'file_id' => $fileId,
-                'text_length' => 0,
-                'error' => $this->sanitizeString($mongoException->getMessage()),
-            ]);
-        }
-
-        $this->markFilePipeline($fileId, 'pdf_parsing', 'failed', $message);
-    }
-
     public function mongodbConfigured(): bool
     {
         return filled(config('database.connections.mongodb.dsn'));
@@ -372,6 +385,32 @@ class AiPipelineResultWriter
     private function pipelineKey(int $fileId, string $pipeline): string
     {
         return $pipeline.':'.$fileId;
+    }
+
+    /** @param class-string<AiMetadata|SdgClassification> $model */
+    private function hasProtectedReview(string $model, string $idempotencyKey): bool
+    {
+        $result = $model::query()->where('idempotency_key', $idempotencyKey)->first();
+
+        if (! $result) {
+            return false;
+        }
+
+        return $result->reviewed_at !== null
+            || in_array((string) $result->review_status, [
+                'reviewed',
+                'accepted',
+                'rejected',
+                'needs_revision',
+                'flagged',
+                'applied',
+            ], true);
+    }
+
+    private function isDuplicateKey(Throwable $exception): bool
+    {
+        return (int) $exception->getCode() === 11000
+            || str_contains(strtolower($exception->getMessage()), 'duplicate key');
     }
 
     public function markAiProcessingSkipped(int $fileId, string $message = 'AI-assisted processing is currently disabled.'): void
@@ -393,15 +432,6 @@ class AiPipelineResultWriter
         foreach (['pdf_parsing', 'ai_metadata', 'sdg_classification'] as $pipeline) {
             $this->markFilePipeline($fileId, $pipeline, 'queued');
         }
-    }
-
-    private function agencyIdsMatch(mixed $storedAgencyId, int $agencyId): bool
-    {
-        if (is_numeric($storedAgencyId)) {
-            return (int) $storedAgencyId === $agencyId;
-        }
-
-        return (string) $storedAgencyId === (string) $agencyId;
     }
 
     private function sanitizeForMongo(mixed $value): mixed
@@ -482,6 +512,15 @@ class AiPipelineResultWriter
             'file_path' => $file?->path,
             'file_mime_type' => $file?->mime_type,
             'file_size' => $file?->size_bytes,
+            'file_checksum' => $file?->checksum,
+        ];
+    }
+
+    /** @return array{file_checksum: ?string} */
+    private function fileIdentityPayload(int $fileId): array
+    {
+        return [
+            'file_checksum' => ResearchFile::query()->whereKey($fileId)->value('checksum'),
         ];
     }
 

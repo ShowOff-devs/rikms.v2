@@ -2,27 +2,48 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\AiResultApplicationException;
+use App\Exceptions\AuthoritativeMainPdfException;
 use App\Http\Controllers\Controller;
 use App\Jobs\ClassifyResearchSdgJob;
 use App\Jobs\ExtractResearchMetadataJob;
 use App\Jobs\ParsePdfDocumentJob;
+use App\Models\AuditLog;
 use App\Models\Mongo\AiMetadata;
 use App\Models\Mongo\PdfParsingResult;
 use App\Models\Mongo\SdgClassification;
 use App\Models\Research;
 use App\Models\ResearchFile;
+use App\Services\AiPipelineDispatcher;
+use App\Services\AiPipelineRunManager;
+use App\Services\AuthoritativeMainPdfSelector;
 use App\Services\PlatformSettingsService;
+use App\Services\Reports\DocumentTypeResolver;
+use App\Services\Reports\PARAiMetadataAvailability;
+use App\Services\RequiredAuditWriter;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Throwable;
 
 class AiResultController extends Controller
 {
+    public function __construct(
+        private readonly AuthoritativeMainPdfSelector $mainPdfSelector,
+        private readonly RequiredAuditWriter $requiredAuditWriter,
+        private readonly AiPipelineRunManager $pipelineRuns,
+        private readonly AiPipelineDispatcher $pipelineDispatcher,
+        private readonly PARAiMetadataAvailability $parMetadataAvailability,
+    ) {}
+
     private const SDG_NAMES = [
         1 => 'No Poverty',
         2 => 'Zero Hunger',
@@ -85,13 +106,18 @@ class AiResultController extends Controller
             return ApiResponse::error('This research record is outside your agency scope.', [], 403);
         }
 
-        return ApiResponse::success('Agency AI results retrieved.', $this->aiResultsData($research));
+        return ApiResponse::success('Agency AI results retrieved.', $this->aiResultsData($research, $request));
     }
 
     public function agencyProcessAiResults(Request $request, Research $research): JsonResponse
     {
-        if (! $this->canViewAgencyResearch($request, $research)) {
-            return ApiResponse::error('This research record is outside your agency scope.', [], 403);
+        $actor = $request->user();
+
+        if (! $actor?->isActive()
+            || ! $actor->isAgencyAdmin()
+            || $actor->agency_id === null
+            || (int) $research->agency_id !== (int) $actor->agency_id) {
+            throw new AuthorizationException;
         }
 
         if (! app(PlatformSettingsService::class)->aiProcessingEnabled()) {
@@ -100,41 +126,259 @@ class AiResultController extends Controller
             ], 503);
         }
 
-        $file = $this->latestResearchFile($research);
+        if (app(DocumentTypeResolver::class)->resolve($research) === 'project-accomplishment') {
+            try {
+                $result = $this->pipelineDispatcher->startPAR((int) $research->id, $request);
+            } catch (AuthoritativeMainPdfException $exception) {
+                return ApiResponse::error($exception->getMessage(), ['code' => [$exception->reason]], $exception->reason === 'AMBIGUOUS_MAIN_PDF' ? 409 : 422);
+            }
 
-        if (! $file) {
-            return ApiResponse::error('Upload a PDF research document before running AI analysis.', [], 422);
+            if ($result['run']['status'] === 'failed') {
+                return ApiResponse::error('AI processing could not be queued. Try again later.', ['code' => ['AI_QUEUE_DISPATCH_FAILED']], 503);
+            }
+
+            return ApiResponse::success('PAR AI processing status retrieved.', $this->safeProcessingRun($result['run'], $result['reused']), [], 202);
         }
 
-        $uploadedByUserId = $file->uploaded_by ? (int) $file->uploaded_by : (int) $request->user()->id;
+        if (config('queue.default') === 'sync') {
+            return ApiResponse::error('Asynchronous AI processing is not configured.', [
+                'code' => ['AI_QUEUE_UNAVAILABLE'],
+            ], 503);
+        }
 
-        app()->call([
-            new ParsePdfDocumentJob($research->id, (int) $file->id, $research->agency_id, $uploadedByUserId),
-            'handle',
-        ]);
-        app()->call([
-            new ExtractResearchMetadataJob($research->id, (int) $file->id, $research->agency_id, $uploadedByUserId),
-            'handle',
-        ]);
-        app()->call([
-            new ClassifyResearchSdgJob($research->id, (int) $file->id, $research->agency_id, $uploadedByUserId),
-            'handle',
-        ]);
+        try {
+            $result = DB::transaction(function () use ($request, $research): array {
+                $actor = $request->user();
+                $lockedResearch = Research::query()
+                    ->whereKey($research->id)
+                    ->where('agency_id', $actor?->agency_id)
+                    ->lockForUpdate()
+                    ->first();
 
-        return ApiResponse::success('Agency AI results processed.', $this->aiResultsData($research));
+                if (! $lockedResearch
+                    || ! $actor?->isActive()
+                    || ! $actor->isAgencyAdmin()
+                    || ! $actor->can('updateAgencyDraft', $lockedResearch)) {
+                    throw new AuthorizationException;
+                }
+
+                $file = $this->mainPdfSelector->select($lockedResearch, (int) $actor->agency_id, true);
+                $runId = $this->pipelineRuns->runId($lockedResearch, $file);
+                $existing = $this->pipelineRuns->run($file);
+                $reused = is_array($existing)
+                    && hash_equals((string) ($existing['id'] ?? ''), $runId)
+                    && in_array((string) ($existing['status'] ?? ''), ['queued', 'processing', 'completed'], true);
+
+                if ($reused) {
+                    return compact('lockedResearch', 'file', 'existing', 'reused');
+                }
+
+                $run = $this->pipelineRuns->queuedRun($lockedResearch, $file, (int) $actor->id);
+                $metadata = $file->metadata ?? [];
+                $metadata['ai_processing'] = is_array($metadata['ai_processing'] ?? null) ? $metadata['ai_processing'] : [];
+                $metadata['ai_processing']['run'] = $run;
+                $file->forceFill(['metadata' => $metadata])->save();
+
+                $this->requiredAuditWriter->record(
+                    $request,
+                    'ai_processing.queued',
+                    $lockedResearch,
+                    null,
+                    ['processing_id' => $runId, 'status' => 'queued'],
+                    [
+                        'file_id' => (int) $file->id,
+                        'file_checksum' => $file->checksum,
+                        'queue' => AiPipelineRunManager::QUEUE,
+                    ],
+                );
+
+                return [
+                    'lockedResearch' => $lockedResearch,
+                    'file' => $file,
+                    'existing' => $run,
+                    'reused' => false,
+                ];
+            }, 3);
+        } catch (AuthoritativeMainPdfException $exception) {
+            return ApiResponse::error($exception->getMessage(), [
+                'code' => [$exception->reason],
+            ], $exception->reason === 'AMBIGUOUS_MAIN_PDF' ? 409 : 422);
+        }
+
+        $file = $result['file'];
+        $run = $result['existing'];
+
+        if (! $result['reused']) {
+            $uploadedBy = $file->uploaded_by ? (int) $file->uploaded_by : (int) $request->user()->id;
+
+            try {
+                Bus::chain([
+                    new ParsePdfDocumentJob($research->id, (int) $file->id, $research->agency_id, $uploadedBy, (string) $file->checksum),
+                    new ExtractResearchMetadataJob($research->id, (int) $file->id, $research->agency_id, $uploadedBy, (string) $file->checksum),
+                    new ClassifyResearchSdgJob($research->id, (int) $file->id, $research->agency_id, $uploadedBy, (string) $file->checksum),
+                ])->onConnection((string) config('queue.default'))
+                    ->onQueue(AiPipelineRunManager::QUEUE)
+                    ->dispatch();
+            } catch (Throwable $exception) {
+                $this->pipelineRuns->failStage((int) $file->id, (string) $file->checksum, 'pdf_parsing', 'Queue dispatch failed.');
+
+                Log::error('AI pipeline dispatch failed.', [
+                    'research_id' => $research->id,
+                    'file_id' => $file->id,
+                    'processing_id' => $run['id'],
+                    'error' => $exception->getMessage(),
+                ]);
+
+                return ApiResponse::error('AI processing could not be queued. Try again later.', [
+                    'code' => ['AI_QUEUE_DISPATCH_FAILED'],
+                ], 503);
+            }
+        }
+
+        return ApiResponse::success(
+            $result['reused'] ? 'Existing AI processing run reused.' : 'AI processing queued.',
+            $this->safeProcessingRun($run, (bool) $result['reused']),
+            [],
+            202,
+        );
+    }
+
+    public function agencyProcessingStatus(Request $request, Research $research, string $processing): JsonResponse
+    {
+        $actor = $request->user();
+
+        if (! $actor?->isActive()
+            || ! $actor->isAgencyAdmin()
+            || $actor->agency_id === null
+            || (int) $research->agency_id !== (int) $actor->agency_id) {
+            throw new AuthorizationException;
+        }
+
+        $file = ResearchFile::query()
+            ->where('research_id', $research->id)
+            ->where('agency_id', $actor->agency_id)
+            ->where('metadata->ai_processing->run->id', $processing)
+            ->first();
+        $run = $file ? $this->pipelineRuns->run($file) : null;
+
+        if (! $file || ! $run) {
+            return ApiResponse::error('AI processing run was not found.', [], 404);
+        }
+
+        try {
+            $current = $this->mainPdfSelector->select($research, (int) $actor->agency_id);
+
+            if ((int) $current->id !== (int) $file->id
+                || ! hash_equals(strtolower((string) $current->checksum), strtolower((string) ($run['file_checksum'] ?? '')))) {
+                $run['status'] = 'stale';
+            }
+        } catch (AuthoritativeMainPdfException) {
+            $run['status'] = 'stale';
+        }
+
+        if ($file->file_type === 'project-accomplishment' && $run['status'] !== 'stale') {
+            $run = $this->pipelineDispatcher->reconcilePAR($file) ?? $run;
+        } elseif (in_array((string) ($run['status'] ?? ''), ['queued', 'processing'], true)) {
+            try {
+                $updatedAt = Carbon::parse((string) ($run['updated_at'] ?? $run['queued_at'] ?? ''));
+                $stalledAfter = max(300, (int) config('rikms.ai_processing.stalled_after_seconds', 1800));
+
+                if ($updatedAt->lt(now()->subSeconds($stalledAfter))) {
+                    $run['status'] = 'failed';
+                    $run['failed_at'] = now()->toISOString();
+                    $stage = collect(AiPipelineRunManager::STAGES)->first(
+                        fn (string $name): bool => (string) data_get($run, "stages.{$name}.status") === 'processing',
+                    ) ?? collect(AiPipelineRunManager::STAGES)->first(
+                        fn (string $name): bool => (string) data_get($run, "stages.{$name}.status") === 'queued',
+                    );
+
+                    if ($stage) {
+                        $run['stages'][$stage] = [
+                            'status' => 'failed',
+                            'reason' => 'Processing has not reported progress within the expected window.',
+                            'updated_at' => now()->toISOString(),
+                        ];
+                    }
+                }
+            } catch (Throwable) {
+                // A malformed timestamp is omitted rather than exposing internals.
+            }
+        }
+
+        return ApiResponse::success('AI processing status retrieved.', $this->safeProcessingRun($run));
+    }
+
+    /** @param array<string, mixed> $run */
+    private function safeProcessingRun(array $run, bool $reused = false, ?string $metadataState = null): array
+    {
+        $allowedStatuses = ['queued', 'processing', 'completed', 'failed', 'stalled', 'stale'];
+        $status = (string) ($run['status'] ?? 'failed');
+        $stages = [];
+
+        foreach (AiPipelineRunManager::STAGES as $stage) {
+            $stageData = is_array(data_get($run, "stages.{$stage}"))
+                ? data_get($run, "stages.{$stage}")
+                : [];
+            $stageStatus = (string) ($stageData['status'] ?? 'queued');
+            $stages[$stage] = array_filter([
+                'status' => in_array($stageStatus, $allowedStatuses, true) ? $stageStatus : 'failed',
+                'reason' => isset($stageData['reason'])
+                    ? str((string) $stageData['reason'])->limit(160)->toString()
+                    : null,
+                'updated_at' => $stageData['updated_at'] ?? null,
+            ], static fn (mixed $value): bool => $value !== null);
+        }
+
+        return array_filter([
+            'processing_id' => (string) ($run['id'] ?? ''),
+            'status' => in_array($status, $allowedStatuses, true) ? $status : 'failed',
+            'queue' => (string) ($run['queue'] ?? AiPipelineRunManager::QUEUE),
+            'reused' => $reused,
+            'research_id' => isset($run['research_id']) ? (int) $run['research_id'] : null,
+            'file_id' => isset($run['file_id']) ? (int) $run['file_id'] : null,
+            'queued_at' => $run['queued_at'] ?? null,
+            'started_at' => $run['started_at'] ?? null,
+            'updated_at' => $run['updated_at'] ?? null,
+            'completed_at' => $run['completed_at'] ?? null,
+            'failed_at' => $run['failed_at'] ?? null,
+            'stages' => $stages,
+            'retryable' => in_array($status, ['failed', 'stalled'], true) || $metadataState === 'missing',
+            'metadata_result_state' => $metadataState,
+        ], static fn (mixed $value): bool => $value !== null);
     }
 
     /**
      * @return array<string, mixed>
      */
-    private function aiResultsData(Research $research): array
+    private function aiResultsData(Research $research, ?Request $request = null): array
     {
         $startedAt = microtime(true);
-        $file = $this->latestResearchFile($research);
+        $selectionError = null;
+
+        try {
+            $file = $this->mainPdfSelector->select($research, $research->agency_id ? (int) $research->agency_id : null);
+        } catch (AuthoritativeMainPdfException $exception) {
+            $file = null;
+            $selectionError = [
+                'code' => $exception->reason,
+                'message' => $exception->getMessage(),
+            ];
+        }
+
         $fileId = $file?->id ? (int) $file->id : null;
         $pdfPayload = $this->pdfSummaryPayload($research, $fileId, $file);
         $metadataPayload = $this->metadataSummaryPayload($research, $fileId, $file);
         $sdgPayload = $this->sdgSummaryPayload($research, $fileId, $file);
+        $metadataEvidence = $file?->file_type === 'project-accomplishment'
+            ? $this->verifiedPARMetadataEvidence($research, $file, $metadataPayload)
+            : null;
+        unset($metadataPayload['result_id'], $metadataPayload['file_checksum']);
+        $currentRun = $file?->file_type === 'project-accomplishment'
+            ? $this->pipelineDispatcher->reconcilePAR($file)
+            : null;
+        $metadataState = ($currentRun['status'] ?? null) === 'completed'
+            ? ($metadataEvidence !== null ? 'available' : $this->parMetadataAvailability->forFile($file))
+            : null;
 
         $this->logAiResultsPayload($research, $metadataPayload, $pdfPayload, $sdgPayload, $startedAt);
 
@@ -142,9 +386,90 @@ class AiResultController extends Controller
             'research_id' => $research->id,
             'agency_id' => $research->agency_id,
             'status' => $metadataPayload['status'] ?? 'not_available',
+            'authoritative_file' => $file ? [
+                'id' => (int) $file->id,
+                'checksum' => $file->checksum,
+            ] : null,
+            'file_selection_error' => $selectionError,
+            'can_apply' => $file !== null
+                && ($request?->user()?->isActive() ?? false)
+                && ($request?->user()?->can('updateAgencyDraft', $research) ?? false),
+            'draft_version' => $research->reportDetail?->draft_version,
+            'updated_at' => $research->updated_at?->toISOString(),
             'pdf_parsing_result' => $pdfPayload,
             'ai_metadata' => $metadataPayload,
+            ...($file?->file_type === 'project-accomplishment' ? ['metadata_evidence' => $metadataEvidence] : []),
+            ...($file?->file_type === 'project-accomplishment' && $request?->user()?->can('updateAgencyDraft', $research) ? [
+                'manual_metadata_availability' => $metadataEvidence === null || ! $this->parMetadataAvailability->hasSuggestions(
+                    array_intersect_key($metadataPayload, array_flip(array_map(
+                        fn (string $field): string => 'extracted_'.$field,
+                        PARAiMetadataAvailability::SUGGESTION_FIELDS,
+                    ))),
+                )
+                    ? $this->parMetadataAvailability->manualFallbackState($file, $currentRun)
+                    : null,
+            ] : []),
+            ...($currentRun ? ['current_processing' => $this->safeProcessingRun($currentRun, metadataState: $metadataState)] : []),
             'sdg_classification' => $sdgPayload,
+        ];
+    }
+
+    private function verifiedPARMetadataEvidence(Research $research, ResearchFile $file, array $metadata): ?array
+    {
+        $run = $this->pipelineRuns->run($file);
+        $checksum = strtolower((string) $file->checksum);
+        $resultId = $metadata['result_id'] ?? null;
+
+        if ($checksum === '' || ! $resultId
+            || ($run['status'] ?? null) !== 'completed'
+            || data_get($run, 'stages.ai_metadata.status') !== 'completed'
+            || ($run['id'] ?? null) !== $this->pipelineRuns->runId($research, $file)
+            || (int) ($run['research_id'] ?? 0) !== (int) $research->id
+            || (int) ($run['file_id'] ?? 0) !== (int) $file->id
+            || strtolower((string) ($run['file_checksum'] ?? '')) !== $checksum
+            || (int) ($metadata['file_id'] ?? 0) !== (int) $file->id
+            || strtolower((string) ($metadata['file_checksum'] ?? '')) !== $checksum
+            || ($metadata['processing_status'] ?? null) !== 'completed') {
+            return null;
+        }
+
+        $applied = AuditLog::query()
+            ->where('event', 'ai_result.applied')
+            ->where('auditable_type', $research->getMorphClass())
+            ->where('auditable_id', $research->id)
+            ->where('metadata->result_id', $resultId)
+            ->where('metadata->file_id', (int) $file->id)
+            ->where('metadata->file_checksum', $file->checksum)
+            ->latest('id')
+            ->first();
+        $appliedFields = collect($applied?->new_values ?? [])
+            ->filter(fn (mixed $value, string $key): bool => $research->{$key} === $value);
+
+        if ($appliedFields->isNotEmpty()) {
+            $manualEdits = AuditLog::query()
+                ->where('event', 'research.updated')
+                ->where('auditable_type', $research->getMorphClass())
+                ->where('auditable_id', $research->id)
+                ->where('id', '>', $applied->id)
+                ->select(['id', 'old_values', 'new_values'])
+                ->lazyById();
+
+            foreach ($manualEdits as $edit) {
+                $appliedFields = $appliedFields->reject(
+                    fn (mixed $value, string $key): bool => ($edit->old_values[$key] ?? null) !== ($edit->new_values[$key] ?? null),
+                );
+
+                if ($appliedFields->isEmpty()) {
+                    break;
+                }
+            }
+        }
+
+        return [
+            'research_id' => (int) $research->id,
+            'file_id' => (int) $file->id,
+            'checksum' => $checksum,
+            'applied_fields' => $appliedFields->keys()->all(),
         ];
     }
 
@@ -192,7 +517,7 @@ class AiResultController extends Controller
 
     public function adminAiResults(Request $request, Research $research): JsonResponse
     {
-        return ApiResponse::success('Admin AI results retrieved.', $this->aiResultsData($research));
+        return ApiResponse::success('Admin AI results retrieved.', $this->aiResultsData($research, $request));
     }
 
     public function adminReview(Request $request, Research $research, string $result): JsonResponse
@@ -205,12 +530,33 @@ class AiResultController extends Controller
         return (int) $research->agency_id === (int) $request->user()->agency_id;
     }
 
-    private function reviewResult(Request $request, Research $research, string $resultId, bool $includeRawPayload): JsonResponse
+    private function reviewResult(Request $request, Research $research, string $resultId, bool $includeRawPayload, bool $lock = false): JsonResponse
     {
+        if (! $lock && app(DocumentTypeResolver::class)->resolve($research) === 'project-accomplishment') {
+            return DB::transaction(fn (): JsonResponse => $this->reviewResult(
+                $request,
+                Research::query()->lockForUpdate()->findOrFail($research->id),
+                $resultId,
+                $includeRawPayload,
+                true,
+            ));
+        }
+
         $validated = $request->validate([
             'review_status' => ['required', 'string', Rule::in(['reviewed', 'accepted', 'rejected', 'needs_revision', 'flagged'])],
             'notes' => ['nullable', 'string', 'max:2000'],
         ]);
+
+        if (! $includeRawPayload
+            && (! $request->user()?->isActive() || ! $request->user()?->can('updateAgencyDraft', $research))) {
+            throw new AuthorizationException;
+        }
+
+        try {
+            $file = $this->mainPdfSelector->select($research, $research->agency_id ? (int) $research->agency_id : null, $lock);
+        } catch (AuthoritativeMainPdfException $exception) {
+            return ApiResponse::error($exception->getMessage(), ['code' => [$exception->reason]], 409);
+        }
 
         $resolved = $this->resolveMongoResult($research, $resultId);
 
@@ -219,6 +565,12 @@ class AiResultController extends Controller
         }
 
         [$resultType, $mongoResult] = $resolved;
+
+        try {
+            $this->assertApplicableResultIdentity($mongoResult, $resultType, $research, $file, false);
+        } catch (AiResultApplicationException $exception) {
+            return ApiResponse::error($exception->getMessage(), $exception->errors, $exception->status);
+        }
 
         try {
             $mongoResult->forceFill([
@@ -266,50 +618,134 @@ class AiResultController extends Controller
             'fields' => ['required', 'array', 'min:1'],
             'fields.*' => ['string', Rule::in(['title', 'abstract', 'authors', 'keywords', 'category', 'publication_year', 'sdg_tags'])],
             'notes' => ['nullable', 'string', 'max:2000'],
+            'expected_draft_version' => ['required_without:expected_updated_at', 'nullable', 'integer', 'min:0'],
+            'expected_updated_at' => ['required_without:expected_draft_version', 'nullable', 'date'],
         ]);
 
-        $resolved = $this->resolveMongoResult($research, $resultId);
+        try {
+            $applied = DB::transaction(function () use ($request, $research, $resultId, $validated): array {
+                $actor = $request->user();
+                $lockedResearch = Research::query()
+                    ->whereKey($research->id)
+                    ->where('agency_id', $actor?->agency_id)
+                    ->lockForUpdate()
+                    ->first();
 
-        if (! $resolved) {
-            return ApiResponse::error('AI result was not found for this research record.', [], 404);
+                if (! $lockedResearch
+                    || ! $actor?->isActive()
+                    || ! $actor->can('updateAgencyDraft', $lockedResearch)) {
+                    throw new AuthorizationException;
+                }
+
+                $lockedDetail = $lockedResearch->reportDetail()->lockForUpdate()->first();
+
+                if ($lockedDetail) {
+                    if (! array_key_exists('expected_draft_version', $validated)
+                        || $validated['expected_draft_version'] === null
+                        || (int) $validated['expected_draft_version'] !== (int) $lockedDetail->draft_version) {
+                        throw new AiResultApplicationException(
+                            'The draft has changed since the AI suggestion was reviewed.',
+                            409,
+                            ['expected_draft_version' => ['Refresh the draft and review the AI suggestion again.']],
+                        );
+                    }
+                } elseif (! isset($validated['expected_updated_at'])
+                    || $lockedResearch->updated_at?->toISOString() !== $validated['expected_updated_at']) {
+                    throw new AiResultApplicationException(
+                        'The draft has changed since the AI suggestion was reviewed.',
+                        409,
+                        ['expected_updated_at' => ['Refresh the draft and review the AI suggestion again.']],
+                    );
+                }
+
+                $file = $this->mainPdfSelector->select($lockedResearch, (int) $actor->agency_id, true);
+                $resolved = $this->resolveMongoResult($lockedResearch, $resultId);
+
+                if (! $resolved) {
+                    throw new AiResultApplicationException('AI result was not found for this research record.', 404);
+                }
+
+                [$resultType, $mongoResult] = $resolved;
+                $this->assertApplicableResultIdentity($mongoResult, $resultType, $lockedResearch, $file, true, (int) $actor->id);
+
+                $alreadyApplied = AuditLog::query()
+                    ->where('event', 'ai_result.applied')
+                    ->where('auditable_type', $lockedResearch->getMorphClass())
+                    ->where('auditable_id', $lockedResearch->id)
+                    ->where('metadata->result_id', $resultId)
+                    ->exists();
+
+                if ($alreadyApplied) {
+                    throw new AiResultApplicationException(
+                        'This accepted AI result has already been applied.',
+                        409,
+                        ['result' => ['Refresh the draft before applying another suggestion.']],
+                    );
+                }
+
+                $updates = $this->officialMetadataUpdates($mongoResult, $resultType, $validated['fields']);
+
+                if ($updates === []) {
+                    throw new AiResultApplicationException('No selected AI fields are available to apply.', 422);
+                }
+
+                $this->validateOfficialMetadataUpdates($updates);
+                $oldValues = $lockedResearch->only(array_keys($updates));
+                $lockedResearch->fill($updates);
+                $changed = $lockedResearch->isDirty(array_keys($updates));
+                $lockedResearch->save();
+
+                if ($lockedDetail && ($changed || $file->file_type !== 'project-accomplishment')) {
+                    $lockedDetail->update(['draft_version' => (int) $lockedDetail->draft_version + 1]);
+                }
+
+                $this->requiredAuditWriter->record(
+                    $request,
+                    'ai_result.applied',
+                    $lockedResearch,
+                    $oldValues,
+                    $lockedResearch->fresh()->only(array_keys($updates)),
+                    [
+                        'result_id' => $resultId,
+                        'result_type' => $resultType,
+                        'file_id' => (int) $file->id,
+                        'file_checksum' => $file->checksum,
+                        'fields' => array_keys($updates),
+                        'notes' => $validated['notes'] ?? null,
+                    ],
+                );
+
+                return compact('lockedResearch', 'lockedDetail', 'mongoResult', 'resultType', 'updates');
+            }, 3);
+        } catch (AuthoritativeMainPdfException $exception) {
+            return ApiResponse::error($exception->getMessage(), ['code' => [$exception->reason]], 409);
+        } catch (AiResultApplicationException $exception) {
+            return ApiResponse::error($exception->getMessage(), $exception->errors, $exception->status);
         }
 
-        [$resultType, $mongoResult] = $resolved;
-        $updates = $this->officialMetadataUpdates($mongoResult, $resultType, $validated['fields']);
-
-        if ($updates === []) {
-            return ApiResponse::error('No selected AI fields are available to apply.', [], 422);
-        }
-
-        $oldValues = $research->only(array_keys($updates));
-
-        DB::transaction(function () use ($request, $research, $updates, $oldValues, $resultId, $resultType, $validated): void {
-            $research->update($updates);
-
-            AuditLogger::record(
-                $request,
-                'ai_result.applied',
-                $research,
-                $oldValues,
-                $research->fresh()->only(array_keys($updates)),
-                [
-                    'result_id' => $resultId,
-                    'result_type' => $resultType,
-                    'fields' => array_keys($updates),
-                    'notes' => $validated['notes'] ?? null,
-                ],
-            );
-        });
+        $lockedResearch = $applied['lockedResearch'];
+        $lockedDetail = $applied['lockedDetail'];
+        $mongoResult = $applied['mongoResult'];
+        $resultType = $applied['resultType'];
+        $updates = $applied['updates'];
 
         $mongoWarning = null;
 
         try {
-            $mongoResult->forceFill([
-                'review_status' => 'applied',
-                'reviewed_by' => $request->user()->id,
-                'reviewed_at' => now(),
-                'review_notes' => $validated['notes'] ?? null,
-            ])->save();
+            $updated = $mongoResult->newQuery()
+                ->whereKey($mongoResult->getKey())
+                ->where('review_status', 'accepted')
+                ->where('reviewed_by', $request->user()->id)
+                ->update([
+                    'review_status' => 'applied',
+                    'reviewed_by' => $request->user()->id,
+                    'reviewed_at' => now(),
+                    'review_notes' => $validated['notes'] ?? null,
+                ]);
+
+            if ($updated !== 1) {
+                throw new \RuntimeException('The accepted MongoDB review state changed before it could be marked applied.');
+            }
         } catch (Throwable $exception) {
             $mongoWarning = 'Official metadata was applied, but MongoDB review metadata could not be updated.';
             Log::warning('Unable to update MongoDB AI apply metadata after relational apply.', [
@@ -320,7 +756,8 @@ class AiResultController extends Controller
         }
 
         return ApiResponse::success('AI result applied to official research metadata.', [
-            'research' => $research->refresh()->only(array_merge(['id', 'agency_id', 'status'], array_keys($updates))),
+            'research' => $lockedResearch->refresh()->only(array_merge(['id', 'agency_id', 'status', 'updated_at'], array_keys($updates))),
+            'draft_version' => $lockedDetail?->fresh()->draft_version,
             'applied_fields' => array_keys($updates),
             'source' => [
                 'result_id' => (string) $mongoResult->getKey(),
@@ -479,6 +916,7 @@ class AiResultController extends Controller
         $result = $this->latestMongoResult(AiMetadata::class, $research, $fileId, [
             'research_id',
             'file_id',
+            'file_checksum',
             'agency_id',
             'title',
             'abstract',
@@ -503,7 +941,10 @@ class AiResultController extends Controller
             return $this->pipelineFallbackPayload($research, 'ai_metadata', 'ai_metadata', $fileId, $file);
         }
 
-        return $this->metadataPayloadFromResult($research, $result, false);
+        return $this->metadataPayloadFromResult($research, $result, false) + [
+            'result_id' => $result->getKey() ? (string) $result->getKey() : null,
+            'file_checksum' => $result->file_checksum,
+        ];
     }
 
     /**
@@ -562,11 +1003,11 @@ class AiResultController extends Controller
 
     private function latestResearchFile(Research $research): ?ResearchFile
     {
-        return $research->files()
-            ->whereNull('archived_at')
-            ->orderByDesc('uploaded_at')
-            ->orderByDesc('created_at')
-            ->first(['id', 'research_id', 'agency_id', 'uploaded_by', 'metadata', 'uploaded_at', 'created_at']);
+        try {
+            return $this->mainPdfSelector->select($research, $research->agency_id ? (int) $research->agency_id : null);
+        } catch (AuthoritativeMainPdfException) {
+            return null;
+        }
     }
 
     /**
@@ -657,10 +1098,6 @@ class AiResultController extends Controller
      */
     private function latestMongoResult(string $modelClass, Research $research, ?int $fileId = null, ?array $fields = null): mixed
     {
-        if (app()->runningUnitTests()) {
-            return null;
-        }
-
         try {
             $query = $modelClass::query()
                 ->where('research_id', (int) $research->id);
@@ -699,10 +1136,6 @@ class AiResultController extends Controller
      */
     private function resolveMongoResult(Research $research, string $resultId): ?array
     {
-        if (app()->runningUnitTests()) {
-            return null;
-        }
-
         foreach ([
             'ai_metadata' => AiMetadata::class,
             'sdg_classification' => SdgClassification::class,
@@ -740,7 +1173,7 @@ class AiResultController extends Controller
                 'abstract' => $resultType === 'ai_metadata' ? $result->abstract : null,
                 'authors' => $resultType === 'ai_metadata' ? $result->authors : null,
                 'keywords' => $resultType === 'ai_metadata' ? $result->keywords : null,
-                'category' => $resultType === 'ai_metadata' ? ($result->category ?? null) : null,
+                'category' => $resultType === 'ai_metadata' ? ($result->category ?? $result->research_category ?? null) : null,
                 'publication_year' => $resultType === 'ai_metadata' ? ($result->publication_year ?? null) : null,
                 'sdg_tags' => $this->sdgTagsFromResult($result, $resultType),
                 default => null,
@@ -752,6 +1185,74 @@ class AiResultController extends Controller
         }
 
         return $updates;
+    }
+
+    private function assertApplicableResultIdentity(
+        mixed $result,
+        string $resultType,
+        Research $research,
+        ResearchFile $file,
+        bool $requireAccepted,
+        ?int $actorId = null,
+    ): void {
+        if (! in_array($resultType, ['ai_metadata', 'sdg_classification'], true)) {
+            throw new AiResultApplicationException('This AI result type cannot update official metadata.', 422);
+        }
+
+        if ((int) $result->research_id !== (int) $research->id
+            || (int) $result->agency_id !== (int) $research->agency_id
+            || (int) $result->file_id !== (int) $file->id
+            || ! is_string($result->file_checksum)
+            || ! is_string($file->checksum)
+            || $result->file_checksum === ''
+            || ! hash_equals(strtolower($file->checksum), strtolower($result->file_checksum))) {
+            throw new AiResultApplicationException(
+                'This AI suggestion was generated from a different or superseded PDF.',
+                409,
+                ['result' => ['Process and review the current authoritative PDF before applying metadata.']],
+            );
+        }
+
+        if ((string) $result->processing_status !== 'completed') {
+            throw new AiResultApplicationException(
+                'Only successfully completed AI suggestions can be reviewed or applied.',
+                422,
+                ['result' => ['The AI result is pending, failed, or incomplete.']],
+            );
+        }
+
+        if ((string) $result->review_status === 'applied') {
+            throw new AiResultApplicationException('This AI result has already been applied.', 409);
+        }
+
+        if ($requireAccepted
+            && ((string) $result->review_status !== 'accepted'
+                || $result->reviewed_at === null
+                || $actorId === null
+                || (int) $result->reviewed_by !== $actorId)) {
+            throw new AiResultApplicationException(
+                'Explicit acceptance of the current AI suggestion is required before application.',
+                422,
+                ['result' => ['Review and accept this suggestion before applying selected fields.']],
+            );
+        }
+    }
+
+    /** @param array<string, mixed> $updates */
+    private function validateOfficialMetadataUpdates(array $updates): void
+    {
+        Validator::make($updates, [
+            'title' => ['sometimes', 'required', 'string', 'max:255'],
+            'abstract' => ['sometimes', 'nullable', 'string', 'max:50000'],
+            'authors' => ['sometimes', 'nullable', 'array', 'max:25'],
+            'authors.*' => ['string', 'max:255'],
+            'keywords' => ['sometimes', 'nullable', 'array', 'max:25'],
+            'keywords.*' => ['string', 'max:100'],
+            'category' => ['sometimes', 'nullable', 'string', 'max:120'],
+            'publication_year' => ['sometimes', 'nullable', 'integer', 'between:1900,'.((int) now()->addYear()->format('Y'))],
+            'sdgs' => ['sometimes', 'nullable', 'array', 'max:17'],
+            'sdgs.*' => ['string', 'max:50'],
+        ])->validate();
     }
 
     /**

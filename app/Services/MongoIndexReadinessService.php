@@ -65,6 +65,10 @@ class MongoIndexReadinessService
     private function collectionIndexes(string $prefix): array
     {
         return [
+            $prefix.'_idempotency_key_unique' => [
+                'idempotency_key' => 1,
+                '__unique' => 1,
+            ],
             $prefix.'_research_agency_processed_at_index' => [
                 'research_id' => 1,
                 'agency_id' => 1,
@@ -93,6 +97,10 @@ class MongoIndexReadinessService
             }
 
             $indexes[$name] = $index->getKey();
+
+            if ($index->isUnique()) {
+                $indexes[$name]['__unique'] = 1;
+            }
         }
 
         return $indexes;
@@ -101,8 +109,11 @@ class MongoIndexReadinessService
     /** @param array<string, int> $keys */
     protected function createIndex(string $collection, string $name, array $keys): void
     {
+        $unique = ($keys['__unique'] ?? 0) === 1;
+        unset($keys['__unique']);
+
         DB::connection('mongodb')
             ->getCollection($collection)
-            ->createIndex($keys, ['name' => $name]);
+            ->createIndex($keys, ['name' => $name, 'unique' => $unique]);
     }
 }

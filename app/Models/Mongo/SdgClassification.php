@@ -14,6 +14,7 @@ class SdgClassification extends Model
         'idempotency_key',
         'research_id',
         'file_id',
+        'file_checksum',
         'agency_id',
         'uploaded_by_user_id',
         'primary_sdg',
