@@ -1,7 +1,7 @@
 import { zodResolver } from '@hookform/resolvers/zod';
 import { Head, Link, router } from '@inertiajs/react';
 import { ChevronRight } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { z } from 'zod';
 import AgencyAdminLayout from '@/components/agency/AgencyAdminLayout';
@@ -18,14 +18,16 @@ import {
     uploadAgencyLogo,
 } from '@/lib/agency-profile/agency-profile-service';
 import { useAgencySession } from '@/lib/auth/agency-auth';
+import {
+    agencyImageSelectionError,
+    agencyImageUploadError,
+    useAgencyImageLimits,
+} from '@/lib/upload/upload-limits';
 import type {
     AgencyLogoState,
     AgencyProfile,
     AgencyProfileFormValues,
 } from '@/types/agency-profile';
-
-const maxLogoFileSize = 2 * 1024 * 1024;
-const validLogoTypes = ['image/png', 'image/jpeg', 'image/webp'];
 
 const agencyProfileSchema = z.object({
     agencyName: z.string().trim().min(1, 'Agency Name is required.'),
@@ -67,6 +69,8 @@ const emptyLogoState: AgencyLogoState = {
 
 export function AgencyProfilePage() {
     const session = useAgencySession();
+    const imageLimits = useAgencyImageLimits();
+    const saving = useRef(false);
     const [search, setSearch] = useState('');
     const [profile, setProfile] = useState<AgencyProfile | null>(null);
     const [isLoading, setIsLoading] = useState(true);
@@ -147,25 +151,15 @@ export function AgencyProfilePage() {
         setFeedback('');
         setSaveError('');
 
-        if (!validLogoTypes.includes(file.type)) {
+        const validationError = agencyImageSelectionError(file, imageLimits);
+
+        if (validationError) {
             setLogoState((current) => ({
                 ...current,
                 logoFile: null,
                 logoPreviewUrl: undefined,
                 logoUploadStatus: 'error',
-                error: 'Please upload a PNG, JPG, JPEG, or WebP logo file.',
-            }));
-
-            return;
-        }
-
-        if (file.size > maxLogoFileSize) {
-            setLogoState((current) => ({
-                ...current,
-                logoFile: null,
-                logoPreviewUrl: undefined,
-                logoUploadStatus: 'error',
-                error: 'Logo file size must be 2 MB or smaller.',
+                error: validationError,
             }));
 
             return;
@@ -210,25 +204,36 @@ export function AgencyProfilePage() {
     };
 
     const handleSave = async (values: AgencyProfileFormValues) => {
-        if (!profile || !hasChanges) {
+        if (!profile || !hasChanges || saving.current) {
             return;
         }
 
+        saving.current = true;
         setIsSaving(true);
         setFeedback('');
         setSaveError('');
+
+        let uploading = false;
 
         try {
             const uploadedLogo = Boolean(logoState.logoFile);
             let updatedProfile = profile;
 
             if (logoState.logoFile) {
+                uploading = true;
                 setLogoState((current) => ({
                     ...current,
                     logoUploadStatus: 'uploading',
                 }));
 
                 updatedProfile = await uploadAgencyLogo(logoState.logoFile);
+                uploading = false;
+                setProfile(updatedProfile);
+                setLogoState({
+                    logoFile: null,
+                    logoUrl: updatedProfile.logoUrl,
+                    logoUploadStatus: 'uploaded',
+                });
             } else if (!logoState.logoUrl && profile.logoUrl) {
                 updatedProfile = await removeAgencyLogo();
             }
@@ -246,6 +251,18 @@ export function AgencyProfilePage() {
             router.reload({ only: ['auth'] });
             setFeedback('Agency profile changes have been saved.');
         } catch (error) {
+            if (uploading) {
+                setLogoState((current) => ({
+                    ...current,
+                    logoFile: null,
+                    logoPreviewUrl: undefined,
+                    logoUploadStatus: 'error',
+                    error: agencyImageUploadError(error),
+                }));
+
+                return;
+            }
+
             setSaveError(
                 error instanceof Error
                     ? error.message
@@ -256,6 +273,7 @@ export function AgencyProfilePage() {
                 logoUploadStatus: 'error',
             }));
         } finally {
+            saving.current = false;
             setIsSaving(false);
         }
     };
@@ -319,6 +337,7 @@ export function AgencyProfilePage() {
                                 <div className="space-y-6">
                                     <AgencyLogoSection
                                         logoState={logoState}
+                                        isSaving={isSaving}
                                         onLogoSelected={handleLogoSelected}
                                         onRemoveLogo={handleRemoveLogo}
                                     />

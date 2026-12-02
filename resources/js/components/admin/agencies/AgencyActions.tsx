@@ -67,7 +67,7 @@ export function AgencyActions({
                 </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => onAssignAdmin(agency)}>
                     <UserCog className="size-4" aria-hidden="true" />
-                    Assign / Change Agency Admin
+                    Add Agency Admin
                 </DropdownMenuItem>
                 <DropdownMenuItem
                     onSelect={() =>

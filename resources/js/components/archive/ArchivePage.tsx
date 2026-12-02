@@ -1,6 +1,6 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { ChevronRight } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import AgencyAdminLayout from '@/components/agency/AgencyAdminLayout';
 import { ArchiveActivityList } from '@/components/archive/ArchiveActivityList';
 import { ArchivedResearchTable } from '@/components/archive/ArchivedResearchTable';
@@ -10,13 +10,12 @@ import { ArchiveStats } from '@/components/archive/ArchiveStats';
 import { DeleteArchivedResearchModal } from '@/components/archive/DeleteArchivedResearchModal';
 import { RestoreResearchModal } from '@/components/archive/RestoreResearchModal';
 import {
-    createArchiveActivity,
-    filterArchivedResearch,
+    deleteArchivedResearch,
     getArchiveActivity,
     getArchivedResearch,
-    permanentlyDeleteArchivedResearch,
     restoreArchivedResearch,
 } from '@/lib/archive/archive-service';
+import type { ArchiveResearchMeta } from '@/lib/archive/archive-service';
 import { useAgencySession } from '@/lib/auth/agency-auth';
 import { toast } from '@/lib/toast';
 import type {
@@ -31,19 +30,7 @@ const initialFilters: ArchiveFiltersValue = {
     date: 'all',
 };
 
-const initialRowsPerPage = 5;
-
-function countRecentlyArchived(records: ArchivedResearch[]) {
-    const now = new Date();
-
-    return records.filter((record) => {
-        const archiveDate = new Date(record.archiveDate);
-        const daysOld =
-            (now.getTime() - archiveDate.getTime()) / (1000 * 60 * 60 * 24);
-
-        return daysOld >= 0 && daysOld <= 7;
-    }).length;
-}
+const initialRowsPerPage = 25;
 
 export function ArchivePage() {
     const session = useAgencySession();
@@ -59,17 +46,17 @@ export function ArchivePage() {
     const [isLoading, setIsLoading] = useState(true);
     const [isRestoring, setIsRestoring] = useState(false);
     const [isDeleting, setIsDeleting] = useState(false);
-    const setFeedback = (message: string) => {
-        if (!message) {
-return;
-}
-
-        if (message.startsWith('Unable')) {
-            toast.error('Archive action failed', message);
-        } else {
-            toast.success('Archive updated', message);
-        }
-    };
+    const [archiveMeta, setArchiveMeta] = useState<ArchiveResearchMeta | null>(
+        null,
+    );
+    const [archiveError, setArchiveError] = useState(false);
+    const [activityError, setActivityError] = useState(false);
+    const [activityLoading, setActivityLoading] = useState(true);
+    const [activityPage, setActivityPage] = useState(1);
+    const [activityLastPage, setActivityLastPage] = useState(1);
+    const [refresh, setRefresh] = useState(0);
+    const mutationPending = useRef(false);
+    const agencyId = session?.agencyId;
 
     useEffect(() => {
         if (!session) {
@@ -78,64 +65,82 @@ return;
     }, [session]);
 
     useEffect(() => {
-        let isCurrent = true;
+        if (!agencyId) {
+            return;
+        }
 
-        Promise.all([getArchivedResearch(), getArchiveActivity()])
-            .then(([nextRecords, nextActivities]) => {
-                if (!isCurrent) {
-                    return;
+        const controller = new AbortController();
+        setIsLoading(true);
+        setArchiveError(false);
+        const timer = window.setTimeout(() => {
+            getArchivedResearch(
+                filters,
+                currentPage,
+                rowsPerPage,
+                controller.signal,
+            )
+                .then(({ records: nextRecords, meta }) => {
+                    if (controller.signal.aborted) {
+                        return;
+                    }
+
+                    setArchiveMeta(meta);
+
+                    if (currentPage > meta.pagination.last_page) {
+                        setCurrentPage(meta.pagination.last_page);
+
+                        return;
+                    }
+
+                    setRecords(nextRecords);
+                    setIsLoading(false);
+                })
+                .catch(() => {
+                    if (!controller.signal.aborted) {
+                        setArchiveError(true);
+                        setIsLoading(false);
+                    }
+                });
+        }, 200);
+
+        return () => {
+            window.clearTimeout(timer);
+            controller.abort();
+        };
+    }, [agencyId, currentPage, filters, refresh, rowsPerPage]);
+
+    useEffect(() => {
+        if (!agencyId) {
+            return;
+        }
+
+        const controller = new AbortController();
+        setActivityLoading(true);
+        setActivityError(false);
+        getArchiveActivity(activityPage, controller.signal)
+            .then(({ activities: nextActivities, pagination }) => {
+                if (!controller.signal.aborted) {
+                    setActivities(nextActivities);
+                    setActivityLastPage(pagination.last_page);
+                    setActivityLoading(false);
                 }
-
-                setRecords(nextRecords);
-                setActivities(nextActivities);
-                setIsLoading(false);
             })
             .catch(() => {
-                if (isCurrent) {
-                    setIsLoading(false);
-                    setFeedback('Unable to load archived research records.');
+                if (!controller.signal.aborted) {
+                    setActivityError(true);
+                    setActivityLoading(false);
                 }
             });
 
-        return () => {
-            isCurrent = false;
-        };
-    }, []);
+        return () => controller.abort();
+    }, [activityPage, agencyId, refresh]);
 
-    const filteredRecords = useMemo(
-        () => filterArchivedResearch(records, filters),
-        [records, filters],
+    const hasActiveFilters = Boolean(
+        filters.search.trim() ||
+        filters.documentType !== 'all' ||
+        filters.date !== 'all',
     );
-
-    const hasActiveFilters = useMemo(
-        () =>
-            Boolean(
-                filters.search.trim() ||
-                filters.documentType !== 'all' ||
-                filters.date !== 'all',
-            ),
-        [filters],
-    );
-
-    const totalPages = Math.max(
-        1,
-        Math.ceil(filteredRecords.length / rowsPerPage),
-    );
-    const effectiveCurrentPage = Math.min(currentPage, totalPages);
-    const pageStartIndex =
-        filteredRecords.length === 0
-            ? 0
-            : (effectiveCurrentPage - 1) * rowsPerPage;
-    const pageEndIndex = Math.min(
-        pageStartIndex + rowsPerPage,
-        filteredRecords.length,
-    );
-    const paginatedRecords = filteredRecords.slice(
-        pageStartIndex,
-        pageEndIndex,
-    );
-    const visibleStartIndex =
-        filteredRecords.length === 0 ? 0 : pageStartIndex + 1;
+    const pagination = archiveMeta?.pagination;
 
     if (!session) {
         return (
@@ -154,82 +159,46 @@ return;
         updateFilters(initialFilters);
     };
 
-    const addActivityToState = (activity: ArchiveActivity) => {
-        setActivities((current) => [activity, ...current]);
-    };
+    const handleMutation = async (action: 'restore' | 'delete') => {
+        const record = action === 'restore' ? selectedRestore : selectedDelete;
+        const allowed =
+            action === 'restore' ? record?.canRestore : record?.canDelete;
 
-    const handleRestoreConfirm = async () => {
-        if (!selectedRestore) {
+        if (!record || !allowed || mutationPending.current) {
             return;
         }
 
-        setIsRestoring(true);
+        const setPending =
+            action === 'restore' ? setIsRestoring : setIsDeleting;
+        const setSelection =
+            action === 'restore' ? setSelectedRestore : setSelectedDelete;
+        const mutate =
+            action === 'restore'
+                ? restoreArchivedResearch
+                : deleteArchivedResearch;
+        mutationPending.current = true;
+        setPending(true);
 
         try {
-            const restoredRecord = await restoreArchivedResearch(
-                selectedRestore.id,
+            await mutate(record.id);
+            toast.success(
+                'Archive updated',
+                action === 'restore'
+                    ? `${record.title} was restored.`
+                    : `${record.title} was removed from the agency archive.`,
             );
-
-            if (restoredRecord) {
-                setRecords((current) =>
-                    current.filter((record) => record.id !== restoredRecord.id),
-                );
-                addActivityToState(
-                    createArchiveActivity(
-                        'research-restored',
-                        restoredRecord.title,
-                    ),
-                );
-                setFeedback(
-                    `${restoredRecord.title} was restored to the active Research Repository.`,
-                );
-            }
-        } catch (restoreError) {
-            setFeedback(
-                restoreError instanceof Error
-                    ? restoreError.message
-                    : 'Unable to restore archived research.',
+            setActivityPage(1);
+            setRefresh((version) => version + 1);
+        } catch (error) {
+            toast.error(
+                'Archive action failed',
+                error instanceof Error ? error.message : 'Please try again.',
             );
+        } finally {
+            setSelection(null);
+            setPending(false);
+            mutationPending.current = false;
         }
-
-        setSelectedRestore(null);
-        setIsRestoring(false);
-    };
-
-    const handleDeleteConfirm = async () => {
-        if (!selectedDelete) {
-            return;
-        }
-
-        setIsDeleting(true);
-
-        try {
-            const deletedRecord = await permanentlyDeleteArchivedResearch(
-                selectedDelete.id,
-            );
-
-            if (deletedRecord) {
-                setRecords((current) =>
-                    current.filter((record) => record.id !== deletedRecord.id),
-                );
-                addActivityToState(
-                    createArchiveActivity(
-                        'research-permanently-deleted',
-                        deletedRecord.title,
-                    ),
-                );
-                setFeedback(`${deletedRecord.title} was permanently deleted.`);
-            }
-        } catch (deleteError) {
-            setFeedback(
-                deleteError instanceof Error
-                    ? deleteError.message
-                    : 'Unable to permanently delete archived research.',
-            );
-        }
-
-        setSelectedDelete(null);
-        setIsDeleting(false);
     };
 
     return (
@@ -267,63 +236,122 @@ return;
                             </p>
                         </section>
 
-                        {isLoading ? (
-                            <ArchiveLoadingState />
-                        ) : (
-                            <>
-                                <ArchiveStats
-                                    totalArchived={records.length}
-                                    recentlyArchived={countRecentlyArchived(
-                                        records,
-                                    )}
-                                    restoredResearch={
-                                        activities.filter(
-                                            (activity) =>
-                                                activity.type ===
-                                                'research-restored',
-                                        ).length
-                                    }
-                                />
+                        {archiveMeta && (
+                            <ArchiveStats
+                                totalArchived={
+                                    archiveMeta.summary.total_archived
+                                }
+                                recentlyArchived={
+                                    archiveMeta.summary.recently_archived
+                                }
+                                restoredResearch={archiveMeta.summary.restored}
+                            />
+                        )}
 
-                                <section className="overflow-hidden rounded-[10px] border border-[#e5e7eb] bg-white shadow-[0px_1px_3px_0px_rgba(0,0,0,0.1),0px_1px_2px_-1px_rgba(0,0,0,0.1)]">
-                                    <ArchiveFilters
-                                        filters={filters}
-                                        hasActiveFilters={hasActiveFilters}
-                                        onFiltersChange={updateFilters}
-                                        onClearFilters={clearFilters}
-                                    />
-
+                        <section className="overflow-hidden rounded-[10px] border border-[#e5e7eb] bg-white shadow-[0px_1px_3px_0px_rgba(0,0,0,0.1),0px_1px_2px_-1px_rgba(0,0,0,0.1)]">
+                            <ArchiveFilters
+                                filters={filters}
+                                years={archiveMeta?.years ?? []}
+                                hasActiveFilters={hasActiveFilters}
+                                onFiltersChange={updateFilters}
+                                onClearFilters={clearFilters}
+                            />
+                            {isLoading ? (
+                                <ArchiveLoadingState />
+                            ) : archiveError ? (
+                                <p role="alert" className="p-4">
+                                    Unable to load archived research.{' '}
+                                    <button
+                                        type="button"
+                                        onClick={() =>
+                                            setRefresh((version) => version + 1)
+                                        }
+                                    >
+                                        Retry
+                                    </button>
+                                </p>
+                            ) : (
+                                <>
                                     <ArchivedResearchTable
-                                        records={paginatedRecords}
+                                        records={records}
                                         isLoading={false}
                                         onRestore={setSelectedRestore}
                                         onDelete={setSelectedDelete}
                                         onClearFilters={clearFilters}
                                     />
+                                    {pagination && (
+                                        <ArchivePagination
+                                            currentPage={
+                                                pagination.current_page
+                                            }
+                                            totalPages={pagination.last_page}
+                                            rowsPerPage={rowsPerPage}
+                                            totalItems={pagination.total}
+                                            startItem={pagination.from ?? 0}
+                                            endItem={pagination.to ?? 0}
+                                            onPageChange={setCurrentPage}
+                                            onRowsPerPageChange={(nextRows) => {
+                                                setRowsPerPage(nextRows);
+                                                setCurrentPage(1);
+                                            }}
+                                        />
+                                    )}
+                                </>
+                            )}
+                        </section>
 
-                                    <ArchivePagination
-                                        currentPage={effectiveCurrentPage}
-                                        totalPages={totalPages}
-                                        rowsPerPage={rowsPerPage}
-                                        totalItems={filteredRecords.length}
-                                        startItem={visibleStartIndex}
-                                        endItem={pageEndIndex}
-                                        onPageChange={(page) =>
-                                            setCurrentPage(
-                                                Math.min(
-                                                    Math.max(page, 1),
-                                                    totalPages,
-                                                ),
-                                            )
-                                        }
-                                        onRowsPerPageChange={(nextRows) => {
-                                            setRowsPerPage(nextRows);
-                                            setCurrentPage(1);
-                                        }}
-                                    />
-                                </section>
-
+                        {activityLoading ? (
+                            <p role="status">Loading archive activity…</p>
+                        ) : activityError ? (
+                            <p role="alert">
+                                Unable to load archive activity.{' '}
+                                <button
+                                    type="button"
+                                    onClick={() =>
+                                        setRefresh((version) => version + 1)
+                                    }
+                                >
+                                    Retry
+                                </button>
+                            </p>
+                        ) : (
+                            <>
                                 <ArchiveActivityList activities={activities} />
+                                {activityLastPage > 1 && (
+                                    <nav
+                                        aria-label="Archive activity pagination"
+                                        className="flex flex-wrap gap-4 text-sm"
+                                    >
+                                        <button
+                                            type="button"
+                                            disabled={activityPage <= 1}
+                                            onClick={() =>
+                                                setActivityPage(
+                                                    activityPage - 1,
+                                                )
+                                            }
+                                        >
+                                            Previous activity page
+                                        </button>
+                                        <span>
+                                            Page {activityPage} of{' '}
+                                            {activityLastPage}
+                                        </span>
+                                        <button
+                                            type="button"
+                                            disabled={
+                                                activityPage >= activityLastPage
+                                            }
+                                            onClick={() =>
+                                                setActivityPage(
+                                                    activityPage + 1,
+                                                )
+                                            }
+                                        >
+                                            Next activity page
+                                        </button>
+                                    </nav>
+                                )}
                             </>
                         )}
                     </div>
@@ -339,7 +367,7 @@ return;
                         setSelectedRestore(null);
                     }
                 }}
-                onConfirm={handleRestoreConfirm}
+                onConfirm={() => void handleMutation('restore')}
             />
 
             <DeleteArchivedResearchModal
@@ -351,7 +379,7 @@ return;
                         setSelectedDelete(null);
                     }
                 }}
-                onConfirm={handleDeleteConfirm}
+                onConfirm={() => void handleMutation('delete')}
             />
         </>
     );

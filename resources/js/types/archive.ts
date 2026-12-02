@@ -3,12 +3,16 @@ export type ArchivedResearchStatus = 'archived';
 export type ArchivedResearchOriginalStatus =
     | 'published'
     | 'draft'
+    | 'rejected'
+    | 'submitted'
+    | 'approved'
     | 'restricted';
 
 export type ArchivedResearchDocumentType =
     | 'research-study'
     | 'terminal-report'
-    | 'project-accomplishment';
+    | 'project-accomplishment'
+    | 'unclassified';
 
 export type ArchivedResearch = {
     id: string;
@@ -22,12 +26,14 @@ export type ArchivedResearch = {
     documentType: ArchivedResearchDocumentType;
     agency: string;
     repositoryItemId?: string;
+    canRestore: boolean;
+    canDelete: boolean;
 };
 
 export type ArchiveActivityType =
     | 'research-archived'
     | 'research-restored'
-    | 'research-permanently-deleted';
+    | 'research-deleted';
 
 export type ArchiveActivity = {
     id: string;
@@ -45,7 +51,7 @@ export type ArchiveDateFilter =
     | 'all'
     | 'last-7-days'
     | 'last-30-days'
-    | 'year-2026';
+    | `year-${number}`;
 
 export type ArchiveDocumentTypeFilter = 'all' | ArchivedResearchDocumentType;
 

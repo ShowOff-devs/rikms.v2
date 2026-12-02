@@ -77,6 +77,19 @@ class Agency extends Model
         return $this->hasMany(Research::class);
     }
 
+    public function agencyAdmins()
+    {
+        return $this->users()->whereNull('archived_at')->where(function ($query): void {
+            $query->where('role', 'agency_admin')
+                ->orWhereHas('roles', fn ($roles) => $roles->where('slug', 'agency_admin'));
+        })->orderBy('id');
+    }
+
+    public function projects()
+    {
+        return $this->hasMany(Project::class);
+    }
+
     public function researchFiles()
     {
         return $this->hasMany(ResearchFile::class);

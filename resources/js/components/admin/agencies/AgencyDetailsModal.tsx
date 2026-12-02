@@ -81,21 +81,26 @@ export function AgencyDetailsModal({
                                 </dd>
                             </div>
                             <div className="flex justify-between gap-4 border-b border-[#f3f4f6] pb-3">
-                                <dt className="text-[#6a7282]">Agency Admin</dt>
+                                <dt className="text-[#6a7282]">
+                                    Agency Admins
+                                </dt>
                                 <dd className="max-w-[300px] text-right font-medium text-[#1e2939]">
-                                    {agency.agencyAdmin ? (
-                                        <span>
-                                            <span className="inline-flex items-center gap-1.5">
-                                                <UserRound className="size-4" />
-                                                {agency.agencyAdmin.fullName}
-                                            </span>
-                                            <span className="block text-xs font-normal text-[#99a1af]">
-                                                {agency.agencyAdmin.email}
-                                            </span>
-                                        </span>
-                                    ) : (
-                                        'Unassigned'
-                                    )}
+                                    {agency.agencyAdmins.length
+                                        ? agency.agencyAdmins.map((admin) => (
+                                              <span
+                                                  key={admin.id}
+                                                  className="block"
+                                              >
+                                                  <span className="inline-flex items-center gap-1.5">
+                                                      <UserRound className="size-4" />
+                                                      {admin.fullName}
+                                                  </span>
+                                                  <span className="block text-xs font-normal text-[#99a1af]">
+                                                      {admin.email}
+                                                  </span>
+                                              </span>
+                                          ))
+                                        : 'Unassigned'}
                                 </dd>
                             </div>
                             <div className="flex justify-between gap-4 border-b border-[#f3f4f6] pb-3">

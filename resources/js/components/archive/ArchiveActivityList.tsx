@@ -18,7 +18,7 @@ const activityStyles: Record<
         icon: RotateCcw,
         className: 'bg-[#dcfce7] text-[#00a63e]',
     },
-    'research-permanently-deleted': {
+    'research-deleted': {
         icon: Trash2,
         className: 'bg-[#ffe2e2] text-[#fb2c36]',
     },
@@ -37,13 +37,18 @@ export function ArchiveActivityList({ activities }: ArchiveActivityListProps) {
             </div>
 
             <div>
-                {activities.slice(0, 6).map((activity) => {
+                {activities.length === 0 && (
+                    <p className="p-4 text-sm text-[#6a7282]">
+                        No recorded agency archive activity.
+                    </p>
+                )}
+                {activities.map((activity) => {
                     const Icon = activityStyles[activity.type].icon;
 
                     return (
                         <article
                             key={activity.id}
-                            className="flex gap-3 border-b border-[#f3f4f6] px-6 py-3 last:border-b-0"
+                            className="flex flex-wrap gap-3 border-b border-[#f3f4f6] px-6 py-3 last:border-b-0"
                         >
                             <span
                                 className={`flex size-8 shrink-0 items-center justify-center rounded-[10px] ${

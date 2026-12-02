@@ -225,8 +225,6 @@ function toAgencyPayload(payload: CreateAgencyPayload | UpdateAgencyPayload) {
 }
 
 function mapAgencyFromApi(agency: AdminAgencyApiRecord): ManagedAgency {
-    const agencyAdmin = agency.agency_admins?.[0];
-
     return {
         id: String(agency.id),
         name: agency.name,
@@ -236,13 +234,11 @@ function mapAgencyFromApi(agency: AdminAgencyApiRecord): ManagedAgency {
         website: agency.website ?? undefined,
         contactEmail: agency.email ?? undefined,
         officeAddress: agency.address ?? undefined,
-        agencyAdmin: agencyAdmin
-            ? {
-                  id: String(agencyAdmin.id),
-                  fullName: agencyAdmin.name,
-                  email: agencyAdmin.email,
-              }
-            : undefined,
+        agencyAdmins: (agency.agency_admins ?? []).map((admin) => ({
+            id: String(admin.id),
+            fullName: admin.name,
+            email: admin.email,
+        })),
         totalResearch: agency.total_research,
         status: agency.status === 'active' ? 'active' : 'inactive',
         lastUpdated:

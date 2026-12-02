@@ -68,16 +68,10 @@ function AssignAgencyAdminForm({
     onOpenChange,
     onSubmit,
 }: { agency: ManagedAgency } & Omit<AssignAgencyAdminModalProps, 'agency'>) {
-    const [adminUserId, setAdminUserId] = useState(
-        agency.agencyAdmin?.id ?? '',
-    );
+    const [adminUserId, setAdminUserId] = useState('');
     const [error, setError] = useState<string | null>(null);
     const availableAdmins = adminOptions.filter(
-        (admin) =>
-            admin.status === 'active' &&
-            (!admin.assignedAgencyId ||
-                admin.assignedAgencyId === agency.id ||
-                admin.id === agency.agencyAdmin?.id),
+        (admin) => admin.status === 'active' && !admin.assignedAgencyId,
     );
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {

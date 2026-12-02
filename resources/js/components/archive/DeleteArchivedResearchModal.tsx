@@ -31,11 +31,11 @@ export function DeleteArchivedResearchModal({
             <DialogContent className="rounded-[14px] border-[#ffc9c9] bg-white">
                 <DialogHeader>
                     <DialogTitle className="text-[#e7000b]">
-                        Permanently Delete Research?
+                        Remove Research from Archive?
                     </DialogTitle>
                     <DialogDescription className="text-[#6a7282]">
-                        This action cannot be undone. The research record will
-                        be permanently deleted from the archive.
+                        This removes the research from the agency archive. The
+                        record and its files are retained.
                     </DialogDescription>
                 </DialogHeader>
 
@@ -44,8 +44,8 @@ export function DeleteArchivedResearchModal({
                         {record.title}
                     </p>
                     <p className="mt-1 text-xs text-[#e7000b]">
-                        Permanent deletion removes this archive entry from
-                        agency recovery workflows.
+                        Agency Admins cannot restore it through this archive
+                        after removal.
                     </p>
                 </div>
 
@@ -64,7 +64,7 @@ export function DeleteArchivedResearchModal({
                         disabled={isLoading}
                         className="h-9 rounded-[8px] bg-[#fb2c36] px-4 text-sm font-medium text-white hover:bg-[#e7000b] disabled:cursor-not-allowed disabled:opacity-60"
                     >
-                        {isLoading ? 'Deleting...' : 'Delete Permanently'}
+                        {isLoading ? 'Removing...' : 'Remove from Archive'}
                     </button>
                 </div>
             </DialogContent>
