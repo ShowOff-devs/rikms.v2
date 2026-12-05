@@ -8,6 +8,17 @@ use Illuminate\Support\Collection;
 
 class UserNotificationPreferences
 {
+    public static function canReceiveScheduledReport(User $user, int $agencyId, string $preference): bool
+    {
+        return $user->isActive()
+            && $user->isAgencyAdmin()
+            && (int) $user->agency_id === $agencyId
+            && filled($user->email)
+            && $user->hasVerifiedEmail()
+            && $user->agency?->status === 'active'
+            && self::wants($user, $preference, false);
+    }
+
     public static function wants(User $user, string $preference, bool $default = true): bool
     {
         $preferences = $user->notification_preferences ?? [];

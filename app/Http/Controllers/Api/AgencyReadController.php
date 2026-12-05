@@ -235,7 +235,9 @@ class AgencyReadController extends Controller
                 $query->where('type', 'analytics')->orWhere('type', 'like', 'analytics.%');
             }),
             'settings' => $query->where(function (Builder $query): void {
-                $query->where('type', 'settings')->orWhere('type', 'like', 'settings.%');
+                $query->where('type', 'settings')
+                    ->orWhere('type', 'like', 'settings.%')
+                    ->orWhere('type', 'like', 'security.%');
             }),
             default => $query->whereRaw('1 = 0'),
         };
@@ -287,16 +289,7 @@ class AgencyReadController extends Controller
 
     private function agencyNotificationQuery(Request $request): Builder
     {
-        $query = Notification::query();
-
-        if ($request->user()->isSuperAdmin()) {
-            return $query;
-        }
-
-        return $query->where(function (Builder $query) use ($request): void {
-            $query->where('agency_id', $request->user()->agency_id)
-                ->orWhere('user_id', $request->user()->id);
-        })->visibleTo($request->user()->id);
+        return Notification::query()->forAgencyInbox($request->user());
     }
 
     private function agencyResearchFileQuery(Request $request): Builder

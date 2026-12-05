@@ -439,6 +439,11 @@ test('password change revokes other sessions and records security activity', fun
         ->and(AuditLog::where('event', 'agency.account.password_changed')->exists())->toBeTrue()
         ->and(SecurityEvent::where('event_type', 'password.changed')->exists())->toBeTrue()
         ->and(Notification::where('type', 'security.password_changed')->exists())->toBeTrue();
+
+    $this->getJson('/api/agency/notifications?category=settings')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.type', 'security.password_changed');
 });
 
 test('agency settings reports confirmed two factor state from fortify fields', function () {
@@ -595,4 +600,37 @@ test('agency notification preferences control access decisions and research uplo
         'user_id' => $subscribedAdmin->id,
         'type' => 'research.created',
     ]);
+
+    $privateNotification = Notification::query()
+        ->where('user_id', $subscribedAdmin->id)
+        ->where('type', 'research.created')
+        ->sole();
+    $sharedNotification = Notification::query()->create([
+        'agency_id' => $agency->id,
+        'type' => 'research.revision_requested',
+        'title' => 'Shared revision notice',
+        'message' => 'Available to agency admins.',
+    ]);
+
+    $this->getJson('/api/agency/notifications')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.id', $sharedNotification->id)
+        ->assertJsonPath('meta.notification_counts.unread', 1);
+    $this->getJson('/api/agency/dashboard')
+        ->assertOk()
+        ->assertJsonPath('data.metrics.unread_notifications', 1);
+    $this->postJson("/api/agency/notifications/{$privateNotification->id}/read")
+        ->assertForbidden();
+    $this->postJson("/api/agency/notifications/{$privateNotification->id}/unread")
+        ->assertForbidden();
+    $this->postJson('/api/agency/notifications/read-all')
+        ->assertOk()
+        ->assertJsonPath('data.updated_count', 1)
+        ->assertJsonPath('data.unread_count', 0);
+
+    $this->actingAs($subscribedAdmin)->getJson('/api/agency/notifications')
+        ->assertOk()
+        ->assertJsonCount(2, 'data')
+        ->assertJsonPath('meta.notification_counts.unread', 2);
 });

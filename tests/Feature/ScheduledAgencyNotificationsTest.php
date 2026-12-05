@@ -38,6 +38,12 @@ test('weekly digest queues an agency activity summary only for opted-in verified
     $agency = scheduledNotificationAgency('weekly');
     $recipient = scheduledNotificationUser($agency, ['weeklyDigest' => true]);
     $optedOut = scheduledNotificationUser($agency, ['weeklyDigest' => false]);
+    $formerAdmin = User::factory()->create([
+        'agency_id' => $agency->id,
+        'role' => 'public',
+        'status' => 'active',
+        'notification_preferences' => ['weeklyDigest' => true],
+    ]);
 
     $research = Research::create([
         'slug' => 'weekly-digest-research',
@@ -87,6 +93,18 @@ test('weekly digest queues an agency activity summary only for opted-in verified
             && $notification->data['views'] === 1,
     );
     Notification::assertNotSentTo($optedOut, WeeklyAgencyDigestNotification::class);
+    Notification::assertNotSentTo($formerAdmin, WeeklyAgencyDigestNotification::class);
+
+    $this->artisan('agency:send-scheduled-notifications', ['frequency' => 'weekly'])
+        ->expectsOutput('Queued 0 weekly agency notification(s).')
+        ->assertSuccessful();
+    Notification::assertSentToTimes($recipient, WeeklyAgencyDigestNotification::class, 1);
+
+    $queued = Notification::sent($recipient, WeeklyAgencyDigestNotification::class)->sole();
+    expect($queued->shouldSend($recipient))->toBeTrue();
+
+    $recipient->roles()->detach();
+    expect($queued->shouldSend($recipient->fresh()))->toBeFalse();
 });
 
 test('monthly report honors its separate preference and renders the analytics email', function () {

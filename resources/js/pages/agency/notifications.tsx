@@ -120,9 +120,17 @@ export default function AgencyNotificationsPage() {
         useState<AgencyNotificationCounts>(initialCounts);
     const [page, setPage] = useState(1);
     const [rowsPerPage, setRowsPerPage] = useState(10);
-    const [isLoading, setIsLoading] = useState(true);
+    const [settledRequestKey, setSettledRequestKey] = useState<string>();
     const [error, setError] = useState('');
     const [reloadToken, setReloadToken] = useState(0);
+    const requestKey = JSON.stringify([
+        debouncedSearch,
+        filter,
+        page,
+        reloadToken,
+        rowsPerPage,
+    ]);
+    const isLoading = settledRequestKey !== requestKey;
 
     useEffect(() => {
         if (!session) {
@@ -131,15 +139,19 @@ export default function AgencyNotificationsPage() {
     }, [session]);
 
     useEffect(() => {
+        const nextSearch = search.trim();
+
+        if (nextSearch === debouncedSearch) {
+            return;
+        }
+
         const timeout = window.setTimeout(() => {
-            setIsLoading(true);
-            setError('');
             setPage(1);
-            setDebouncedSearch(search.trim());
+            setDebouncedSearch(nextSearch);
         }, 300);
 
         return () => window.clearTimeout(timeout);
-    }, [search]);
+    }, [search, debouncedSearch]);
 
     useEffect(() => {
         let isCurrent = true;
@@ -166,7 +178,8 @@ export default function AgencyNotificationsPage() {
                 setNotifications(result.notifications);
                 setPagination(result.pagination);
                 setCounts(result.counts);
-                setIsLoading(false);
+                setError('');
+                setSettledRequestKey(requestKey);
             })
             .catch((requestError: unknown) => {
                 if (!isCurrent || isAbortError(requestError)) {
@@ -176,14 +189,14 @@ export default function AgencyNotificationsPage() {
                 setError(
                     'Notifications could not be loaded. Please try again.',
                 );
-                setIsLoading(false);
+                setSettledRequestKey(requestKey);
             });
 
         return () => {
             isCurrent = false;
             controller.abort();
         };
-    }, [debouncedSearch, filter, page, reloadToken, rowsPerPage]);
+    }, [debouncedSearch, filter, page, requestKey, rowsPerPage]);
 
     const handleReadToggle = async (notification: AgencyNotification) => {
         try {
@@ -191,8 +204,6 @@ export default function AgencyNotificationsPage() {
                 notification.id,
                 !notification.isRead,
             );
-            setIsLoading(true);
-            setError('');
             setReloadToken((current) => current + 1);
         } catch {
             setError(
@@ -204,8 +215,6 @@ export default function AgencyNotificationsPage() {
     const handleMarkAllRead = async () => {
         try {
             await markAllAgencyNotificationsRead();
-            setIsLoading(true);
-            setError('');
             setPage(1);
             setReloadToken((current) => current + 1);
         } catch {
@@ -295,8 +304,6 @@ export default function AgencyNotificationsPage() {
                                             key={option.value}
                                             type="button"
                                             onClick={() => {
-                                                setIsLoading(true);
-                                                setError('');
                                                 setFilter(option.value);
                                                 setPage(1);
                                             }}
@@ -326,8 +333,6 @@ export default function AgencyNotificationsPage() {
                                 <NotificationErrorState
                                     message={error}
                                     onRetry={() => {
-                                        setIsLoading(true);
-                                        setError('');
                                         setReloadToken(
                                             (current) => current + 1,
                                         );
@@ -359,8 +364,6 @@ export default function AgencyNotificationsPage() {
                                     rowsPerPage={rowsPerPage}
                                     totalItems={pagination.total}
                                     onPageChange={(nextPage) => {
-                                        setIsLoading(true);
-                                        setError('');
                                         setPage(
                                             Math.min(
                                                 Math.max(nextPage, 1),
@@ -372,8 +375,6 @@ export default function AgencyNotificationsPage() {
                                         );
                                     }}
                                     onRowsPerPageChange={(nextRowsPerPage) => {
-                                        setIsLoading(true);
-                                        setError('');
                                         setRowsPerPage(nextRowsPerPage);
                                         setPage(1);
                                     }}

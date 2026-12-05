@@ -10,6 +10,8 @@ use App\Support\Statuses;
 use App\Support\UserNotificationPreferences;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
+use Throwable;
 
 class SendScheduledAgencyNotifications extends Command
 {
@@ -37,20 +39,37 @@ class SendScheduledAgencyNotifications extends Command
             ->whereNotNull('agency_id')
             ->whereNotNull('email')
             ->whereNotNull('email_verified_at')
-            ->with('agency')
+            ->with(['agency', 'roles'])
             ->orderBy('id')
             ->chunkById(100, function ($users) use ($reports, $frequency, $preference, $startsAt, $endsAt, &$queued): void {
                 foreach ($users as $user) {
-                    if (! UserNotificationPreferences::wants($user, $preference, false)) {
+                    $agencyId = (int) $user->agency_id;
+                    if (! UserNotificationPreferences::canReceiveScheduledReport($user, $agencyId, $preference)) {
                         continue;
                     }
 
-                    $data = $reports->summary($user, $startsAt, $endsAt);
-                    $notification = $frequency === 'weekly'
-                        ? new WeeklyAgencyDigestNotification($data)
-                        : new MonthlyAgencyAnalyticsReportNotification($data);
+                    $dispatch = [
+                        'user_id' => $user->id,
+                        'agency_id' => $agencyId,
+                        'frequency' => $frequency,
+                        'period_start' => $startsAt->toDateString(),
+                    ];
+                    $dispatches = DB::table('agency_scheduled_email_dispatches');
+                    if ($dispatches->insertOrIgnore($dispatch) === 0) {
+                        continue;
+                    }
 
-                    $user->notify($notification);
+                    try {
+                        $data = $reports->summary($user, $startsAt, $endsAt) + ['agencyId' => $agencyId];
+                        $notification = $frequency === 'weekly'
+                            ? new WeeklyAgencyDigestNotification($data)
+                            : new MonthlyAgencyAnalyticsReportNotification($data);
+                        $user->notify($notification);
+                    } catch (Throwable $exception) {
+                        $dispatches->where($dispatch)->delete();
+
+                        throw $exception;
+                    }
                     $queued++;
                 }
             });
