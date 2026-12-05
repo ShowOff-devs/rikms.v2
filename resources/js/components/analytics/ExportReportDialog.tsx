@@ -1,5 +1,5 @@
 import { FileDown } from 'lucide-react';
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import {
     Dialog,
     DialogContent,
@@ -8,24 +8,37 @@ import {
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
-import type { AnalyticsFilters } from '@/types/analytics';
+
+type ExportFormat = 'pdf' | 'csv' | 'xlsx';
 
 export function ExportReportDialog({
     open,
     filters,
+    report = 'repository',
     isExporting,
     onOpenChange,
     onConfirm,
 }: {
     open: boolean;
-    filters: AnalyticsFilters;
+    filters: Record<string, string | undefined>;
+    report?: 'repository' | 'project-reports';
     isExporting: boolean;
     onOpenChange: (open: boolean) => void;
-    onConfirm: (format: 'pdf' | 'csv') => void;
+    onConfirm: (format: ExportFormat) => void;
 }) {
-    const [format, setFormat] = useState<'pdf' | 'csv'>('pdf');
+    const [format, setFormat] = useState<ExportFormat>('pdf');
+    const formatId = useId();
+    const isProjectReport = report === 'project-reports';
+    const projectFormatDescription = {
+        pdf: 'Includes summary metrics, budget totals, and up to 500 matching report records.',
+        csv: 'Includes all matching report records with workflow, completeness, budget, and accomplishment data.',
+        xlsx: 'Includes a Summary sheet and a styled, filterable Report Data sheet.',
+    };
     const activeFilters = Object.entries(filters).filter(
-        ([, value]) => value && value !== 'all',
+        ([key, value]) =>
+            value &&
+            value !== 'all' &&
+            !(key === 'count_mode' && value === 'versions'),
     );
 
     return (
@@ -34,62 +47,77 @@ export function ExportReportDialog({
                 <DialogHeader>
                     <DialogTitle className="flex items-center gap-2 text-[#1e3a8a]">
                         <FileDown className="size-5" />
-                        Export Analytics Report
+                        {isProjectReport
+                            ? 'Export Project Report Analytics'
+                            : 'Export Analytics Report'}
                     </DialogTitle>
                     <DialogDescription>
-                        Generate a printable PDF report or CSV data file using
-                        the active agency analytics filters.
+                        {isProjectReport
+                            ? 'Generate a PDF, CSV, or Excel workbook using the active project report filters.'
+                            : 'Generate a printable PDF report or CSV data file using the active agency analytics filters.'}
                     </DialogDescription>
                 </DialogHeader>
 
                 <div className="grid gap-4 rounded-[12px] border border-[#e5e7eb] bg-[#f9fafb] p-4">
                     <div>
                         <label
-                            htmlFor="agency-export-format"
+                            htmlFor={formatId}
                             className="text-sm font-semibold text-[#1e2939]"
                         >
                             Export format
                         </label>
                         <select
-                            id="agency-export-format"
+                            id={formatId}
                             value={format}
+                            disabled={isExporting}
                             onChange={(event) =>
-                                setFormat(event.target.value as 'pdf' | 'csv')
+                                setFormat(event.target.value as ExportFormat)
                             }
                             className="mt-2 h-10 w-full rounded-[10px] border border-[#d1d5dc] bg-white px-3 text-sm text-[#1e2939]"
                         >
                             <option value="pdf">PDF</option>
                             <option value="csv">CSV</option>
+                            {isProjectReport ? (
+                                <option value="xlsx">
+                                    Excel Workbook (.xlsx)
+                                </option>
+                            ) : null}
                         </select>
                     </div>
-                    <div>
-                        <p className="text-sm font-semibold text-[#1e2939]">
-                            Included sections
+                    {isProjectReport ? (
+                        <p className="text-sm text-[#4a5565]">
+                            {projectFormatDescription[format]}
                         </p>
-                        <div className="mt-3 grid gap-2 sm:grid-cols-2">
-                            {[
-                                'Summary metrics',
-                                'Publication charts',
-                                'SDG contribution',
-                                'Access requests',
-                                'Download activity',
-                                'Most accessed research',
-                            ].map((section) => (
-                                <label
-                                    key={section}
-                                    className="flex items-center gap-2 text-sm text-[#4a5565]"
-                                >
-                                    <input
-                                        type="checkbox"
-                                        checked
-                                        readOnly
-                                        className="size-4 rounded border-[#d1d5dc]"
-                                    />
-                                    {section}
-                                </label>
-                            ))}
+                    ) : (
+                        <div>
+                            <p className="text-sm font-semibold text-[#1e2939]">
+                                Included sections
+                            </p>
+                            <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                                {[
+                                    'Summary metrics',
+                                    'Publication charts',
+                                    'SDG contribution',
+                                    'Access requests',
+                                    'Download activity',
+                                    'Most accessed research',
+                                ].map((section) => (
+                                    <label
+                                        key={section}
+                                        className="flex items-center gap-2 text-sm text-[#4a5565]"
+                                    >
+                                        <input
+                                            type="checkbox"
+                                            checked
+                                            readOnly
+                                            className="size-4 rounded border-[#d1d5dc]"
+                                        />
+                                        {section}
+                                    </label>
+                                ))}
+                            </div>
                         </div>
-                    </div>
+                    )}
 
                     <div>
                         <p className="text-sm font-semibold text-[#1e2939]">
@@ -106,7 +134,10 @@ export function ExportReportDialog({
                                         key={key}
                                         className="rounded-full bg-white px-3 py-1 text-xs font-medium text-[#1e3a8a]"
                                     >
-                                        {key}: {value}
+                                        {isProjectReport
+                                            ? key.replaceAll('_', ' ')
+                                            : key}
+                                        : {value}
                                     </span>
                                 ))
                             )}

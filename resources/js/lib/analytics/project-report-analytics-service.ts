@@ -12,6 +12,41 @@ import type {
 } from '@/types/project-report-analytics';
 
 const allValue = 'all';
+const dateRangePairs = [
+    ['date_from', 'date_to'],
+    ['period_date_from', 'period_date_to'],
+] as const;
+
+export function countActiveProjectReportFilters(
+    filters: ProjectReportAnalyticsFilters,
+) {
+    return Object.entries(filters).filter(
+        ([key, value]) =>
+            value &&
+            value !== allValue &&
+            !(key === 'count_mode' && value === 'versions'),
+    ).length;
+}
+
+export function updateProjectReportFilter(
+    filters: ProjectReportAnalyticsFilters,
+    key: keyof ProjectReportAnalyticsFilters,
+    value: string,
+): ProjectReportAnalyticsFilters {
+    const next = { ...filters, [key]: value };
+
+    for (const [fromKey, toKey] of dateRangePairs) {
+        const from = next[fromKey];
+        const to = next[toKey];
+
+        if ((key === fromKey || key === toKey) && from && to && from > to) {
+            next[key === fromKey ? toKey : fromKey] = '';
+        }
+    }
+
+    return next;
+}
+
 const persistedFilterKeys: (keyof ProjectReportAnalyticsFilters)[] = [
     'agency_id',
     'report_type',
@@ -351,16 +386,21 @@ export async function exportAdminProjectReportAnalytics(
 
 export async function exportAgencyProjectReportAnalytics(
     filters: ProjectReportAnalyticsFilters,
-    format: 'pdf' | 'csv',
+    format: 'pdf' | 'csv' | 'xlsx',
 ) {
     const params = paramsFromFilters(filters);
     params.set('format', format);
+    const accept = {
+        pdf: 'application/pdf',
+        csv: 'text/csv',
+        xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    }[format];
     const response = await fetch(
         `/api/agency/analytics/project-reports/export?${params.toString()}`,
         {
             credentials: 'same-origin',
             headers: {
-                Accept: format === 'pdf' ? 'application/pdf' : 'text/csv',
+                Accept: accept,
                 'X-Requested-With': 'XMLHttpRequest',
             },
         },

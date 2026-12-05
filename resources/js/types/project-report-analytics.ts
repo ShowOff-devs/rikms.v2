@@ -63,11 +63,12 @@ export type ProjectReportSummary = {
     published_reports: number;
     reports_with_financial_data: number;
     reports_without_financial_data: number;
-    total_allotted_budget: string;
-    total_released_amount: string;
-    total_obligated_amount: string;
-    total_utilized_amount: string;
-    total_remaining_balance: string;
+    reports_with_comparable_budget: number;
+    total_allotted_budget: string | null;
+    total_released_amount: string | null;
+    total_obligated_amount: string | null;
+    total_utilized_amount: string | null;
+    total_remaining_balance: string | null;
     overall_utilization_percentage: number | null;
     count_mode?: 'versions' | 'logical';
     counted_reports?: number;
@@ -179,11 +180,12 @@ export type ProjectReportBudgetTotals = {
     report_count: number;
     reports_with_financial_data: number;
     reports_without_financial_data: number;
-    allotted_budget: string;
-    released_amount: string;
-    obligated_amount: string;
-    utilized_amount: string;
-    remaining_balance: string;
+    reports_with_comparable_budget: number;
+    allotted_budget: string | null;
+    released_amount: string | null;
+    obligated_amount: string | null;
+    utilized_amount: string | null;
+    remaining_balance: string | null;
     utilization_percentage: number | null;
 };
 
@@ -210,9 +212,9 @@ export type ProjectReportAgencyComparison = {
     report_count: number;
     complete_count: number;
     incomplete_count: number;
-    allotted_budget: string;
-    utilized_amount: string;
-    remaining_balance: string;
+    allotted_budget: string | null;
+    utilized_amount: string | null;
+    remaining_balance: string | null;
     utilization_percentage: number | null;
     reports_without_financial_data: number;
 };

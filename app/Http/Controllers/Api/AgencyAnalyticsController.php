@@ -37,14 +37,15 @@ class AgencyAnalyticsController extends Controller
     public function show(Request $request): JsonResponse
     {
         $filters = $this->filters($request);
-        $records = $this->filteredResearch($request, $filters);
+        $includeRecords = $request->query('view') !== 'summary';
+        $records = $this->filteredResearch($request, $filters, $includeRecords);
         $previousRecords = $filters['year'] === 'all'
             ? null
             : $this->filteredResearch($request, [
                 ...$filters,
                 'year' => (string) ((int) $filters['year'] - 1),
-            ]);
-        $downloadActivity = $this->downloadActivity($request, $records);
+            ], includeFiles: false);
+        $downloadActivity = $this->downloadActivity($request, $records, $includeRecords);
 
         return ApiResponse::success('Agency analytics retrieved.', [
             'filters' => $filters,
@@ -55,10 +56,13 @@ class AgencyAnalyticsController extends Controller
             'mostAccessedResearch' => $this->mostAccessedResearch($records),
             'accessRequestBreakdown' => $this->accessRequestBreakdown($records),
             'downloadTrends' => $downloadActivity['trends'],
-            'records' => $records->map(fn (Research $research): array => $this->analyticsRecord(
-                $research,
-                $downloadActivity['byResearch'][(string) $research->id] ?? array_fill(0, 12, 0),
-            ))->values(),
+            'downloadActivityYear' => $downloadActivity['year'],
+            ...($includeRecords ? [
+                'records' => $records->map(fn (Research $research): array => $this->analyticsRecord(
+                    $research,
+                    $downloadActivity['byResearch'][(string) $research->id],
+                ))->values(),
+            ] : []),
             'filterOptions' => $this->filterOptions($request),
         ]);
     }
@@ -156,9 +160,10 @@ class AgencyAnalyticsController extends Controller
             ]);
     }
 
-    private function filteredResearch(Request $request, array $filters): Collection
+    private function filteredResearch(Request $request, array $filters, bool $includeFiles): Collection
     {
         $records = $this->filteredResearchQuery($request, $filters)
+            ->when(! $includeFiles, fn (Builder $query) => $query->without('files'))
             ->limit(self::DASHBOARD_RECORD_LIMIT + 1)
             ->get();
 
@@ -370,14 +375,14 @@ class AgencyAnalyticsController extends Controller
         ];
     }
 
-    private function downloadActivity(Request $request, Collection $records): array
+    private function downloadActivity(Request $request, Collection $records, bool $includeRecords): array
     {
         $startOfYear = now()->startOfYear();
         $months = collect(range(0, 11))->map(fn (int $offset) => $startOfYear->copy()->addMonths($offset));
         $researchIds = $records->pluck('id');
-        $byResearch = $researchIds
-            ->mapWithKeys(fn (int|string $id): array => [(string) $id => array_fill(0, 12, 0)])
-            ->all();
+        $byResearch = $includeRecords
+            ? array_fill_keys($researchIds->all(), array_fill(0, 12, 0))
+            : [];
 
         $monthlyTotals = array_fill(0, 12, 0);
 
@@ -395,15 +400,16 @@ class AgencyAnalyticsController extends Controller
                 ->where('event_type', 'download')
                 ->where('occurred_at', '>=', $startOfYear)
                 ->where('occurred_at', '<', $startOfYear->copy()->addYear())
-                ->select('research_id')
                 ->selectRaw("{$monthExpression} as month_number, count(*) as aggregate")
-                ->groupBy('research_id')
+                ->when($includeRecords, fn (Builder $query) => $query->addSelect('research_id')->groupBy('research_id'))
                 ->groupByRaw($monthExpression)
                 ->get();
 
             foreach ($counts as $count) {
                 $index = (int) $count->month_number - 1;
-                $byResearch[(string) $count->research_id][$index] = (int) $count->aggregate;
+                if ($includeRecords) {
+                    $byResearch[(string) $count->research_id][$index] = (int) $count->aggregate;
+                }
                 $monthlyTotals[$index] += (int) $count->aggregate;
             }
         }
@@ -415,7 +421,7 @@ class AgencyAnalyticsController extends Controller
             ];
         })->all();
 
-        return ['trends' => $trends, 'byResearch' => $byResearch];
+        return ['trends' => $trends, 'byResearch' => $byResearch, 'year' => $startOfYear->year];
     }
 
     private function filterOptions(Request $request): array
@@ -566,7 +572,7 @@ class AgencyAnalyticsController extends Controller
             return 'external-link';
         }
 
-        return match ($accessLevel) {
+        return match (strtolower(trim($accessLevel ?? ''))) {
             'public' => 'public',
             'restricted' => 'restricted',
             'embargo', 'embargoed' => 'embargo',
@@ -578,13 +584,20 @@ class AgencyAnalyticsController extends Controller
 
     private function applyAccessTypeFilter(Builder $query, string $accessType): void
     {
+        $hasExternalUrl = "TRIM(COALESCE(external_url, '')) <> ''";
+        $accessLevel = DB::raw("LOWER(TRIM(COALESCE(access_level, '')))");
+        if ($accessType === 'external-link') {
+            $query->where(fn (Builder $external) => $external
+                ->whereRaw($hasExternalUrl)->orWhere($accessLevel, 'external'));
+
+            return;
+        }
+
+        $query->whereRaw("TRIM(COALESCE(external_url, '')) = ''");
         match ($accessType) {
-            'external-link' => $query->whereNotNull('external_url')->where('external_url', '!=', ''),
-            'embargo' => $query->whereIn('access_level', ['embargo', 'embargoed']),
-            'request-access' => $query->where('access_level', 'request_required')->where(function (Builder $query): void {
-                $query->whereNull('external_url')->orWhere('external_url', '');
-            }),
-            default => $query->where('access_level', $accessType),
+            'embargo' => $query->whereIn($accessLevel, ['embargo', 'embargoed']),
+            'request-access' => $query->whereNotIn($accessLevel, ['public', 'restricted', 'embargo', 'embargoed', 'external']),
+            default => $query->where($accessLevel, $accessType),
         };
     }
 }

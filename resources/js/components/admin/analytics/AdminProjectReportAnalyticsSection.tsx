@@ -939,7 +939,7 @@ function ProjectReportSummaryCards({
         ],
         [
             'balance',
-            'Regional Remaining Balance',
+            'Regional Remaining Balance (Comparable Reports)',
             formatCurrency(summary.total_remaining_balance),
             Landmark,
             'bg-[#f8fafc] text-[#475569]',
@@ -1083,7 +1083,7 @@ function RegionalBudgetPanel({
                         />
                     ))}
                     <p className="text-xs leading-5 text-[#6a7282]">
-                        Overall utilization:{' '}
+                        Utilization for reports with both allotted and utilized amounts:{' '}
                         <span className="font-semibold text-[#1e2939]">
                             {formatPercentage(
                                 budget.totals.utilization_percentage,
@@ -1690,7 +1690,7 @@ function BudgetBar({
     color,
 }: {
     label: string;
-    amount: string;
+    amount: string | null;
     maxAmount: number;
     color: string;
 }) {
@@ -1724,7 +1724,7 @@ function BudgetMiniBar({
     color,
 }: {
     label: string;
-    amount: string;
+    amount: string | null;
     maxAmount: number;
     color: string;
 }) {

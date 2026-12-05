@@ -10,7 +10,7 @@
 <table class="summary"><tr>
 <td><strong>{{ $summary['total_reports'] }}</strong>Total reports</td><td><strong>{{ $summary['terminal_reports'] }}</strong>Terminal</td>
 <td><strong>{{ $summary['project_accomplishment_reports'] }}</strong>Accomplishment</td><td><strong>{{ $summary['complete_reports'] }}</strong>Complete</td>
-<td><strong>{{ $summary['overall_utilization_percentage'] === null ? 'Not reported' : number_format((float)$summary['overall_utilization_percentage'],2).'%' }}</strong>Budget utilization</td>
+<td><strong>{{ $summary['overall_utilization_percentage'] === null ? 'Not reported' : number_format((float)$summary['overall_utilization_percentage'],2).'%' }}</strong>Budget utilization (reports with both amounts)</td>
 </tr></table>
 <table class="records"><thead><tr><th>ID</th><th style="width:24%">Title</th><th>Agency</th><th>Type / Period</th><th>Year</th><th>Status</th><th>Completeness</th><th>Allotted</th><th>Utilized</th><th>Util. %</th><th>Physical %</th></tr></thead><tbody>
 @forelse($records as $r)<tr><td>{{ $r['research_id'] }}</td><td>{{ $r['title'] }}</td><td>{{ $r['agency']['short_name'] ?? $r['agency']['name'] ?? '—' }}</td>

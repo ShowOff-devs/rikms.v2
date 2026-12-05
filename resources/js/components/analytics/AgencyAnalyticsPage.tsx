@@ -16,12 +16,13 @@ import { SummaryMetricCards } from '@/components/analytics/SummaryMetricCards';
 import { YearlyPublicationsChart } from '@/components/analytics/YearlyPublicationsChart';
 import {
     exportAgencyAnalyticsReport,
-    getAgencyAnalytics,
+    getAgencyAnalyticsSummary,
     getAnalyticsFilterOptions,
+    repositoryAnalyticsLoadError,
 } from '@/lib/analytics/analytics-service';
 import { useAgencySession } from '@/lib/auth/agency-auth';
 import type {
-    AgencyAnalyticsPayload,
+    AgencyAnalyticsSummary,
     AnalyticsFilters as AnalyticsFiltersValue,
     MostAccessedResearch,
 } from '@/types/analytics';
@@ -48,7 +49,7 @@ export function AgencyAnalyticsPage() {
     );
     const [filters, setFilters] =
         useState<AnalyticsFiltersValue>(initialFilters);
-    const [analytics, setAnalytics] = useState<AgencyAnalyticsPayload | null>(
+    const [analytics, setAnalytics] = useState<AgencyAnalyticsSummary | null>(
         null,
     );
     const [search, setSearch] = useState('');
@@ -92,7 +93,7 @@ export function AgencyAnalyticsPage() {
         setIsLoading(true);
         setLoadError('');
 
-        void getAgencyAnalytics(filters)
+        void getAgencyAnalyticsSummary(filters)
             .then((payload) => {
                 if (!isCurrent) {
                     return;
@@ -101,15 +102,12 @@ export function AgencyAnalyticsPage() {
                 setAnalytics(payload);
                 setIsLoading(false);
             })
-            .catch(() => {
+            .catch((error: unknown) => {
                 if (!isCurrent) {
                     return;
                 }
 
-                setAnalytics(null);
-                setLoadError(
-                    'Unable to load repository analytics. Review the selected filters and try again.',
-                );
+                setLoadError(repositoryAnalyticsLoadError(error));
                 setIsLoading(false);
             });
 
@@ -212,24 +210,24 @@ export function AgencyAnalyticsPage() {
                 <main className="px-4 py-8 lg:px-[47px]">
                     <div className="mx-auto flex max-w-[1280px] flex-col gap-5">
                         <AnalyticsHeader
-                            onExport={
-                                activeView === 'repository'
-                                    ? () => setIsExportOpen(true)
-                                    : undefined
-                            }
+                            onExport={() => setIsExportOpen(true)}
                         />
 
                         <AnalyticsViewSwitch
                             activeView={activeView}
                             onViewChange={(view) => {
                                 setActiveView(view);
+                                setIsExportOpen(false);
                                 setFeedback('');
                                 setFeedbackIsError(false);
                             }}
                         />
 
                         {activeView === 'project-reports' ? (
-                            <ProjectReportAnalyticsSection />
+                            <ProjectReportAnalyticsSection
+                                isExportOpen={isExportOpen}
+                                onExportOpenChange={setIsExportOpen}
+                            />
                         ) : (
                             <>
                                 <AnalyticsFilters
@@ -237,7 +235,7 @@ export function AgencyAnalyticsPage() {
                                     options={filterOptions}
                                     onFiltersChange={updateFilters}
                                     onClearFilters={() =>
-                                        updateFilters(initialFilters)
+                                        updateFilters({ ...initialFilters })
                                     }
                                 />
 
@@ -303,6 +301,7 @@ export function AgencyAnalyticsPage() {
 
                                         <DownloadActivityChart
                                             data={analytics.downloadTrends}
+                                            year={analytics.downloadActivityYear}
                                             onSelect={openChartDrillDown}
                                         />
 
@@ -319,11 +318,15 @@ export function AgencyAnalyticsPage() {
             </AgencyAdminLayout>
 
             <ExportReportDialog
-                open={isExportOpen}
+                open={activeView === 'repository' && isExportOpen}
                 filters={filters}
                 isExporting={isExporting}
                 onOpenChange={setIsExportOpen}
-                onConfirm={handleExportConfirm}
+                onConfirm={(format) => {
+                    if (format !== 'xlsx') {
+                        void handleExportConfirm(format);
+                    }
+                }}
             />
 
             <AnalyticsDrillDownDialog

@@ -35,7 +35,7 @@ export function AnalyticsFilters({
     const filterDefinitions: FilterDefinition[] = [
         {
             id: 'year',
-            label: 'Year',
+            label: 'Publication Year',
             placeholder: 'All years',
             options: options.years,
         },

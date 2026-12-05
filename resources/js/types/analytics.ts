@@ -83,7 +83,7 @@ export type AnalyticsFilterOptions = {
     accessTypes: string[];
 };
 
-export type AgencyAnalyticsPayload = {
+export type AgencyAnalyticsSummary = {
     filters: AnalyticsFilters;
     summaryMetrics: SummaryMetric[];
     yearlyPublications: YearlyPublication[];
@@ -92,8 +92,12 @@ export type AgencyAnalyticsPayload = {
     mostAccessedResearch: MostAccessedResearch[];
     accessRequestBreakdown: AccessRequestBreakdown;
     downloadTrends: DownloadTrend[];
-    records: AnalyticsResearchRecord[];
+    downloadActivityYear: number;
     filterOptions: AnalyticsFilterOptions;
+};
+
+export type AgencyAnalyticsPayload = AgencyAnalyticsSummary & {
+    records: AnalyticsResearchRecord[];
 };
 
 export type AnalyticsExportResult = {

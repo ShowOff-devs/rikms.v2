@@ -1,8 +1,15 @@
-import { fetchApi, rateLimitMessage } from '@/lib/api-client';
+import {
+    ApiError,
+    apiMessage,
+    fetchApi,
+    rateLimitMessage,
+    SESSION_EXPIRED_MESSAGE,
+} from '@/lib/api-client';
 import { downloadResponseFile } from '@/lib/download-file';
 import type {
     AccessRequestBreakdown,
     AgencyAnalyticsPayload,
+    AgencyAnalyticsSummary,
     AnalyticsExportResult,
     AnalyticsFilters,
     AnalyticsFilterOptions,
@@ -56,6 +63,37 @@ export async function getAgencyAnalytics(filters: AnalyticsFilters = {}) {
     );
 
     return data;
+}
+
+export async function getAgencyAnalyticsSummary(filters: AnalyticsFilters = {}) {
+    const params = paramsFromFilters(filters);
+    params.set('view', 'summary');
+    const { data } = await fetchApi<AgencyAnalyticsSummary>(
+        `/api/agency/analytics?${params.toString()}`,
+    );
+
+    return data;
+}
+
+export function repositoryAnalyticsLoadError(error: unknown): string {
+    const fallback = 'Unable to load repository analytics. Please try again.';
+
+    if (!(error instanceof ApiError)) {
+        return 'Could not reach the analytics service. Check your connection and try again.';
+    }
+
+    switch (error.status) {
+        case 401:
+        case 419:
+            return SESSION_EXPIRED_MESSAGE;
+        case 403:
+            return 'Your account does not have access to repository analytics.';
+        case 422:
+        case 429:
+            return apiMessage(error, fallback);
+        default:
+            return fallback;
+    }
 }
 
 export async function getSummaryMetrics(filters: AnalyticsFilters = {}) {

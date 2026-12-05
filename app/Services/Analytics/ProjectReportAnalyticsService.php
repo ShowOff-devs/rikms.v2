@@ -247,6 +247,7 @@ class ProjectReportAnalyticsService
             'published_reports' => $bundle['workflow'][Statuses::RESEARCH_PUBLISHED] ?? 0,
             'reports_with_financial_data' => $financial['reports_with_financial_data'],
             'reports_without_financial_data' => $financial['reports_without_financial_data'],
+            'reports_with_comparable_budget' => $financial['reports_with_comparable_budget'],
             'total_allotted_budget' => $financial['allotted_budget'],
             'total_released_amount' => $financial['released_amount'],
             'total_obligated_amount' => $financial['obligated_amount'],
@@ -637,10 +638,13 @@ class ProjectReportAnalyticsService
             'report_count' => 0,
             'reports_with_financial_data' => 0,
             'reports_without_financial_data' => 0,
-            'allotted_budget' => '0.00',
-            'released_amount' => '0.00',
-            'obligated_amount' => '0.00',
-            'utilized_amount' => '0.00',
+            'allotted_budget' => null,
+            'released_amount' => null,
+            'obligated_amount' => null,
+            'utilized_amount' => null,
+            'reports_with_comparable_budget' => 0,
+            'comparable_allotted_budget' => null,
+            'comparable_utilized_amount' => null,
         ]);
     }
 
@@ -666,6 +670,11 @@ class ProjectReportAnalyticsService
             }
         }
 
+        if (Decimal::isReported($detail->allotted_budget) && Decimal::isReported($detail->utilized_amount)) {
+            $group['reports_with_comparable_budget']++;
+            $group['comparable_allotted_budget'] = Decimal::add($group['comparable_allotted_budget'], $detail->allotted_budget);
+            $group['comparable_utilized_amount'] = Decimal::add($group['comparable_utilized_amount'], $detail->utilized_amount);
+        }
     }
 
     /**
@@ -675,13 +684,14 @@ class ProjectReportAnalyticsService
     private function finalizeFinancialGroup(array $group): array
     {
         $group['remaining_balance'] = Decimal::subtract(
-            $group['allotted_budget'],
-            $group['utilized_amount'],
-        ) ?? '0.00';
-        $group['utilization_percentage'] = Decimal::percentage(
-            $group['utilized_amount'],
-            $group['allotted_budget'],
+            $group['comparable_allotted_budget'],
+            $group['comparable_utilized_amount'],
         );
+        $group['utilization_percentage'] = Decimal::percentage(
+            $group['comparable_utilized_amount'],
+            $group['comparable_allotted_budget'],
+        );
+        unset($group['comparable_allotted_budget'], $group['comparable_utilized_amount']);
 
         return $group;
     }
