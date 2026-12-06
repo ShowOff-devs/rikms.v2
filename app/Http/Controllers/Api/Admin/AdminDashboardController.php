@@ -74,12 +74,20 @@ class AdminDashboardController extends Controller
         $accessRequests = $this->query(AccessRequest::class);
         $researchFiles = $this->query(ResearchFile::class);
         $notifications = $this->query(Notification::class);
-        $auditLogs = $this->query(AuditLog::class);
         $securityEvents = $this->query(SecurityEvent::class);
+        $user = $request->user();
+        $canViewSecurity = $user->hasPermission('security.view');
+        $canViewModeration = $user->hasPermission('research_moderation.view');
 
         $submittedResearch = $this->countWhere($research, 'status', Statuses::RESEARCH_SUBMITTED);
         $underReviewResearch = $this->countWhere($research, 'status', Statuses::RESEARCH_UNDER_REVIEW);
-        $pendingApprovals = $this->countWhere($researchApprovals, 'status', 'pending');
+        $fileCount = $this->count($researchFiles);
+        $securityStatus = $canViewSecurity ? [
+            ...$this->adminMfaCounts(),
+            'recent_failed_logins' => $this->recentFailedLoginCount($securityEvents),
+            'locked_accounts' => $this->lockedAccountCount($securityEvents),
+            'security_alerts' => $this->countWhereNull($securityEvents, 'resolved_at'),
+        ] : null;
 
         return [
             'metrics' => [
@@ -97,33 +105,31 @@ class AdminDashboardController extends Controller
                 'approved_research' => $this->countWhere($research, 'status', 'approved'),
                 'published_research' => $this->countWhere($research, 'status', Statuses::RESEARCH_PUBLISHED),
                 'archived_research' => $this->countWhere($research, 'status', Statuses::RESEARCH_ARCHIVED),
-                'pending_research_approvals' => $pendingApprovals,
                 'total_access_requests' => $this->count($accessRequests),
                 'approved_access_requests' => $this->countWhere($accessRequests, 'status', 'approved'),
                 'denied_access_requests' => $this->countWhere($accessRequests, 'status', 'denied'),
                 'pending_access_requests' => $this->countWhere($accessRequests, 'status', Statuses::ACCESS_REQUEST_PENDING),
-                'pending_moderation_count' => $submittedResearch + $underReviewResearch + $pendingApprovals,
-                'total_uploads' => $this->count($researchFiles),
-                'total_files' => $this->count($researchFiles),
+                ...($canViewModeration ? [
+                    'pending_research_approvals' => $this->countWhere($researchApprovals, 'status', 'pending'),
+                    'pending_moderation_count' => $submittedResearch + $underReviewResearch,
+                ] : []),
+                'total_uploads' => $fileCount,
+                'total_files' => $fileCount,
                 'unread_notifications_count' => $this->unreadNotificationsCount($notifications, $request),
-                'total_security_events' => $this->count($securityEvents),
-                'unresolved_security_events' => $this->countWhereNull($securityEvents, 'resolved_at'),
-                'recent_failed_logins' => $this->recentFailedLoginCount($securityEvents),
-                'locked_accounts' => $this->lockedAccountCount($securityEvents),
-                'mfa_enabled_users' => $this->mfaEnabledAdminCount(),
-                'mfa_eligible_users' => $this->adminUserCount(),
+                ...($securityStatus === null ? [] : [
+                    'total_security_events' => $this->count($securityEvents),
+                    'unresolved_security_events' => $securityStatus['security_alerts'],
+                    'recent_failed_logins' => $securityStatus['recent_failed_logins'],
+                    'locked_accounts' => $securityStatus['locked_accounts'],
+                    'mfa_enabled_users' => $securityStatus['mfa_enabled_accounts'],
+                    'mfa_eligible_users' => $securityStatus['mfa_eligible_accounts'],
+                ]),
             ],
-            'recent_audit_logs' => $this->recentAuditLogs(),
-            'pending_moderation_items' => $this->pendingModerationItems(),
+            'recent_audit_logs' => $user->hasPermission('audit_logs.view') ? $this->recentAuditLogs() : [],
+            'pending_moderation_items' => $canViewModeration ? $this->pendingModerationItems() : [],
             'research_by_agency' => $this->researchByAgency(),
-            'research_uploads_by_year' => $this->researchUploadsByYear(),
-            'security_status' => [
-                'mfa_enabled_accounts' => $this->mfaEnabledAdminCount(),
-                'mfa_eligible_accounts' => $this->adminUserCount(),
-                'recent_failed_logins' => $this->recentFailedLoginCount($securityEvents),
-                'locked_accounts' => $this->lockedAccountCount($securityEvents),
-                'security_alerts' => $this->countWhereNull($securityEvents, 'resolved_at'),
-            ],
+            'research_uploads_by_year' => $this->researchUploadsByYear($researchFiles),
+            'security_status' => $securityStatus,
         ];
     }
 
@@ -162,15 +168,6 @@ class AdminDashboardController extends Controller
         }
 
         return (clone $query)->whereNull($column)->count();
-    }
-
-    private function countWhereNotNull(?Builder $query, string $column): int
-    {
-        if (! $this->hasColumn($query, $column)) {
-            return 0;
-        }
-
-        return (clone $query)->whereNotNull($column)->count();
     }
 
     private function hasColumn(?Builder $query, string $column): bool
@@ -220,33 +217,33 @@ class AdminDashboardController extends Controller
             ->count();
     }
 
-    private function adminUsersQuery(): ?Builder
+    /** @return array{mfa_enabled_accounts: int, mfa_eligible_accounts: int} */
+    private function adminMfaCounts(): array
     {
         $query = $this->query(User::class);
+        $enabled = 0;
+        $eligible = 0;
 
-        if (! $query) {
-            return null;
+        if ($query) {
+            $candidates = $query->where('status', Statuses::USER_ACTIVE)
+                ->whereNull('archived_at')
+                ->where(fn (Builder $query) => $query->has('roles')->orHas('directPermissions'))
+                ->with('roles.permissions')
+                ->lazyById();
+
+            foreach ($candidates as $user) {
+                if (! $user->isAgencyAdmin() && ! $user->canAccessAdminPortal()) {
+                    continue;
+                }
+
+                $eligible++;
+                if ($user->hasEnabledTwoFactorAuthentication()) {
+                    $enabled++;
+                }
+            }
         }
 
-        return $query
-            ->where('status', Statuses::USER_ACTIVE)
-            ->where(function (Builder $query): void {
-                $query->whereIn('role', ['super_admin', 'agency_admin']);
-
-                if (Schema::hasTable('roles') && Schema::hasTable('role_user')) {
-                    $query->orWhereHas('roles', fn (Builder $query) => $query->whereIn('slug', ['super_admin', 'agency_admin']));
-                }
-            });
-    }
-
-    private function adminUserCount(): int
-    {
-        return $this->count($this->adminUsersQuery());
-    }
-
-    private function mfaEnabledAdminCount(): int
-    {
-        return $this->countWhereNotNull($this->adminUsersQuery(), 'two_factor_confirmed_at');
+        return ['mfa_enabled_accounts' => $enabled, 'mfa_eligible_accounts' => $eligible];
     }
 
     private function recentFailedLoginCount(?Builder $securityEvents): int
@@ -287,7 +284,7 @@ class AdminDashboardController extends Controller
         }
 
         return $query
-            ->with(['user:id,name,email,status,agency_id,created_at', 'agency:id,name,short_name,slug,status,created_at'])
+            ->with(['user:id,name', 'agency:id,name,short_name'])
             ->latest('created_at')
             ->limit(5)
             ->get()
@@ -302,18 +299,11 @@ class AdminDashboardController extends Controller
                 'user' => $log->user ? [
                     'id' => $log->user->id,
                     'name' => $log->user->name,
-                    'email' => $log->user->email,
-                    'status' => $log->user->status,
-                    'agency_id' => $log->user->agency_id,
-                    'created_at' => $log->user->created_at?->toISOString(),
                 ] : null,
                 'agency' => $log->agency ? [
                     'id' => $log->agency->id,
                     'name' => $log->agency->name,
                     'short_name' => $log->agency->short_name,
-                    'slug' => $log->agency->slug,
-                    'status' => $log->agency->status,
-                    'created_at' => $log->agency->created_at?->toISOString(),
                 ] : null,
                 'created_at' => $log->created_at?->toISOString(),
             ])
@@ -374,22 +364,24 @@ class AdminDashboardController extends Controller
     /**
      * @return array<int, array{year: int, count: int}>
      */
-    private function researchUploadsByYear(): array
+    private function researchUploadsByYear(?Builder $query): array
     {
-        $query = $this->query(Research::class);
-
-        if (! $query || ! Schema::hasColumn('research', 'publication_year')) {
+        if (! $query || ! $this->hasColumn($query, 'uploaded_at')) {
             return [];
         }
 
+        $uploadYear = $query->getModel()->getConnection()->getDriverName() === 'sqlite'
+            ? "strftime('%Y', uploaded_at)"
+            : 'extract(year from uploaded_at)';
+
         return $query
-            ->whereNotNull('publication_year')
-            ->selectRaw('publication_year, count(*) as aggregate')
-            ->groupBy('publication_year')
-            ->orderBy('publication_year')
+            ->whereNotNull('uploaded_at')
+            ->selectRaw("$uploadYear as upload_year, count(*) as aggregate")
+            ->groupByRaw($uploadYear)
+            ->orderBy('upload_year')
             ->get()
-            ->map(fn (Research $record): array => [
-                'year' => (int) $record->publication_year,
+            ->map(fn (ResearchFile $record): array => [
+                'year' => (int) $record->upload_year,
                 'count' => (int) $record->aggregate,
             ])
             ->all();

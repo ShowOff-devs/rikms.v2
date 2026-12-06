@@ -27,21 +27,21 @@ type AdminDashboardMetrics = {
     approved_research: number;
     published_research: number;
     archived_research: number;
-    pending_research_approvals: number;
+    pending_research_approvals?: number;
     total_access_requests: number;
     approved_access_requests: number;
     denied_access_requests: number;
     pending_access_requests: number;
-    pending_moderation_count: number;
+    pending_moderation_count?: number;
     total_uploads: number;
     total_files: number;
     unread_notifications_count: number;
-    total_security_events: number;
-    unresolved_security_events: number;
-    recent_failed_logins: number;
-    locked_accounts: number;
-    mfa_enabled_users: number;
-    mfa_eligible_users: number;
+    total_security_events?: number;
+    unresolved_security_events?: number;
+    recent_failed_logins?: number;
+    locked_accounts?: number;
+    mfa_enabled_users?: number;
+    mfa_eligible_users?: number;
 };
 
 type DashboardAuditLog = {
@@ -74,7 +74,7 @@ type AdminDashboardApiData = {
         recent_failed_logins: number;
         locked_accounts: number;
         security_alerts: number;
-    };
+    } | null;
 };
 
 let dashboardRequest: Promise<AdminDashboardApiData> | null = null;
@@ -84,36 +84,42 @@ const quickManagementActions: QuickManagementAction[] = [
         id: 'create-new-agency',
         label: 'Create New Agency',
         route: '/admin/agencies',
+        permissions: ['agencies.view', 'agencies.manage'],
         icon: 'building',
     },
     {
         id: 'manage-admin-users',
         label: 'Manage Admin Users',
         route: '/admin/users',
+        permissions: ['users.view'],
         icon: 'users',
     },
     {
         id: 'view-system-research',
         label: 'View System Research',
         route: '/admin/research',
+        permissions: ['research_moderation.view'],
         icon: 'file-text',
     },
     {
         id: 'open-activity-logs',
         label: 'Open Activity Logs',
         route: '/admin/audit-logs',
+        permissions: ['audit_logs.view'],
         icon: 'activity',
     },
     {
         id: 'manage-rbac-roles',
         label: 'Manage RBAC Roles',
         route: '/admin/rbac',
+        permissions: ['rbac.view'],
         icon: 'shield',
     },
     {
         id: 'open-security-center',
         label: 'Open Security Center',
         route: '/admin/security',
+        permissions: ['security.view'],
         icon: 'lock',
     },
 ];
@@ -186,26 +192,33 @@ export async function getAdminDashboardMetrics() {
             'clipboard',
             `${data.metrics.total_access_requests} total`,
         ),
-        dashboardMetric(
-            'pending-moderation',
-            'Pending Moderation',
-            data.metrics.pending_moderation_count,
-            'activity',
-            `${data.metrics.pending_research_approvals} approval records`,
-        ),
+        ...(data.metrics.pending_moderation_count === undefined
+            ? []
+            : [
+                  dashboardMetric(
+                      'pending-moderation',
+                      'Pending Moderation',
+                      data.metrics.pending_moderation_count,
+                      'activity',
+                  ),
+              ]),
         dashboardMetric(
             'uploaded-files',
             'Uploaded Files',
             data.metrics.total_files,
             'archive',
         ),
-        dashboardMetric(
-            'security-events',
-            'Security Events',
-            data.metrics.unresolved_security_events,
-            'lock',
-            `${data.metrics.total_security_events} total`,
-        ),
+        ...(data.metrics.unresolved_security_events === undefined
+            ? []
+            : [
+                  dashboardMetric(
+                      'security-events',
+                      'Unresolved Security Events',
+                      data.metrics.unresolved_security_events,
+                      'lock',
+                      `${data.metrics.total_security_events} total`,
+                  ),
+              ]),
     ];
 }
 
@@ -250,6 +263,11 @@ export async function getPendingModerationItems() {
 
 export async function getSecurityStatus() {
     const data = await getAdminDashboardApiData();
+
+    if (data.security_status === null) {
+        return null;
+    }
+
     const status: SecurityStatus = {
         mfaEnabledAccounts: data.security_status.mfa_enabled_accounts,
         mfaEligibleAccounts: data.security_status.mfa_eligible_accounts,
@@ -267,8 +285,14 @@ export async function getUnreadNotificationCount() {
     return data.metrics.unread_notifications_count;
 }
 
-export async function getQuickManagementActions() {
-    return quickManagementActions;
+export function getQuickManagementActions(permissions: string[]) {
+    return quickManagementActions.filter(
+        (action) =>
+            permissions.includes('*') ||
+            action.permissions.every((permission) =>
+                permissions.includes(permission),
+            ),
+    );
 }
 
 export async function generateSystemReport(): Promise<GeneratedSystemReport> {

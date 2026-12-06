@@ -63,7 +63,7 @@
         <td class="column">
             <h2>Research Uploads by Year</h2>
             <table class="data">
-                <thead><tr><th>Year</th><th>Research Records</th></tr></thead>
+                <thead><tr><th>Year</th><th>Files Uploaded</th></tr></thead>
                 <tbody>
                 @forelse ($data['research_uploads_by_year'] as $row)
                     <tr><td>{{ $row['year'] }}</td><td>{{ $row['count'] }}</td></tr>
@@ -75,7 +75,7 @@
         </td>
     </tr></table>
 
-    <h2>Pending Moderation</h2>
+    <h2>Recent Pending Moderation ({{ $data['metrics']['pending_moderation_count'] }} total)</h2>
     <table class="data">
         <thead><tr><th>Title</th><th>Agency</th><th>Issue</th><th>Severity</th><th>Status</th></tr></thead>
         <tbody>
@@ -93,9 +93,9 @@
         <tbody>
         @forelse ($data['recent_audit_logs'] as $row)
             <tr>
-                <td>{{ $row['created_at'] ? \Illuminate\Support\Carbon::parse($row['created_at'])->format('M j, Y g:i A') : '—' }}</td>
+                <td>{{ $row['created_at'] ? \Illuminate\Support\Carbon::parse($row['created_at'])->format('M j, Y g:i A') : '-' }}</td>
                 <td>{{ $row['user']['name'] ?? 'System' }}</td>
-                <td>{{ $row['agency']['short_name'] ?? $row['agency']['name'] ?? '—' }}</td>
+                <td>{{ $row['agency']['short_name'] ?? $row['agency']['name'] ?? '-' }}</td>
                 <td>{{ str($row['event'])->replace(['.', '_'], ' ')->title() }}</td>
                 <td>{{ $row['target'] }}</td>
             </tr>

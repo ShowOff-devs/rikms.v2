@@ -142,7 +142,9 @@ export function SystemActivityFeed({
                                             )}
                                         </span>
                                         {activity.agency && (
-                                            <span aria-hidden="true">•</span>
+                                            <span aria-hidden="true">
+                                                &bull;
+                                            </span>
                                         )}
                                         {activity.agency && (
                                             <span>{activity.agency}</span>

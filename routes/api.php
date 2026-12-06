@@ -144,7 +144,7 @@ Route::prefix('admin')
     ->middleware(['auth:sanctum', 'verified', 'admin.portal', 'admin.scope', 'super_admin.2fa', 'admin.authorize'])
     ->group(function () {
         Route::get('/dashboard', AdminDashboardController::class)->name('dashboard');
-        Route::get('/dashboard/export', [AdminDashboardController::class, 'export'])->name('dashboard.export');
+        Route::get('/dashboard/export', [AdminDashboardController::class, 'export'])->middleware('role:super_admin')->name('dashboard.export');
         Route::get('/agency-admin-users', [AdminAgencyAdminUserController::class, 'index'])->middleware('permission:users.view')->name('agency-admin-users.index');
         Route::post('/agency-admin-users', [AdminAgencyAdminUserController::class, 'store'])->middleware('permission:users.manage')->name('agency-admin-users.store');
         Route::get('/agency-admin-users/{user}', [AdminAgencyAdminUserController::class, 'show'])->middleware('permission:users.view')->name('agency-admin-users.show');

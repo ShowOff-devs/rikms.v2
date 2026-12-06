@@ -4,7 +4,9 @@ use App\Models\AccessRequest;
 use App\Models\Agency;
 use App\Models\AuditLog;
 use App\Models\Notification;
+use App\Models\Permission;
 use App\Models\Research;
+use App\Models\ResearchApproval;
 use App\Models\ResearchFile;
 use App\Models\Role;
 use App\Models\SecurityEvent;
@@ -91,6 +93,40 @@ test('agency admin cannot access super admin dashboard api', function () {
         ->assertJsonStructure(['message', 'errors']);
 });
 
+test('delegated dashboard access respects permissions for sensitive sections and blocks full exports', function () {
+    $delegate = superAdminDashboardUser('dashboard_reviewer');
+    $role = superAdminDashboardRole('dashboard_reviewer');
+    $dashboard = Permission::firstOrCreate(['slug' => 'dashboard.view'], ['name' => 'Dashboard view', 'module' => 'dashboard']);
+    $audit = Permission::firstOrCreate(['slug' => 'audit_logs.view'], ['name' => 'Audit logs view', 'module' => 'audit_logs']);
+    $role->permissions()->syncWithoutDetaching([$dashboard->id]);
+
+    AuditLog::create([
+        'user_id' => $delegate->id,
+        'event' => 'research.created',
+        'metadata' => ['target' => 'Dashboard audit target'],
+        'created_at' => now(),
+    ]);
+
+    $this->actingAs($delegate)->getJson('/api/admin/dashboard')
+        ->assertOk()
+        ->assertJsonPath('data.recent_audit_logs', [])
+        ->assertJsonPath('data.pending_moderation_items', [])
+        ->assertJsonPath('data.security_status', null)
+        ->assertJsonMissingPath('data.metrics.total_security_events')
+        ->assertJsonMissingPath('data.metrics.mfa_eligible_users')
+        ->assertJsonMissingPath('data.metrics.pending_moderation_count');
+
+    $role->permissions()->syncWithoutDetaching([$audit->id]);
+
+    $this->actingAs($delegate->fresh())->getJson('/api/admin/dashboard')
+        ->assertOk()
+        ->assertJsonPath('data.recent_audit_logs.0.target', 'Dashboard audit target')
+        ->assertJsonMissingPath('data.recent_audit_logs.0.user.email')
+        ->assertJsonPath('data.security_status', null);
+
+    $this->getJson('/api/admin/dashboard/export')->assertForbidden();
+});
+
 test('only super admins can export the system dashboard report', function () {
     $agency = superAdminDashboardAgency('dashboard-export-agency');
     $agencyAdmin = superAdminDashboardUser('agency_admin', $agency);
@@ -134,13 +170,23 @@ test('super admin dashboard api returns database metrics and safe recent records
     $superAdmin = superAdminDashboardUser('super_admin');
     $nonAdminUser = superAdminDashboardUser('unprivileged_user');
     $nonAdminUser->forceFill(['two_factor_confirmed_at' => now()])->save();
+    $delegate = superAdminDashboardUser('dashboard_delegate');
+    $dashboard = Permission::firstOrCreate(['slug' => 'dashboard.view'], ['name' => 'Dashboard view', 'module' => 'dashboard']);
+    superAdminDashboardRole('dashboard_delegate')->permissions()->syncWithoutDetaching([$dashboard->id]);
+    $delegate->forceFill([
+        'two_factor_secret' => encrypt('test-delegate-secret'),
+        'two_factor_confirmed_at' => now(),
+    ])->save();
+    $agencyAdmin->forceFill(['two_factor_confirmed_at' => now()])->save();
 
     $draft = superAdminDashboardResearch($activeAgency, $agencyAdmin, 'draft');
-    superAdminDashboardResearch($activeAgency, $agencyAdmin, 'submitted');
+    $submitted = superAdminDashboardResearch($activeAgency, $agencyAdmin, 'submitted');
     superAdminDashboardResearch($inactiveAgency, $agencyAdmin, 'under_review');
     superAdminDashboardResearch($activeAgency, $agencyAdmin, 'approved');
     superAdminDashboardResearch($activeAgency, $agencyAdmin, 'published');
     superAdminDashboardResearch($inactiveAgency, $agencyAdmin, 'archived');
+
+    ResearchApproval::create(['research_id' => $submitted->id, 'reviewed_by' => $superAdmin->id, 'status' => 'pending']);
 
     AccessRequest::create([
         'research_id' => $draft->id,
@@ -178,7 +224,7 @@ test('super admin dashboard api returns database metrics and safe recent records
         'disk' => 'local',
         'path' => 'research/dashboard.pdf',
         'status' => 'active',
-        'uploaded_at' => now(),
+        'uploaded_at' => '2025-01-01 12:00:00',
     ]);
 
     Notification::create([
@@ -258,7 +304,7 @@ test('super admin dashboard api returns database metrics and safe recent records
         ->assertJsonPath('data.metrics.total_agencies', 2)
         ->assertJsonPath('data.metrics.active_agencies', 1)
         ->assertJsonPath('data.metrics.inactive_agencies', 1)
-        ->assertJsonPath('data.metrics.total_users', 3)
+        ->assertJsonPath('data.metrics.total_users', 4)
         ->assertJsonPath('data.metrics.agency_admin_users', 1)
         ->assertJsonPath('data.metrics.super_admin_users', 1)
         ->assertJsonPath('data.metrics.total_research', 6)
@@ -273,11 +319,14 @@ test('super admin dashboard api returns database metrics and safe recent records
         ->assertJsonPath('data.metrics.approved_access_requests', 1)
         ->assertJsonPath('data.metrics.denied_access_requests', 1)
         ->assertJsonPath('data.metrics.pending_moderation_count', 2)
+        ->assertJsonPath('data.metrics.pending_research_approvals', 1)
+        ->assertJsonCount(2, 'data.pending_moderation_items')
         ->assertJsonPath('data.metrics.total_uploads', 1)
+        ->assertJsonPath('data.research_uploads_by_year', [['year' => 2025, 'count' => 1]])
         ->assertJsonPath('data.metrics.unread_notifications_count', 1)
         ->assertJsonPath('data.metrics.unresolved_security_events', 4)
-        ->assertJsonPath('data.security_status.mfa_enabled_accounts', 1)
-        ->assertJsonPath('data.security_status.mfa_eligible_accounts', 2)
+        ->assertJsonPath('data.security_status.mfa_enabled_accounts', 2)
+        ->assertJsonPath('data.security_status.mfa_eligible_accounts', 3)
         ->assertJsonPath('data.security_status.recent_failed_logins', 1)
         ->assertJsonPath('data.security_status.locked_accounts', 1);
 

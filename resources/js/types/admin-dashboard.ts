@@ -73,6 +73,7 @@ export type QuickManagementAction = {
     id: string;
     label: string;
     route: string;
+    permissions: string[];
     icon?: AdminDashboardIcon;
     description?: string;
 };
