@@ -1,32 +1,26 @@
 import { FileText, Zap } from 'lucide-react';
+import { useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import ReportStepLayout from '@/components/upload/reports/ReportStepLayout';
+import ConfirmationModal from '@/components/upload/shared/ConfirmationModal';
 import FileUploader from '@/components/upload/shared/FileUploader';
 import {
     InlineFieldError,
     RequiredIndicator,
 } from '@/components/upload/shared/ReportFieldFeedback';
+import { PARValidationField } from '@/features/reports/par/ValidationFeedback';
+import { requireReportWorkflow } from '@/features/reports/workflow-definition';
 import { apiMessage } from '@/lib/api-client';
-import {
-    REPORT_STEP_IDS,
-    buildReportWorkflowData,
-} from '@/lib/upload/report-workflow';
-import {
-    saveReportDraft,
-    uploadReportFile,
-} from '@/lib/upload/services/report-upload-service';
+import { REPORT_STEP_IDS } from '@/lib/upload/report-workflow';
+import { uploadReportFile } from '@/lib/upload/services/report-upload-service';
 import {
     uploadLimitBytes,
     uploadLimitLabel,
     useEffectiveUploadLimitMb,
 } from '@/lib/upload/upload-limits';
 import { cn } from '@/lib/utils';
-import type {
-    ReportDetailsData,
-    ReportDocumentType,
-} from '@/types/upload/reportWorkflow';
+import type { ReportDetailsData } from '@/types/upload/reportWorkflow';
 import type { UploadWizardStepProps } from '@/types/uploadWizard';
-
-const reportingPeriods = ['Q1', 'Q2', 'Q3', 'Q4', 'Annual', 'Final'];
 
 function getFileError(file: File, uploadLimitMb: number) {
     const extension = file.name.split('.').pop()?.toLowerCase();
@@ -42,16 +36,31 @@ function getFileError(file: File, uploadLimitMb: number) {
     return null;
 }
 
-export default function ReportDetailsStep(props: UploadWizardStepProps) {
-    const { config, state, stepData, setStepData, errors } = props;
+export default function ReportDetailsStep(
+    props: UploadWizardStepProps & { additionalContent?: ReactNode },
+) {
+    const { config, state, stepData, setStepData, errors, additionalContent } =
+        props;
     const data = stepData as ReportDetailsData;
+    const [replacement, setReplacement] = useState<File | null>(null);
+    const [replacing, setReplacing] = useState(false);
+    const replacementInFlight = useRef(false);
+    const attachedPAR = Boolean(
+        props.replacePARPdf && data.researchId && data.uploadedFileId,
+    );
+    const workflowDefinition = requireReportWorkflow(config.reportWorkflow);
     const uploadLimitMb = useEffectiveUploadLimitMb();
     const uploadLimitText = uploadLimitLabel(uploadLimitMb);
     const fileError =
         data.uploadStatus === 'error'
             ? (data.uploadError ??
               `Upload a PDF file up to ${uploadLimitText}.`)
-            : errors.uploadedFile?.message?.toString();
+            : props.uploadPARPdf && data.uploadStatus === 'uploaded'
+              ? (data.uploadError ??
+                (props.parIssues
+                    ? errors.uploadedFile?.message?.toString()
+                    : undefined))
+              : errors.uploadedFile?.message?.toString();
     const projectStartDateError = errors.projectStartDate?.message?.toString();
     const projectEndDateError = errors.projectEndDate?.message?.toString();
     const reportingPeriodError = errors.reportingPeriod?.message?.toString();
@@ -70,6 +79,12 @@ export default function ReportDetailsStep(props: UploadWizardStepProps) {
         const error = getFileError(file, uploadLimitMb);
 
         if (error) {
+            if (props.uploadPARPdf && data.uploadedFileId) {
+                updateDetails({ uploadError: error });
+
+                return;
+            }
+
             updateDetails({
                 uploadedFile: null,
                 uploadedFileName: file.name,
@@ -78,6 +93,20 @@ export default function ReportDetailsStep(props: UploadWizardStepProps) {
                 uploadStatus: 'error',
                 uploadError: error,
             });
+
+            return;
+        }
+
+        if (props.uploadPARPdf) {
+            if (attachedPAR) {
+                if (data.parMainPdfCanReplace) {
+                    setReplacement(file);
+                }
+
+                return;
+            }
+
+            await props.uploadPARPdf(file).catch(() => undefined);
 
             return;
         }
@@ -96,8 +125,8 @@ export default function ReportDetailsStep(props: UploadWizardStepProps) {
         updateDetails(nextDetails);
 
         try {
-            const draft = await saveReportDraft(
-                buildReportWorkflowData(config.type as ReportDocumentType, {
+            const draft = await workflowDefinition.saveDraft(
+                workflowDefinition.buildData({
                     ...state.stepData,
                     [REPORT_STEP_IDS.details]: nextDetails,
                 }),
@@ -105,7 +134,7 @@ export default function ReportDetailsStep(props: UploadWizardStepProps) {
             const uploadedFile = await uploadReportFile(
                 draft.id,
                 file,
-                config.type as ReportDocumentType,
+                workflowDefinition.documentType,
             );
 
             setStepData({
@@ -131,6 +160,29 @@ export default function ReportDetailsStep(props: UploadWizardStepProps) {
                     'The upload failed. Try selecting the file again.',
                 ),
             } satisfies ReportDetailsData);
+        }
+    };
+
+    const confirmReplacement = async () => {
+        if (
+            !replacement ||
+            !props.replacePARPdf ||
+            replacementInFlight.current
+        ) {
+            return;
+        }
+
+        replacementInFlight.current = true;
+        setReplacing(true);
+
+        try {
+            await props.replacePARPdf(replacement);
+        } catch {
+            // The wizard preserves and reports the authoritative attachment.
+        } finally {
+            replacementInFlight.current = false;
+            setReplacing(false);
+            setReplacement(null);
         }
     };
 
@@ -162,28 +214,84 @@ export default function ReportDetailsStep(props: UploadWizardStepProps) {
                         fileName={data.uploadedFileName}
                         helperText={
                             data.uploadStatus === 'uploading'
-                                ? 'Uploading to RIKMS...'
+                                ? (data.uploadError ?? 'Uploading to RIKMS...')
                                 : `PDF - Max ${uploadLimitText}`
                         }
-                        error={fileError}
+                        error={replacing ? undefined : fileError}
                         validationField="uploadedFile"
                         errorId="uploaded-file-error"
+                        disabled={
+                            replacing ||
+                            (Boolean(props.uploadPARPdf) &&
+                                data.uploadStatus === 'uploading')
+                        }
+                        buttonLabel={attachedPAR ? 'Replace PDF' : undefined}
+                        showPicker={
+                            !attachedPAR || data.parMainPdfCanReplace === true
+                        }
                         onFileSelect={handleFile}
                     />
+                    {attachedPAR && (
+                        <div className="mt-2 flex flex-wrap items-center gap-3 text-xs text-[#475467]">
+                            <span>
+                                Current PDF
+                                {data.uploadedFileSize != null
+                                    ? ` · ${(data.uploadedFileSize / 1024).toFixed(1)} KB`
+                                    : ''}
+                            </span>
+                            <a
+                                className="font-semibold underline"
+                                href={`/api/agency/research/${data.researchId}/files/${data.uploadedFileId}/download`}
+                            >
+                                View current PDF
+                            </a>
+                        </div>
+                    )}
+                    <ConfirmationModal
+                        open={replacement !== null}
+                        title="Replace the main PDF?"
+                        description="The current PDF stays attached until the replacement passes validation and scanning. AI suggestions from the previous PDF will need to be refreshed."
+                        confirmLabel="Confirm replacement"
+                        pendingLabel="Replacing PDF..."
+                        isSubmitting={replacing}
+                        onOpenChange={(open) => {
+                            if (!open && !replacementInFlight.current) {
+                                setReplacement(null);
+                            }
+                        }}
+                        onConfirm={() => void confirmReplacement()}
+                    >
+                        <p className="text-sm break-all">{replacement?.name}</p>
+                        {replacing && (
+                            <p role="status" className="text-sm">
+                                {data.uploadError ??
+                                    'Validating, scanning, and saving the replacement.'}
+                            </p>
+                        )}
+                    </ConfirmationModal>
                 </div>
+
+                {additionalContent}
 
                 <label className="block">
                     <span className="text-sm font-semibold text-[#344054]">
                         Report Title
                     </span>
-                    <input
-                        value={data.reportTitle}
-                        onChange={(event) =>
-                            updateDetails({ reportTitle: event.target.value })
-                        }
-                        className="mt-2 h-11 w-full rounded-[10px] border border-[#d1d5dc] px-3 text-sm outline-none focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/10"
-                        placeholder="Manual title override (optional)..."
-                    />
+                    <PARValidationField
+                        issues={props.parIssues}
+                        path="reportTitle"
+                    >
+                        <input
+                            value={data.reportTitle}
+                            onChange={(event) =>
+                                updateDetails({
+                                    reportTitle: event.target.value,
+                                })
+                            }
+                            className="mt-2 h-11 w-full rounded-[10px] border border-[#d1d5dc] px-3 text-sm outline-none focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/10"
+                            placeholder="Manual title override (optional)..."
+                        />
+                    </PARValidationField>
                     <span className="mt-1 block text-xs text-[#99a1af]">
                         Optional - AI will auto-detect from document content
                     </span>
@@ -193,17 +301,22 @@ export default function ReportDetailsStep(props: UploadWizardStepProps) {
                     <span className="text-sm font-semibold text-[#344054]">
                         Description
                     </span>
-                    <textarea
-                        value={data.reportDescription}
-                        onChange={(event) =>
-                            updateDetails({
-                                reportDescription: event.target.value,
-                            })
-                        }
-                        rows={3}
-                        className="mt-2 w-full rounded-[10px] border border-[#d1d5dc] px-3 py-2 text-sm outline-none focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/10"
-                        placeholder="Brief description of this submission..."
-                    />
+                    <PARValidationField
+                        issues={props.parIssues}
+                        path="reportDescription"
+                    >
+                        <textarea
+                            value={data.reportDescription}
+                            onChange={(event) =>
+                                updateDetails({
+                                    reportDescription: event.target.value,
+                                })
+                            }
+                            rows={3}
+                            className="mt-2 w-full rounded-[10px] border border-[#d1d5dc] px-3 py-2 text-sm outline-none focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/10"
+                            placeholder="Brief description of this submission..."
+                        />
+                    </PARValidationField>
                 </label>
 
                 <div className="grid gap-4 md:grid-cols-2">
@@ -304,11 +417,13 @@ export default function ReportDetailsStep(props: UploadWizardStepProps) {
                             )}
                         >
                             <option value="">Select period</option>
-                            {reportingPeriods.map((period) => (
-                                <option key={period} value={period}>
-                                    {period}
-                                </option>
-                            ))}
+                            {workflowDefinition.reportingPeriods.map(
+                                (period) => (
+                                    <option key={period} value={period}>
+                                        {period}
+                                    </option>
+                                ),
+                            )}
                         </select>
                         <InlineFieldError
                             id="reporting-period-error"

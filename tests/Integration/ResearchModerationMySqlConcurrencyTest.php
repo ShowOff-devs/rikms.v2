@@ -1,18 +1,92 @@
 <?php
 
 use App\Models\Agency;
+use App\Models\ArchiveRecord;
 use App\Models\AuditLog;
 use App\Models\Notification;
 use App\Models\Research;
 use App\Models\ResearchApproval;
 use App\Models\User;
 use App\Services\ResearchModerationTransitionService;
+use Database\Seeders\PermissionSeeder;
+use Database\Seeders\RoleSeeder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
 
 uses(TestCase::class);
+
+test('competing agency archive and restore requests each commit only once on mysql', function () {
+    if (DB::connection()->getDriverName() !== 'mysql') {
+        $this->markTestSkipped('Requires the isolated MySQL integration database.');
+    }
+
+    $this->artisan('migrate:fresh', ['--force' => true])->assertExitCode(0);
+    $this->seed([RoleSeeder::class, PermissionSeeder::class]);
+    $agency = Agency::create(['slug' => 'archive-race', 'name' => 'Archive Race', 'short_name' => 'AR', 'type' => 'Government Agency', 'status' => 'active']);
+    $user = User::factory()->create(['agency_id' => $agency->id, 'role' => 'agency_admin', 'status' => 'active']);
+    $research = Research::create([
+        'slug' => 'archive-race-research', 'agency_id' => $agency->id, 'uploaded_by' => $user->id,
+        'title' => 'Concurrent archive fixture', 'abstract' => 'Archive concurrency verification.',
+        'authors' => ['Archive tester'], 'publication_year' => 2026, 'status' => 'draft', 'access_level' => 'restricted',
+    ]);
+    $directory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'rikms-archive-'.Str::uuid();
+    mkdir($directory, 0700, true);
+    $processes = [];
+
+    try {
+        DB::unprepared('CREATE TRIGGER phase7f6_archive_delay BEFORE UPDATE ON research FOR EACH ROW DO SLEEP(1)');
+        foreach (['agency-archive', 'agency-restore'] as $action) {
+            $go = $directory.DIRECTORY_SEPARATOR.$action.'.go';
+            $round = [];
+            foreach ([0, 1] as $index) {
+                $prefix = $directory.DIRECTORY_SEPARATOR.$action.'-'.$index;
+                $worker = new Process([
+                    PHP_BINARY, base_path('tests/Support/run_research_moderation_transition.php'),
+                    (string) $research->id, (string) $user->id, $action, $prefix.'.ready', $go, $prefix.'.json',
+                ], base_path(), timeout: 30);
+                $processes[] = $worker;
+                $worker->start();
+                $round[] = [$worker, $prefix];
+            }
+            $deadline = microtime(true) + 10;
+            do {
+                clearstatcache();
+                $ready = collect($round)->every(fn (array $item) => file_exists($item[1].'.ready'));
+                if (! $ready) {
+                    usleep(10_000);
+                }
+            } while (! $ready && microtime(true) < $deadline);
+            expect($ready)->toBeTrue();
+            file_put_contents($go, 'go');
+            $statuses = [];
+            foreach ($round as [$worker, $prefix]) {
+                $worker->wait();
+                expect($worker->isSuccessful())->toBeTrue($worker->getErrorOutput());
+                $statuses[] = json_decode(file_get_contents($prefix.'.json'), true, flags: JSON_THROW_ON_ERROR)['http_status'];
+            }
+            sort($statuses);
+            expect($statuses)->toBe([200, 403]);
+        }
+
+        $archive = ArchiveRecord::where('archivable_id', $research->id)->sole();
+        expect($archive->restored_at)->not->toBeNull()
+            ->and($research->fresh()->status)->toBe('draft')
+            ->and(AuditLog::where('auditable_id', $research->id)->whereIn('event', ['agency.research.archived', 'agency.research.restored'])->count())->toBe(2);
+    } finally {
+        foreach ($processes as $worker) {
+            if ($worker->isRunning()) {
+                $worker->stop();
+            }
+        }
+        DB::unprepared('DROP TRIGGER IF EXISTS phase7f6_archive_delay');
+        foreach (glob($directory.DIRECTORY_SEPARATOR.'*') ?: [] as $path) {
+            unlink($path);
+        }
+        rmdir($directory);
+    }
+});
 
 test('conflicting moderation decisions cannot both commit on mysql', function () {
     if (DB::connection()->getDriverName() !== 'mysql') {

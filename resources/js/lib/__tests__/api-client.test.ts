@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { exportAgencyAnalyticsReport } from '@/lib/analytics/analytics-service';
 import {
     apiErrorToastDetails,
     ApiError,
@@ -92,6 +93,57 @@ describe('API session expiry handling', () => {
 });
 
 describe('API error toast details', () => {
+    it('uses the server Retry-After for upload and export throttles', async () => {
+        vi.resetModules();
+        const { fetchApi: freshFetchApi } = await import('@/lib/api-client');
+
+        vi.stubGlobal('document', {
+            querySelector: vi.fn().mockReturnValue({
+                getAttribute: () => 'test-csrf-token',
+            }),
+        });
+        vi.stubGlobal(
+            'fetch',
+            vi.fn().mockResolvedValue(
+                new Response(
+                    JSON.stringify({
+                        message: 'Upload capacity is busy.',
+                        errors: {},
+                    }),
+                    {
+                        status: 429,
+                        headers: { 'Retry-After': '10' },
+                    },
+                ),
+            ),
+        );
+
+        await expect(
+            freshFetchApi('/api/agency/profile/logo', { method: 'POST' }),
+        ).rejects.toMatchObject({
+            status: 429,
+            message: 'Upload capacity is busy. Try again in 10 seconds.',
+        });
+    });
+
+    it('shows Retry-After for a binary export without trying to download the 429 body', async () => {
+        vi.stubGlobal(
+            'fetch',
+            vi
+                .fn()
+                .mockResolvedValue(
+                    new Response(null, {
+                        status: 429,
+                        headers: { 'Retry-After': '42' },
+                    }),
+                ),
+        );
+
+        await expect(exportAgencyAnalyticsReport({}, 'pdf')).rejects.toThrow(
+            'Too many export requests. Try again in 42 seconds.',
+        );
+    });
+
     it('keeps conflicts actionable and hides server exception details', () => {
         expect(apiErrorToastDetails(409, 'Version conflict.')).toMatchObject({
             type: 'error',
@@ -102,8 +154,7 @@ describe('API error toast details', () => {
             title: 'Check the highlighted fields',
         });
         expect(apiErrorToastDetails(500, 'Sensitive exception')).toMatchObject({
-            description:
-                'The service encountered a problem. Please try again.',
+            description: 'The service encountered a problem. Please try again.',
         });
     });
 });

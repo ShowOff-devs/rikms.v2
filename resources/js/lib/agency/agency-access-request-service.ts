@@ -5,6 +5,8 @@ import type {
 } from '@/types/access-request';
 
 type AccessRequestApiRecord = {
+    approval_eligibility?: { allowed: boolean; reason: string | null };
+    audit_trail?: AccessRequest['decisionHistory'];
     id: number;
     research_id: number;
     requester_name?: string | null;
@@ -76,6 +78,8 @@ export function mapAccessRequestFromApi(
 
     return {
         id: String(record.id),
+        approvalEligibility: record.approval_eligibility,
+        decisionHistory: record.audit_trail,
         requesterName: record.requester_name ?? 'Requester',
         requesterEmail: record.requester_email ?? '',
         organization:

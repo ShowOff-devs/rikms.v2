@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    countActiveProjectReportFilters,
     projectReportAnalyticsPath,
     projectReportDetailPath,
     projectReportReturnPath,
     projectReportStateFromSearch,
+    updateProjectReportFilter,
 } from '@/lib/analytics/project-report-analytics-service';
 
 afterEach(() => {
@@ -11,6 +13,58 @@ afterEach(() => {
 });
 
 describe('project report analytics navigation state', () => {
+    it('counts logical mode and archived status but skips default values', () => {
+        expect(
+            countActiveProjectReportFilters({
+                count_mode: 'versions',
+                workflow_status: 'all',
+                date_from: '',
+            }),
+        ).toBe(0);
+        expect(
+            countActiveProjectReportFilters({
+                count_mode: 'logical',
+                workflow_status: 'archived',
+            }),
+        ).toBe(2);
+        expect(
+            projectReportAnalyticsPath(
+                '/agency/analytics',
+                { workflow_status: 'archived' },
+                1,
+            ),
+        ).toContain('workflow_status=archived');
+    });
+
+    it.each([
+        ['date_from', 'date_to'],
+        ['period_date_from', 'period_date_to'],
+    ] as const)(
+        'keeps %s and %s in order when either bound changes',
+        (from, to) => {
+            const filters = { [from]: '2026-03-01', [to]: '2026-03-31' };
+
+            expect(
+                updateProjectReportFilter(filters, from, '2026-04-01'),
+            ).toEqual({
+                [from]: '2026-04-01',
+                [to]: '',
+            });
+            expect(
+                updateProjectReportFilter(filters, to, '2026-02-28'),
+            ).toEqual({
+                [from]: '',
+                [to]: '2026-02-28',
+            });
+            expect(
+                updateProjectReportFilter(filters, to, '2026-03-01'),
+            ).toEqual({
+                [from]: '2026-03-01',
+                [to]: '2026-03-01',
+            });
+        },
+    );
+
     it('restores persisted filters and a valid page from the query string', () => {
         expect(
             projectReportStateFromSearch(
@@ -22,6 +76,22 @@ describe('project report analytics navigation state', () => {
                 publication_year: '2026',
             },
             page: 3,
+        });
+    });
+
+    it('persists project, reporting-date, and counting filters', () => {
+        expect(
+            projectReportStateFromSearch(
+                '?view=project-reports&project_id=12&period_date_from=2026-01-01&period_date_to=2026-03-31&count_mode=logical',
+            ),
+        ).toEqual({
+            filters: {
+                project_id: '12',
+                period_date_from: '2026-01-01',
+                period_date_to: '2026-03-31',
+                count_mode: 'logical',
+            },
+            page: 1,
         });
     });
 

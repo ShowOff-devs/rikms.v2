@@ -1,13 +1,14 @@
 import {
     getAgencyAiResults,
     processAgencyAiResults,
+    waitForAgencyAiProcessing,
 } from '@/lib/agency/agency-ai-results-service';
 import type {
-    AgencyAiResultSection,
     AgencyAiResults,
+    AgencyAiResultSection,
 } from '@/lib/agency/agency-ai-results-service';
 import {
-    createAgencyResearchDraft,
+    createAgencyReportDraft,
     submitAgencyResearch,
     updateAgencyResearchDraft,
 } from '@/lib/agency/agency-research-service';
@@ -30,6 +31,7 @@ import {
 import type { MetadataKey } from '@/types/agency-upload';
 import type {
     ReportAIMetadataFields,
+    ReportAIMetadataData,
     ReportDetailsData,
     ReportDocumentType,
     ReportMetadataKey,
@@ -44,6 +46,8 @@ type ReportFileRecord = {
     mime_type: string;
     size_bytes: number;
     status: string;
+    draft_version?: number;
+    draft_updated_at?: string | null;
     uploaded_at?: string | null;
 };
 
@@ -61,6 +65,8 @@ export type ReportFileUploadResult = {
     name: string;
     size: number;
     type: string;
+    draftVersion?: number;
+    draftUpdatedAt?: string | null;
 };
 
 export type ReportAIMetadataResult = {
@@ -68,13 +74,12 @@ export type ReportAIMetadataResult = {
     selectedPublicMetadata: ReportMetadataKey[];
     aiGeneratedFields: ReportMetadataKey[];
     analysisMessage: string | null;
+    verifiedPARAnalysis?: Partial<ReportAIMetadataData>;
 };
 
 const reportMetadataKeys = Object.keys(
     metadataFieldLabels,
 ) as ReportMetadataKey[];
-const aiResultsPollIntervalMs = 3000;
-const aiResultsPollTimeoutMs = 30000;
 const successfulAiStatuses = ['completed', 'pending_review'];
 export const reportHighlightFileLimit = 5;
 export const reportHighlightFileMaxBytes = 20 * 1024 * 1024;
@@ -129,20 +134,12 @@ const apiKeyToReportKey = Object.fromEntries(
     ]),
 ) as Record<MetadataKey, ReportMetadataKey>;
 
-function sleep(ms: number) {
-    return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
 function aiResultStatus(section: AgencyAiResultSection | undefined) {
     return section?.processing_status ?? section?.status ?? 'not_available';
 }
 
 function isSuccessfulAiStatus(status: string) {
     return successfulAiStatuses.includes(status);
-}
-
-function shouldPollAiStatus(status: string) {
-    return ['queued', 'processing', 'not_available'].includes(status);
 }
 
 function firstProcessingError(section: AgencyAiResultSection | undefined) {
@@ -176,24 +173,6 @@ function usefulAiMessage(
     }
 
     return 'AI metadata extraction is not available yet. You can fill the metadata fields manually.';
-}
-
-async function pollAgencyAiResults(
-    researchId: string,
-    initialResults?: AgencyAiResults,
-) {
-    const startedAt = Date.now();
-    let results = initialResults ?? (await getAgencyAiResults(researchId));
-
-    while (
-        shouldPollAiStatus(aiResultStatus(results.ai_metadata)) &&
-        Date.now() - startedAt < aiResultsPollTimeoutMs
-    ) {
-        await sleep(aiResultsPollIntervalMs);
-        results = await getAgencyAiResults(researchId);
-    }
-
-    return results;
 }
 
 function fileBaseName(fileName?: string) {
@@ -356,7 +335,7 @@ function mapPerformanceItems(
         }));
 }
 
-function hasMeaningfulPerformanceProject(project: {
+export function hasMeaningfulPerformanceProject(project: {
     projectName: string;
     targetValue: string | null;
     actualValue: string | null;
@@ -405,13 +384,24 @@ function mapReportHighlights(
 export function mapReportWorkflowToResearchPayload(
     data: ReportWorkflowData,
 ): AgencyResearchPayload {
-    const metadata = data.aiMetadata.extractedMetadata;
+    const isPAR = data.documentType === 'project-accomplishment';
+    const metadata = isPAR
+        ? {
+              ...data.aiMetadata.extractedMetadata,
+              title: data.details.reportTitle,
+              abstract: data.details.reportDescription,
+          }
+        : data.aiMetadata.extractedMetadata;
     const title =
         metadata.title.trim() ||
         data.details.reportTitle.trim() ||
         fileBaseName(data.details.uploadedFileName) ||
         getReportTypeLabel(data.documentType);
     const publicationYear = Number.parseInt(data.details.reportingYear, 10);
+    const additionalPublicMetadata = isPAR
+        ? data.aiMetadata.additionalPublicMetadata
+        : undefined;
+    const { analysisSourceFileId, analysisSourceChecksum } = data.aiMetadata;
 
     return {
         title,
@@ -424,23 +414,77 @@ export function mapReportWorkflowToResearchPayload(
         category: getReportTypeLabel(data.documentType),
         sdg_tags: data.sdgTagging.selectedSDGs.map((sdg) => `SDG ${sdg}`),
         keywords: metadata.keywords,
-        public_metadata_fields: selectedPublicApiKeys(data),
-        public_metadata: publicMetadataEntries(data),
-        access_level: 'request_required',
-        embargo_until: null,
-        external_url: null,
+        public_metadata_fields: [
+            ...selectedPublicApiKeys(data),
+            ...(additionalPublicMetadata?.fields ?? []),
+        ],
+        public_metadata: [
+            ...publicMetadataEntries(
+                isPAR
+                    ? {
+                          ...data,
+                          aiMetadata: {
+                              ...data.aiMetadata,
+                              extractedMetadata: { ...metadata, title },
+                          },
+                      }
+                    : data,
+            ),
+            ...(additionalPublicMetadata?.entries ?? []),
+        ],
+        ...(!isPAR || !data.details.researchId
+            ? {
+                  access_level: 'request_required',
+                  embargo_until: null,
+                  external_url: null,
+              }
+            : {}),
+        ...(isPAR
+            ? {
+                  par_supplementary_metadata: {
+                      methodology: nullableString(metadata.methodology),
+                      review_of_related_literature: nullableString(
+                          metadata.reviewOfRelatedLiterature,
+                      ),
+                      theoretical_framework: nullableString(
+                          metadata.theoreticalFramework,
+                      ),
+                      results_and_discussion: nullableString(
+                          metadata.resultsAndDiscussion,
+                      ),
+                  },
+              }
+            : {}),
         report_details: mapReportDetails(data),
         performance_items: mapPerformanceItems(data),
         report_highlights: mapReportHighlights(data),
         expected_updated_at: data.details.serverUpdatedAt ?? null,
-        expected_draft_version: data.details.serverDraftVersion ?? null,
+        expected_draft_version:
+            data.details.serverDraftVersion ??
+            (isPAR && data.details.researchId ? 0 : null),
+        ...(isPAR &&
+        data.details.researchId &&
+        analysisSourceFileId &&
+        analysisSourceChecksum
+            ? {
+                  expected_ai_file_id: Number(analysisSourceFileId),
+                  expected_ai_file_checksum: analysisSourceChecksum,
+              }
+            : {}),
     };
 }
 
 export type ReportPersistenceOverrides = Partial<
     Pick<
         AgencyResearchPayload,
-        'access_level' | 'embargo_until' | 'external_url' | 'report_highlights'
+        | 'access_level'
+        | 'embargo_until'
+        | 'external_url'
+        | 'report_highlights'
+        | 'par_manual_metadata_reason'
+        | 'par_manual_metadata_verified'
+        | 'expected_ai_file_id'
+        | 'expected_ai_file_checksum'
     >
 >;
 
@@ -455,7 +499,7 @@ export async function saveReportDraft(
 
     return data.details.researchId
         ? updateAgencyResearchDraft(data.details.researchId, payload)
-        : createAgencyResearchDraft(payload);
+        : createAgencyReportDraft(data.documentType, payload);
 }
 
 export async function submitReport(
@@ -464,19 +508,32 @@ export async function submitReport(
 ) {
     const draft = await saveReportDraft(data, overrides);
 
-    return submitAgencyResearch(draft.id);
+    return submitAgencyResearch(draft.id, undefined, {
+        expectedUpdatedAt: draft.updated_at ?? null,
+        expectedDraftVersion: draft.report_detail?.draft_version ?? null,
+    });
 }
 
 export async function uploadReportFile(
     researchId: string | number,
     file: File,
     documentType: ReportDocumentType,
+    draftVersion?: number,
+    operationId?: string,
 ): Promise<ReportFileUploadResult> {
     const formData = new FormData();
     formData.append('file', file);
     formData.append('file_type', documentType);
     formData.append('access_level', 'restricted');
     formData.append('visibility', 'private');
+
+    if (draftVersion !== undefined) {
+        formData.append('expected_draft_version', String(draftVersion));
+    }
+
+    if (operationId) {
+        formData.append('upload_operation_id', operationId);
+    }
 
     const { data } = await fetchApi<ReportFileRecord>(
         `/api/agency/research/${researchId}/files`,
@@ -492,21 +549,58 @@ export async function uploadReportFile(
         name: data.original_name,
         size: data.size_bytes,
         type: data.mime_type,
+        draftVersion: data.draft_version,
+        draftUpdatedAt: data.draft_updated_at,
     };
 }
 
 export async function runReportMetadataExtraction(
     researchId: string,
     details: ReportDetailsData,
+    signal?: AbortSignal,
+    onQueued?: () => void,
+    verifyPARFile = false,
 ): Promise<ReportAIMetadataResult> {
-    const processedResults = await processAgencyAiResults(researchId);
-    const results = shouldPollAiStatus(
-        aiResultStatus(processedResults.ai_metadata),
-    )
-        ? await pollAgencyAiResults(researchId, processedResults)
-        : processedResults;
+    const run = await processAgencyAiResults(researchId, signal);
+    onQueued?.();
+    const completed = await waitForAgencyAiProcessing(researchId, run, {
+        signal,
+    });
+    const results = await getAgencyAiResults(researchId, signal);
     const metadata = results.ai_metadata;
     const status = aiResultStatus(metadata);
+
+    if (verifyPARFile) {
+        if (
+            String(completed.research_id) !== researchId ||
+            String(completed.file_id) !== details.uploadedFileId ||
+            String(results.authoritative_file?.id) !== details.uploadedFileId
+        ) {
+            throw new Error(
+                'The main PDF changed during analysis. Reload the saved report to analyze its current PDF.',
+            );
+        }
+
+        const verifiedPARAnalysis = verifiedPARAnalysisFromResults(
+            details,
+            results,
+        );
+
+        if (!verifiedPARAnalysis) {
+            throw new Error(
+                'A verified extraction for the current PDF is unavailable. Check the saved report and try again later.',
+            );
+        }
+
+        return {
+            extractedMetadata: verifiedPARAnalysis.suggestions,
+            selectedPublicMetadata: [],
+            aiGeneratedFields: [],
+            analysisMessage: verifiedPARAnalysis.analysisMessage,
+            verifiedPARAnalysis,
+        };
+    }
+
     const extractedMetadata = isSuccessfulAiStatus(status)
         ? metadataFromAi(details, metadata)
         : defaultMetadata(details);
@@ -516,6 +610,63 @@ export async function runReportMetadataExtraction(
         selectedPublicMetadata: ['title', 'abstract', 'keywords', 'authors'],
         aiGeneratedFields: reportMetadataKeys,
         analysisMessage: usefulAiMessage(metadata, status),
+    };
+}
+
+export function verifiedPARAnalysisFromResults(
+    details: ReportDetailsData,
+    results: AgencyAiResults,
+) {
+    const {
+        metadata_evidence: evidence,
+        authoritative_file: file,
+        ai_metadata: metadata,
+    } = results;
+
+    if (
+        !evidence ||
+        !file ||
+        !details.researchId ||
+        !details.uploadedFileId ||
+        String(results.research_id) !== details.researchId ||
+        String(evidence.research_id) !== details.researchId ||
+        file.id !== evidence.file_id ||
+        String(file.id) !== details.uploadedFileId ||
+        !/^[a-f0-9]{64}$/i.test(evidence.checksum) ||
+        file.checksum.toLowerCase() !== evidence.checksum.toLowerCase() ||
+        metadata.processing_status !== 'completed'
+    ) {
+        return null;
+    }
+
+    const suggestions = {
+        ...metadataFromAi(details, metadata),
+        title: metadata.extracted_title?.trim() ?? '',
+    };
+    const suggestedFields = reportMetadataKeys.filter(
+        (key) => textValue(suggestions, key).trim() !== '',
+    );
+
+    if (suggestedFields.length === 0) {
+        return null;
+    }
+
+    return {
+        aiAnalysisStarted: true,
+        aiAnalysisCompleted: true,
+        extractionStatus: 'success' as const,
+        analysisSourceFileId: String(file.id),
+        analysisSourceChecksum: evidence.checksum,
+        analysisMessage:
+            'Review the suggestions for the current PDF and choose which values to copy.',
+        suggestions,
+        suggestedFields,
+        aiAcceptedFields:
+            results.draft_version === details.serverDraftVersion
+                ? reportMetadataKeys.filter((key) =>
+                      evidence.applied_fields.includes(reportKeyToApiKey[key]),
+                  )
+                : [],
     };
 }
 
@@ -607,6 +758,11 @@ export function hydrateReportWorkflowFromRecord(
     )?.file_type;
     const resolvedDocumentType: ReportDocumentType =
         documentType ??
+        (record.document_type === 'project-accomplishment'
+            ? 'project-accomplishment'
+            : record.document_type === 'terminal-report'
+              ? 'terminal-report'
+              : undefined) ??
         (canonicalFileType === 'project-accomplishment'
             ? 'project-accomplishment'
             : canonicalFileType === 'terminal-report'
@@ -636,8 +792,24 @@ export function hydrateReportWorkflowFromRecord(
     const publicEntries = new Map(
         (record.public_metadata ?? []).map((entry) => [entry.key, entry.value]),
     );
-    const selectedPublicMetadata = (record.public_metadata_fields ?? [])
-        .map((key) => apiKeyToReportKey[key])
+    const supplementary =
+        resolvedDocumentType === 'project-accomplishment'
+            ? record.par_supplementary_metadata
+            : undefined;
+    const supplementaryValue = (
+        key: keyof NonNullable<typeof supplementary>,
+    ) =>
+        supplementary && Object.hasOwn(supplementary, key)
+            ? (supplementary[key] ?? '')
+            : (publicEntries.get(key) ?? '');
+    const publicFields = record.public_metadata_fields ?? [];
+    const savedPublicFields =
+        resolvedDocumentType === 'project-accomplishment' &&
+        publicFields.length === 0
+            ? [...publicEntries.keys()]
+            : publicFields;
+    const selectedPublicMetadata = savedPublicFields
+        .map((key) => apiKeyToReportKey[key as MetadataKey])
         .filter((key): key is ReportMetadataKey => Boolean(key));
     const detail = record.report_detail;
     const highlight = record.report_highlights?.[0];
@@ -677,27 +849,49 @@ export function hydrateReportWorkflowFromRecord(
         },
         aiMetadata: {
             ...defaults.aiMetadata,
-            aiAnalysisStarted: selectedPublicMetadata.length > 0,
+            aiAnalysisStarted:
+                resolvedDocumentType !== 'project-accomplishment' &&
+                selectedPublicMetadata.length > 0,
             aiAnalysisCompleted:
+                resolvedDocumentType !== 'project-accomplishment' &&
                 selectedPublicMetadata.length > 0 &&
                 Boolean(record.title?.trim()) &&
                 Boolean(record.abstract?.trim()),
             extractionStatus:
-                selectedPublicMetadata.length > 0 ? 'success' : 'idle',
+                resolvedDocumentType !== 'project-accomplishment' &&
+                selectedPublicMetadata.length > 0
+                    ? 'success'
+                    : 'idle',
             extractedMetadata: {
                 title: record.title ?? '',
                 abstract: record.abstract ?? '',
-                methodology: publicEntries.get('methodology') ?? '',
-                reviewOfRelatedLiterature:
-                    publicEntries.get('review_of_related_literature') ?? '',
-                theoreticalFramework:
-                    publicEntries.get('theoretical_framework') ?? '',
-                resultsAndDiscussion:
-                    publicEntries.get('results_and_discussion') ?? '',
+                methodology: supplementaryValue('methodology'),
+                reviewOfRelatedLiterature: supplementaryValue(
+                    'review_of_related_literature',
+                ),
+                theoreticalFramework: supplementaryValue(
+                    'theoretical_framework',
+                ),
+                resultsAndDiscussion: supplementaryValue(
+                    'results_and_discussion',
+                ),
                 keywords: record.keywords ?? [],
                 authors: Array.isArray(record.authors) ? record.authors : [],
             },
             selectedPublicMetadata,
+            additionalPublicMetadata:
+                resolvedDocumentType === 'project-accomplishment'
+                    ? {
+                          fields: savedPublicFields.filter(
+                              (key) => !Object.hasOwn(apiKeyToReportKey, key),
+                          ),
+                          entries: (record.public_metadata ?? []).filter(
+                              (entry) =>
+                                  savedPublicFields.includes(entry.key) &&
+                                  !Object.hasOwn(apiKeyToReportKey, entry.key),
+                          ),
+                      }
+                    : undefined,
             metadataValidated: selectedPublicMetadata.length > 0,
         },
         performance: {
@@ -747,28 +941,53 @@ export async function uploadReportHighlightFile(
     researchId: string | number,
     highlightId: string | number,
     file: File,
+    draftVersion?: number,
 ) {
     const formData = new FormData();
     formData.append('file', file);
 
-    const { data } = await fetchApi<AgencyResearchFile>(
-        `/api/agency/research/${researchId}/highlights/${highlightId}/files`,
-        { method: 'POST', body: formData },
-    );
+    if (draftVersion !== undefined) {
+        formData.append('expected_draft_version', String(draftVersion));
+    }
+
+    const { data } = await fetchApi<
+        AgencyResearchFile & {
+            draft_version?: number;
+            draft_updated_at?: string | null;
+        }
+    >(`/api/agency/research/${researchId}/highlights/${highlightId}/files`, {
+        method: 'POST',
+        body: formData,
+    });
 
     return {
         id: String(data.id),
         name: data.original_name,
         size: data.size_bytes,
         type: data.mime_type ?? 'application/octet-stream',
+        draftVersion: data.draft_version,
+        draftUpdatedAt: data.draft_updated_at,
     };
 }
 
 export async function removeReportFile(
     researchId: string | number,
     fileId: string | number,
+    draftVersion?: number,
 ) {
-    await fetchApi(`/api/agency/research/${researchId}/files/${fileId}`, {
+    const { data } = await fetchApi<{
+        draft_version: number;
+        draft_updated_at: string | null;
+    } | null>(`/api/agency/research/${researchId}/files/${fileId}`, {
         method: 'DELETE',
+        ...(draftVersion === undefined
+            ? {}
+            : {
+                  body: JSON.stringify({
+                      expected_draft_version: draftVersion,
+                  }),
+              }),
     });
+
+    return data;
 }

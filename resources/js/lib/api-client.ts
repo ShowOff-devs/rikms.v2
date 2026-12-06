@@ -88,6 +88,14 @@ function fallbackErrorMessage(status: number) {
         return 'The selected file is too large for the server upload limit.';
     }
 
+    if (status === 415) {
+        return 'The selected file format is unsupported.';
+    }
+
+    if (status === 429) {
+        return 'Too many requests.';
+    }
+
     if (status === 422) {
         return 'Please check the submitted fields and try again.';
     }
@@ -143,7 +151,7 @@ export function apiErrorToastDetails(status: number, message?: string) {
         return {
             type: 'warning' as const,
             title: 'Too many requests',
-            description: 'Please wait a moment before trying again.',
+            description: message ?? 'Please wait a moment before trying again.',
         };
     }
 
@@ -155,6 +163,23 @@ export function apiErrorToastDetails(status: number, message?: string) {
                 ? 'The service encountered a problem. Please try again.'
                 : (message ?? 'Check your connection and try again.'),
     };
+}
+
+export function rateLimitMessage(
+    response: Response,
+    message = 'Too many requests.',
+) {
+    const header = response.headers.get('Retry-After');
+    const seconds =
+        header && /^\d+$/.test(header)
+            ? Number(header)
+            : Math.ceil((Date.parse(header ?? '') - Date.now()) / 1000);
+    const delay =
+        Number.isFinite(seconds) && seconds > 0
+            ? `Try again in ${seconds} second${seconds === 1 ? '' : 's'}.`
+            : 'Wait a moment before trying again.';
+
+    return `${message} ${delay}`;
 }
 
 function showApiErrorToast(status: number, message?: string) {
@@ -293,10 +318,15 @@ export async function fetchApi<TData, TMeta = Record<string, unknown>>(
     >;
 
     if (!response.ok) {
-        const errorMessage =
-            firstError(payload.errors) ??
-            payload.message ??
+        let errorMessage =
+            (response.status === 429
+                ? payload.message
+                : (firstError(payload.errors) ?? payload.message)) ??
             fallbackErrorMessage(response.status);
+
+        if (response.status === 429) {
+            errorMessage = rateLimitMessage(response, errorMessage);
+        }
 
         showApiErrorToast(response.status, errorMessage);
 
@@ -314,11 +344,7 @@ export async function fetchApi<TData, TMeta = Record<string, unknown>>(
             redirectForUnauthorized(url);
         }
 
-        throw new ApiError(
-            errorMessage,
-            response.status,
-            payload.errors ?? {},
-        );
+        throw new ApiError(errorMessage, response.status, payload.errors ?? {});
     }
 
     return payload as ApiEnvelope<TData, TMeta>;
@@ -326,6 +352,10 @@ export async function fetchApi<TData, TMeta = Record<string, unknown>>(
 
 export function apiMessage(error: unknown, fallback: string) {
     if (error instanceof ApiError) {
+        if (error.status === 429) {
+            return error.message;
+        }
+
         if (error.status >= 500) {
             return fallback;
         }

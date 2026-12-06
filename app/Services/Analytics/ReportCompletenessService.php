@@ -6,7 +6,7 @@ use App\Models\Research;
 
 class ReportCompletenessService
 {
-    public function __construct(private readonly ReportTypeResolver $reportTypeResolver = new ReportTypeResolver) {}
+    public function __construct(private readonly ReportTypeResolver $reportTypeResolver) {}
 
     /**
      * @return array<string, mixed>

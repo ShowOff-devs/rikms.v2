@@ -10,6 +10,7 @@ use App\Http\Resources\ProjectReportAnalyticsDetailResource;
 use App\Http\Resources\ProjectReportAnalyticsRecordResource;
 use App\Models\Research;
 use App\Services\Analytics\ProjectReportAnalyticsService;
+use App\Services\Analytics\ProjectReportWorkbookExport;
 use App\Services\Analytics\ReportTypeResolver;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
@@ -83,7 +84,7 @@ class AgencyProjectReportAnalyticsController extends Controller
 
     public function export(Request $request): Response
     {
-        $request->validate(['format' => ['nullable', 'in:csv,pdf']]);
+        $request->validate(['format' => ['nullable', 'in:csv,pdf,xlsx']]);
         $filters = $this->reportAnalyticsFilters($request);
         $format = $request->string('format', 'pdf')->toString();
         $agencyId = (int) $request->user()->agency_id;
@@ -93,6 +94,11 @@ class AgencyProjectReportAnalyticsController extends Controller
             'filters' => collect($filters)->except(['page', 'per_page'])->all(),
             'scope' => 'agency',
         ]);
+
+        if ($format === 'xlsx') {
+            return app(ProjectReportWorkbookExport::class)
+                ->download($request, $filters, $agencyId);
+        }
 
         return $this->projectReportAnalyticsExport(
             $request,
@@ -124,6 +130,10 @@ class AgencyProjectReportAnalyticsController extends Controller
             'agency:id,name,short_name',
             'reportDetail',
             'performanceItems',
+            'projectReportSeries.project:id,agency_id,project_code,title',
+            'parIssues',
+            'parCorrectiveActions',
+            'parNextPeriodActivities',
             'files' => fn ($query) => $query
                 ->select('id', 'research_id', 'file_type', 'status', 'archived_at')
                 ->whereNull('archived_at')

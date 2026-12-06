@@ -132,6 +132,38 @@ test('user can delete their account', function () {
         ->and($archivedUserIds)->toContain($user->id);
 });
 
+test('a super admin cannot delete their own account', function (bool $hasOtherSuperAdmin) {
+    $superAdmin = User::factory()->withTwoFactor()->create([
+        'role' => 'super_admin',
+        'status' => 'active',
+    ]);
+    if ($hasOtherSuperAdmin) {
+        User::factory()->withTwoFactor()->create([
+            'role' => 'super_admin',
+            'status' => 'active',
+        ]);
+    }
+
+    $this->actingAs($superAdmin)
+        ->delete(route('profile.destroy'), ['password' => 'password'])
+        ->assertForbidden();
+
+    $this->assertAuthenticatedAs($superAdmin);
+    $this->assertDatabaseHas('users', [
+        'id' => $superAdmin->id,
+        'status' => 'active',
+        'archived_at' => null,
+        'deleted_at' => null,
+    ]);
+    $this->assertDatabaseMissing('audit_logs', [
+        'user_id' => $superAdmin->id,
+        'event' => 'user.account_deleted',
+    ]);
+})->with([
+    'last super admin' => [false],
+    'another super admin exists' => [true],
+]);
+
 test('correct password must be provided to delete account', function () {
     $user = User::factory()->create();
 

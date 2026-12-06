@@ -508,8 +508,13 @@ export function reportReadinessCount(data: ReportWorkflowData) {
             ) &&
             Boolean(data.details.reportingPeriod) &&
             Boolean(data.details.reportingYear),
-        data.aiMetadata.aiAnalysisCompleted &&
-            data.aiMetadata.selectedPublicMetadata.length > 0,
+        Boolean(
+            data.aiMetadata.manualMetadataFileId &&
+            data.aiMetadata.manualMetadataFileId ===
+                data.details.uploadedFileId,
+        ) ||
+            (data.aiMetadata.aiAnalysisCompleted &&
+                data.aiMetadata.selectedPublicMetadata.length > 0),
         data.performance.performanceProjects.length > 0,
         data.papClassification.papCategories.length > 0,
         data.financials.financialValidated,

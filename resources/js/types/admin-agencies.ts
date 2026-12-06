@@ -22,7 +22,7 @@ export type ManagedAgency = {
     website?: string;
     contactEmail?: string;
     officeAddress?: string;
-    agencyAdmin?: AgencyAdminAssignment;
+    agencyAdmins: AgencyAdminAssignment[];
     totalResearch: number;
     status: AgencyStatus;
     lastUpdated: string;

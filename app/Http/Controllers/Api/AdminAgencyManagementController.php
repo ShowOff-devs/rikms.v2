@@ -7,9 +7,8 @@ use App\Http\Resources\AgencyResource;
 use App\Models\Agency;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\RequiredAuditWriter;
 use App\Support\ApiResponse;
-use App\Support\AuditLogger;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -56,9 +55,9 @@ class AdminAgencyManagementController extends Controller
                 $this->assignAdminToAgency($request, $agency, $admin, 'agency_admin_id');
             }
 
-            AuditLogger::record($request, 'agency.created', $agency, null, $agency->only([
+            app(RequiredAuditWriter::class)->record($request, 'agency.created', $agency, null, $agency->only([
                 'id', 'name', 'short_name', 'type', 'status',
-            ]));
+            ]), agencyId: (int) $agency->id);
 
             return $agency;
         });
@@ -93,6 +92,7 @@ class AdminAgencyManagementController extends Controller
 
         $agency = DB::transaction(function () use ($request, $validated, $agency, $admin): Agency {
             $agency = Agency::query()->lockForUpdate()->findOrFail($agency->id);
+            abort_if($agency->archived_at !== null, 404);
             $oldValues = $agency->only(['name', 'short_name', 'type', 'description', 'website', 'email', 'address', 'status']);
 
             $agency->forceFill([
@@ -109,13 +109,11 @@ class AdminAgencyManagementController extends Controller
 
             if ($admin) {
                 $this->assignAdminToAgency($request, $agency, $admin, 'agency_admin_id');
-            } else {
-                $this->unassignAgencyAdmins($agency);
             }
 
-            AuditLogger::record($request, 'agency.updated', $agency, $oldValues, $agency->only([
+            app(RequiredAuditWriter::class)->record($request, 'agency.updated', $agency, $oldValues, $agency->only([
                 'name', 'short_name', 'type', 'description', 'website', 'email', 'address', 'status',
-            ]));
+            ]), agencyId: (int) $agency->id);
 
             return $agency;
         });
@@ -135,27 +133,29 @@ class AdminAgencyManagementController extends Controller
 
     public function archive(Request $request, Agency $agency): JsonResponse
     {
-        abort_if($agency->archived_at !== null, 404);
+        $validated = $request->validate(['reason' => ['nullable', 'string', 'max:1000']]);
+        $agency = DB::transaction(function () use ($request, $agency, $validated): Agency {
+            $locked = Agency::query()->lockForUpdate()->findOrFail($agency->id);
+            abort_if($locked->archived_at !== null, 404);
+            $fields = ['status', 'archived_at', 'archived_by', 'archive_reason'];
+            $oldValues = $locked->only($fields);
+            $adminIds = $locked->agencyAdmins()->lockForUpdate()->pluck('users.id')->all();
 
-        $agency->forceFill([
-            'status' => 'inactive',
-            'archived_at' => now(),
-            'archived_by' => $request->user()?->id,
-            'archive_reason' => $request->string('reason')->toString() ?: 'Archived by super admin.',
-        ])->save();
+            $locked->forceFill([
+                'status' => 'inactive',
+                'archived_at' => now(),
+                'archived_by' => $request->user()?->id,
+                'archive_reason' => $validated['reason'] ?? 'Archived by super admin.',
+            ])->save();
+            User::query()->whereKey($adminIds)->update(['agency_id' => null]);
 
-        User::query()
-            ->where('agency_id', $agency->id)
-            ->where(function (Builder $query): void {
-                $query->where('role', 'agency_admin')
-                    ->orWhereHas('roles', fn (Builder $query) => $query->where('slug', 'agency_admin'));
-            })
-            ->update(['agency_id' => null]);
+            app(RequiredAuditWriter::class)->record(
+                $request, 'agency.archived', $locked, $oldValues, $locked->only($fields),
+                ['unassigned_admin_ids' => $adminIds], agencyId: (int) $locked->id,
+            );
 
-        AuditLogger::record($request, 'agency.archived', $agency, null, [
-            'archived_at' => $agency->archived_at?->toISOString(),
-            'reason' => $agency->archive_reason,
-        ]);
+            return $locked;
+        }, 3);
 
         return ApiResponse::success('Agency archived.', [
             'id' => $agency->id,
@@ -175,6 +175,7 @@ class AdminAgencyManagementController extends Controller
 
         DB::transaction(function () use ($request, $agency, $admin): void {
             $lockedAgency = Agency::query()->lockForUpdate()->findOrFail($agency->id);
+            abort_if($lockedAgency->archived_at !== null, 404);
             $this->assignAdminToAgency($request, $lockedAgency, $admin, 'admin_user_id');
         });
 
@@ -194,19 +195,12 @@ class AdminAgencyManagementController extends Controller
             ]);
         }
 
-        $oldAdmins = User::query()
-            ->with('roles')
-            ->where('agency_id', $agency->id)
-            ->whereKeyNot($admin->id)
-            ->where(function (Builder $query): void {
-                $query->where('role', 'agency_admin')
-                    ->orWhereHas('roles', fn (Builder $query) => $query->where('slug', 'agency_admin'));
-            })
-            ->get();
-
-        User::query()
-            ->whereKey($oldAdmins->pluck('id'))
-            ->update(['agency_id' => null]);
+        if ($admin->agency_id !== null && (int) $admin->agency_id !== (int) $agency->id) {
+            throw ValidationException::withMessages([
+                $field => ['This administrator already belongs to another agency. Reassign the account in Agency Admin Users.'],
+            ]);
+        }
+        $previousAgencyId = $admin->agency_id;
 
         $admin->forceFill([
             'agency_id' => $agency->id,
@@ -224,28 +218,18 @@ class AdminAgencyManagementController extends Controller
             ]);
         }
 
-        AuditLogger::record(
+        app(RequiredAuditWriter::class)->record(
             $request,
             'agency.admin_assigned',
             $agency,
             [
-                'agency_admin_ids' => $oldAdmins->pluck('id')->values()->all(),
+                'agency_id' => $previousAgencyId,
             ],
             [
                 'agency_admin_id' => $admin->id,
             ],
+            agencyId: (int) $agency->id,
         );
-    }
-
-    private function unassignAgencyAdmins(Agency $agency): void
-    {
-        User::query()
-            ->where('agency_id', $agency->id)
-            ->where(function (Builder $query): void {
-                $query->where('role', 'agency_admin')
-                    ->orWhereHas('roles', fn (Builder $query) => $query->where('slug', 'agency_admin'));
-            })
-            ->update(['agency_id' => null]);
     }
 
     private function eligibleAgencyAdmin(int $adminUserId, string $field): User
@@ -268,19 +252,25 @@ class AdminAgencyManagementController extends Controller
 
     private function updateStatus(Request $request, Agency $agency, string $status): JsonResponse
     {
-        abort_if($agency->archived_at !== null, 404);
+        $agency = DB::transaction(function () use ($request, $agency, $status): Agency {
+            $locked = Agency::query()->lockForUpdate()->findOrFail($agency->id);
+            abort_if($locked->archived_at !== null, 404);
+            $oldValues = $locked->only(['status']);
+            $locked->forceFill(['status' => $status])->save();
+            app(RequiredAuditWriter::class)->record(
+                $request, 'agency.status_updated', $locked, $oldValues, ['status' => $status],
+                agencyId: (int) $locked->id,
+            );
 
-        $oldValues = $agency->only(['status']);
-        $agency->forceFill(['status' => $status])->save();
-
-        AuditLogger::record($request, 'agency.status_updated', $agency, $oldValues, ['status' => $status]);
+            return $locked;
+        }, 3);
 
         return ApiResponse::success('Agency status updated.', $this->agencyResource($request, $agency));
     }
 
     private function agencyResource(Request $request, Agency $agency): array
     {
-        return (new AgencyResource($agency->fresh()->load(['users.roles'])->loadCount('research')))->resolve($request);
+        return (new AgencyResource($agency->fresh()->load('agencyAdmins.roles')->loadCount('research')))->resolve($request);
     }
 
     private function uniqueSlug(string $value): string

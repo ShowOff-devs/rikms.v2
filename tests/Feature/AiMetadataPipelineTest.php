@@ -116,6 +116,14 @@ function createAiPipelineFile(Research $research, Agency $agency, User $user, st
     ]);
 }
 
+function syncAiPipelineFileIdentity(ResearchFile $file, string $content): void
+{
+    $file->forceFill([
+        'size_bytes' => strlen($content),
+        'checksum' => hash('sha256', $content),
+    ])->save();
+}
+
 test('parser job saves pdf parsing result through writer', function () {
     Storage::fake('local');
 
@@ -124,7 +132,9 @@ test('parser job saves pdf parsing result through writer', function () {
     $research = createAiPipelineResearch($agency, $user);
     $file = createAiPipelineFile($research, $agency, $user);
 
-    Storage::disk('local')->put($file->path, 'placeholder');
+    $content = 'placeholder';
+    Storage::disk('local')->put($file->path, $content);
+    syncAiPipelineFileIdentity($file, $content);
 
     $parserResult = [
         'success' => true,
@@ -141,6 +151,7 @@ test('parser job saves pdf parsing result through writer', function () {
         ->andReturn($parserResult);
 
     $writer = Mockery::mock(AiPipelineResultWriter::class);
+    $writer->shouldReceive('mongodbConfigured')->once()->andReturnTrue();
     $writer->shouldReceive('writePdfParsingResult')
         ->once()
         ->with($research->id, $file->id, $agency->id, $user->id, $parserResult);
@@ -155,7 +166,9 @@ test('failed pdf parsing produces failed parser result payload', function () {
     $user = createAiPipelineUser($agency);
     $research = createAiPipelineResearch($agency, $user);
     $file = createAiPipelineFile($research, $agency, $user);
-    Storage::disk('local')->put($file->path, '%PDF-1.4 test document %%EOF');
+    $content = '%PDF-1.4 test document %%EOF';
+    Storage::disk('local')->put($file->path, $content);
+    syncAiPipelineFileIdentity($file, $content);
 
     $parserResult = [
         'success' => false,
@@ -169,6 +182,7 @@ test('failed pdf parsing produces failed parser result payload', function () {
     $extractor->shouldReceive('extract')->once()->andReturn($parserResult);
 
     $writer = Mockery::mock(AiPipelineResultWriter::class);
+    $writer->shouldReceive('mongodbConfigured')->once()->andReturnTrue();
     $writer->shouldReceive('writePdfParsingResult')
         ->once()
         ->withArgs(fn (int $researchId, int $fileId, ?int $agencyId, ?int $userId, array $result): bool => $researchId === $research->id
@@ -189,7 +203,9 @@ test('parser materializes non-local storage objects into a temporary workspace',
     $research = createAiPipelineResearch($agency, $user);
     $file = createAiPipelineFile($research, $agency, $user);
     $file->forceFill(['disk' => 'remote-documents'])->save();
-    Storage::disk('remote-documents')->put($file->path, '%PDF-1.4 remote document %%EOF');
+    $content = '%PDF-1.4 remote document %%EOF';
+    Storage::disk('remote-documents')->put($file->path, $content);
+    syncAiPipelineFileIdentity($file, $content);
     $parserResult = [
         'success' => true,
         'text' => 'Remote document text',
@@ -205,6 +221,7 @@ test('parser materializes non-local storage objects into a temporary workspace',
             && file_get_contents($path) === '%PDF-1.4 remote document %%EOF')
         ->andReturn($parserResult);
     $writer = Mockery::mock(AiPipelineResultWriter::class);
+    $writer->shouldReceive('mongodbConfigured')->once()->andReturnTrue();
     $writer->shouldReceive('writePdfParsingResult')
         ->once()
         ->with($research->id, $file->id, $agency->id, $user->id, $parserResult);

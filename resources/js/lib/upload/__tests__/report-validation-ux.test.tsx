@@ -1,6 +1,8 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import UploadValidationSummary from '@/components/upload/shared/UploadValidationSummary';
+import { parStepSchemas as projectAccomplishmentStepSchemas } from '@/features/reports/par/schema';
+import { terminalReportStepSchemas } from '@/features/reports/terminal/schema';
 import { createReportDetailsData } from '@/lib/upload/report-workflow';
 import { reportStepSchemas } from '@/lib/upload/validation';
 
@@ -81,5 +83,45 @@ describe('report validation usability', () => {
                 (issue) => issue.path[0] === 'uploadedFile',
             )?.message,
         ).toBe('Select or re-select the report PDF before continuing.');
+    });
+
+    it('enforces document-specific reporting periods', () => {
+        const details = {
+            ...createReportDetailsData(),
+            uploadedFileId: '42',
+            uploadedFileName: 'report.pdf',
+            uploadedFileType: 'application/pdf',
+            uploadedFileSize: 1024,
+            uploadStatus: 'uploaded' as const,
+            projectStartDate: '2026-01-01',
+            projectEndDate: '2026-12-31',
+            reportingYear: '2026',
+            agency: 'DOST XI',
+        };
+
+        expect(
+            terminalReportStepSchemas.details.safeParse({
+                ...details,
+                reportingPeriod: 'Q2',
+            }).success,
+        ).toBe(false);
+        expect(
+            terminalReportStepSchemas.details.safeParse({
+                ...details,
+                reportingPeriod: 'Final',
+            }).success,
+        ).toBe(true);
+        expect(
+            projectAccomplishmentStepSchemas.details.safeParse({
+                ...details,
+                reportingPeriod: 'Final',
+            }).success,
+        ).toBe(false);
+        expect(
+            projectAccomplishmentStepSchemas.details.safeParse({
+                ...details,
+                reportingPeriod: 'Annual',
+            }).success,
+        ).toBe(true);
     });
 });

@@ -1,6 +1,6 @@
 import { Head, Link, router } from '@inertiajs/react';
 import { ChevronRight } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
 import AgencyAdminLayout from '@/components/agency/AgencyAdminLayout';
 import { AccountSettingsPanel } from '@/components/settings/AccountSettingsPanel';
@@ -21,6 +21,11 @@ import {
     updateSecuritySettings,
     uploadProfilePhoto,
 } from '@/lib/settings/settings-service';
+import {
+    agencyImageSelectionError,
+    agencyImageUploadError,
+    useAgencyImageLimits,
+} from '@/lib/upload/upload-limits';
 import type {
     AccountSettings,
     AgencySettings,
@@ -42,7 +47,6 @@ const emptyNotifications: NotificationSettings = {
     notifyNewAccessRequests: false,
     notifyRequestApprovalsDenials: false,
     notifyNewResearchUploads: false,
-    browserNotifications: false,
     weeklyDigest: false,
     monthlyAnalyticsReport: false,
 };
@@ -58,9 +62,6 @@ const emptyPassword: PasswordChangePayload = {
     newPassword: '',
     confirmNewPassword: '',
 };
-
-const validPhotoTypes = ['image/png', 'image/jpeg', 'image/webp'];
-const maxProfilePhotoBytes = 2 * 1024 * 1024;
 
 const accountSchema = z.object({
     fullName: z.string().trim().min(1, 'Full Name is required.'),
@@ -138,6 +139,8 @@ function focusFirstError(errors: Record<string, string>, fieldOrder: string[]) {
 }
 
 export function AgencySettingsPage() {
+    const imageLimits = useAgencyImageLimits();
+    const accountActionBusy = useRef(false);
     const session = useAgencySession();
     const [search, setSearch] = useState('');
     const [activeTab, setActiveTab] = useState<SettingsTab>('account');
@@ -295,23 +298,12 @@ export function AgencySettingsPage() {
         setSaveError('');
         clearFieldError('profilePhoto');
 
-        if (!validPhotoTypes.includes(file.type)) {
+        const validationError = agencyImageSelectionError(file, imageLimits);
+
+        if (validationError) {
             const nextErrors = {
                 ...errors,
-                profilePhoto: 'Please upload a PNG, SVG, JPG, or JPEG image.',
-            };
-            setErrors(nextErrors);
-            focusFirstError(nextErrors, ['profilePhoto']);
-            setProfilePhotoFile(null);
-            setProfilePhotoPreviewUrl(undefined);
-
-            return;
-        }
-
-        if (file.size > maxProfilePhotoBytes) {
-            const nextErrors = {
-                ...errors,
-                profilePhoto: 'Please upload an image no larger than 5 MB.',
+                profilePhoto: validationError,
             };
             setErrors(nextErrors);
             focusFirstError(nextErrors, ['profilePhoto']);
@@ -325,20 +317,12 @@ export function AgencySettingsPage() {
         setProfilePhotoPreviewUrl(await readFilePreview(file));
     };
 
-    const handleNotificationChange = async (
+    const handleNotificationChange = (
         field: keyof NotificationSettings,
         value: boolean,
     ) => {
         setFeedback('');
         setSaveError('');
-
-        if (field === 'browserNotifications') {
-            setSaveError(
-                'Browser notifications are not available during the pilot release.',
-            );
-
-            return;
-        }
 
         setNotifications((current) => ({
             ...current,
@@ -461,6 +445,11 @@ export function AgencySettingsPage() {
         action: 'profile' | 'photo' | 'password',
         callback: () => Promise<void>,
     ) => {
+        if (accountActionBusy.current) {
+            return;
+        }
+
+        accountActionBusy.current = true;
         setAccountAction(action);
         setFeedback('');
         setSaveError('');
@@ -474,6 +463,7 @@ export function AgencySettingsPage() {
                     : 'Unable to save changes.',
             );
         } finally {
+            accountActionBusy.current = false;
             setAccountAction(null);
         }
     };
@@ -484,7 +474,19 @@ export function AgencySettingsPage() {
                 throw new Error('Select a photo to upload.');
             }
 
-            const result = await uploadProfilePhoto(profilePhotoFile);
+            const result = await uploadProfilePhoto(profilePhotoFile).catch(
+                (error: unknown) => {
+                    const message = agencyImageUploadError(error);
+                    setProfilePhotoFile(null);
+                    setProfilePhotoPreviewUrl(undefined);
+                    setErrors((current) => ({
+                        ...current,
+                        profilePhoto: message,
+                    }));
+
+                    throw new Error(message);
+                },
+            );
             const updatedAccount = {
                 ...account,
                 profilePhotoUrl: result.profilePhotoUrl,

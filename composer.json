@@ -21,6 +21,7 @@
         "mongodb/laravel-mongodb": "^5.7",
         "mongodb/mongodb": "^1.21.4",
         "openai-php/client": "^0.19.2",
+        "openspout/openspout": "~4.33.0",
         "predis/predis": "^3.4",
         "smalot/pdfparser": "^2.12"
     },

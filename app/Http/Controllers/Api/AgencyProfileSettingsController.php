@@ -2,15 +2,21 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Exceptions\UploadConstraintException;
 use App\Http\Controllers\Controller;
 use App\Models\Agency;
 use App\Models\Notification;
 use App\Models\Research;
+use App\Services\AgencyUploadPermit;
+use App\Services\RequiredAuditWriter;
+use App\Services\SafeAgencyImageUpload;
 use App\Services\SessionTimeoutResolver;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
 use App\Support\SecurityEventLogger;
 use App\Support\Statuses;
+use App\Support\UserName;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -22,7 +28,11 @@ use Throwable;
 
 class AgencyProfileSettingsController extends Controller
 {
-    public function __construct(private readonly SessionTimeoutResolver $timeoutResolver) {}
+    public function __construct(
+        private readonly SessionTimeoutResolver $timeoutResolver,
+        private readonly SafeAgencyImageUpload $images,
+        private readonly RequiredAuditWriter $audit,
+    ) {}
 
     public function profile(Request $request): JsonResponse
     {
@@ -66,68 +76,37 @@ class AgencyProfileSettingsController extends Controller
 
     public function uploadLogo(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'logo' => ['required', 'image', 'mimes:png,jpg,jpeg,webp', 'max:2048'],
-        ]);
-
         $agency = $request->user()->agency;
-        $oldLogoPath = $agency->logo_path;
-        $path = $validated['logo']->store("agency-logos/{$agency->id}", 'public');
-
-        if (! is_string($path) || $path === '') {
-            return ApiResponse::error('Unable to store agency logo.', [
-                'logo' => ['The logo could not be saved. Please try again.'],
-            ], 500);
-        }
 
         try {
-            DB::transaction(function () use ($agency, $oldLogoPath, $path, $request, $validated): void {
-                $agency->update(['logo_path' => $path]);
-
-                AuditLogger::record(
-                    $request,
-                    'agency.logo_uploaded',
-                    $agency,
-                    ['logo_path' => $oldLogoPath],
-                    ['logo_path' => $path],
-                    [
-                        'file_name' => $validated['logo']->getClientOriginalName(),
-                        'path' => $path,
-                        'size_bytes' => $validated['logo']->getSize(),
-                    ],
-                );
-            });
-        } catch (Throwable $exception) {
-            Storage::disk('public')->delete($path);
-
-            throw $exception;
+            $upload = $this->replaceImage($request, 'logo', $agency, 'agency-logos', 'logo_path', 'agency.logo_uploaded');
+        } catch (UploadConstraintException $exception) {
+            return $this->imageError($exception, 'logo');
         }
 
-        $agency->refresh();
-        $this->deletePublicDiskFile($oldLogoPath, ['agency-logos/']);
-
         return ApiResponse::success('Agency logo uploaded.', [
-            ...$this->profilePayloadForAgency($agency, $request),
-            'fileName' => $validated['logo']->getClientOriginalName(),
-            'uploadedAt' => now()->toISOString(),
+            ...$this->profilePayloadForAgency($agency->refresh(), $request),
+            ...$upload,
         ], [], 201);
     }
 
     public function removeLogo(Request $request): JsonResponse
     {
         $agency = $request->user()->agency;
-        $oldLogoPath = $agency->logo_path;
-
-        DB::transaction(function () use ($agency, $oldLogoPath, $request): void {
-            $agency->update(['logo_path' => null]);
+        $oldLogoPath = DB::transaction(function () use ($agency, $request): ?string {
+            $locked = $agency->newQuery()->lockForUpdate()->findOrFail($agency->id);
+            $old = $locked->logo_path;
+            $locked->update(['logo_path' => null]);
 
             AuditLogger::record(
                 $request,
                 'agency.logo_removed',
-                $agency,
-                ['logo_path' => $oldLogoPath],
+                $locked,
+                ['logo_path' => $old],
                 ['logo_path' => null],
             );
+
+            return $old;
         });
 
         $agency->refresh();
@@ -161,10 +140,10 @@ class AgencyProfileSettingsController extends Controller
             ]);
         }
 
-        $oldValues = $user->only(['name', 'email', 'email_verified_at']);
+        $oldValues = $user->only(['name', 'first_name', 'last_name', 'email', 'email_verified_at']);
 
         $user->forceFill([
-            'name' => $validated['fullName'],
+            ...UserName::attributes($validated['fullName']),
             'email' => $validated['emailAddress'],
             'email_verified_at' => $emailChanged ? null : $user->email_verified_at,
         ])->save();
@@ -194,13 +173,14 @@ class AgencyProfileSettingsController extends Controller
             'notifyNewAccessRequests' => ['required', 'boolean'],
             'notifyRequestApprovalsDenials' => ['required', 'boolean'],
             'notifyNewResearchUploads' => ['required', 'boolean'],
-            'browserNotifications' => ['required', 'boolean', 'declined'],
+            'browserNotifications' => ['sometimes', 'boolean', 'declined'],
             'weeklyDigest' => ['required', 'boolean'],
             'monthlyAnalyticsReport' => ['required', 'boolean'],
         ]);
+        unset($validated['browserNotifications']);
 
         $user = $request->user();
-        $oldValues = array_merge($this->defaultNotificationPreferences(), $user->notification_preferences ?? []);
+        $oldValues = $this->notificationPreferences($user->notification_preferences ?? []);
         $changedKeys = collect($validated)->filter(fn ($value, $key) => ($oldValues[$key] ?? null) !== $value)->keys()->values()->all();
 
         $user->update(['notification_preferences' => $validated]);
@@ -277,54 +257,76 @@ class AgencyProfileSettingsController extends Controller
 
     public function uploadProfilePhoto(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'photo' => ['required', 'image', 'mimes:png,jpg,jpeg,webp', 'max:2048'],
-        ]);
-
         $user = $request->user();
-        $oldPhotoPath = $user->profile_photo_path;
-        $path = $validated['photo']->store("profile-photos/{$user->id}", 'public');
-
-        if (! is_string($path) || $path === '') {
-            return ApiResponse::error('Unable to store profile photo.', ['photo' => ['The photo could not be saved.']], 500);
-        }
 
         try {
-            DB::transaction(function () use ($user, $oldPhotoPath, $path, $request, $validated): void {
-                $user->update(['profile_photo_path' => $path]);
-
-                AuditLogger::record($request, 'agency.profile_photo_uploaded', $user, ['profile_photo_path' => $oldPhotoPath], ['profile_photo_path' => $path], [
-                    'file_name' => $validated['photo']->getClientOriginalName(),
-                    'size_bytes' => $validated['photo']->getSize(),
-                ]);
-            });
-        } catch (Throwable $exception) {
-            Storage::disk('public')->delete($path);
-            throw $exception;
+            $upload = $this->replaceImage($request, 'photo', $user, 'profile-photos', 'profile_photo_path', 'agency.profile_photo_uploaded');
+        } catch (UploadConstraintException $exception) {
+            return $this->imageError($exception, 'photo');
         }
 
-        $this->deletePublicDiskFile($oldPhotoPath, ['profile-photos/']);
+        $photo = $user->refresh()->profile_photo_path;
 
         return ApiResponse::success('Profile photo updated successfully.', [
-            'profilePhotoUrl' => Storage::disk('public')->url($path),
-            'fileName' => $validated['photo']->getClientOriginalName(),
-            'uploadedAt' => now()->toISOString(),
+            'profilePhotoUrl' => $photo ? Storage::disk('public')->url($photo) : null,
+            ...$upload,
         ], [], 201);
     }
 
     public function removeProfilePhoto(Request $request): JsonResponse
     {
         $user = $request->user();
-        $oldPhotoPath = $user->profile_photo_path;
+        $oldPhotoPath = DB::transaction(function () use ($user, $request): ?string {
+            $locked = $user->newQuery()->lockForUpdate()->findOrFail($user->id);
+            $old = $locked->profile_photo_path;
+            $locked->update(['profile_photo_path' => null]);
+            AuditLogger::record($request, 'agency.profile_photo_removed', $locked, ['profile_photo_path' => $old], ['profile_photo_path' => null]);
 
-        DB::transaction(function () use ($user, $oldPhotoPath, $request): void {
-            $user->update(['profile_photo_path' => null]);
-            AuditLogger::record($request, 'agency.profile_photo_removed', $user, ['profile_photo_path' => $oldPhotoPath], ['profile_photo_path' => null]);
+            return $old;
         });
 
         $this->deletePublicDiskFile($oldPhotoPath, ['profile-photos/']);
 
         return ApiResponse::success('Profile photo removed successfully.', ['profilePhotoUrl' => null]);
+    }
+
+    /** @return array{fileName: string, uploadedAt: string} */
+    private function replaceImage(Request $request, string $field, Model $owner, string $directory, string $attribute, string $event): array
+    {
+        $request->validate([$field => ['required', 'file']]);
+        $file = $request->file($field);
+        if ($file->getSize() > $this->images->limits()['maxKiB'] * 1024) {
+            throw new UploadConstraintException('The image exceeds the upload size limit.', statusCode: 413);
+        }
+
+        $path = $this->images->store($request, $file, $directory.'/'.$owner->getKey());
+
+        try {
+            $oldPath = DB::transaction(function () use ($request, $owner, $attribute, $path, $event, $file): ?string {
+                $locked = $owner->newQuery()->lockForUpdate()->findOrFail($owner->getKey());
+                AgencyUploadPermit::assertCurrent($request);
+                $old = $locked->getAttribute($attribute);
+                $locked->update([$attribute => $path]);
+                $this->audit->record($request, $event, $locked, [$attribute => $old], [$attribute => $path], [
+                    'size_bytes' => $file->getSize(),
+                ]);
+
+                return $old;
+            });
+        } catch (Throwable $exception) {
+            $this->images->removeNewImage($path);
+
+            throw $exception;
+        }
+
+        $this->deletePublicDiskFile($oldPath, [$directory.'/']);
+
+        return ['fileName' => $file->getClientOriginalName(), 'uploadedAt' => now()->toISOString()];
+    }
+
+    private function imageError(UploadConstraintException $exception, string $field): JsonResponse
+    {
+        return ApiResponse::error($exception->getMessage(), [$field => [$exception->getMessage()]], $exception->statusCode);
     }
 
     public function changePassword(Request $request): JsonResponse
@@ -427,8 +429,7 @@ class AgencyProfileSettingsController extends Controller
     private function settingsPayload(Request $request): array
     {
         $user = $request->user()->loadMissing('agency');
-        $notifications = array_merge($this->defaultNotificationPreferences(), $user->notification_preferences ?? []);
-        $notifications['browserNotifications'] = false;
+        $notifications = $this->notificationPreferences($user->notification_preferences ?? []);
         $security = array_merge($this->defaultSecurityPreferences($user), $user->security_preferences ?? []);
 
         return [
@@ -492,16 +493,17 @@ class AgencyProfileSettingsController extends Controller
         })->values()->all();
     }
 
-    private function defaultNotificationPreferences(): array
+    private function notificationPreferences(array $stored): array
     {
-        return [
+        $defaults = [
             'notifyNewAccessRequests' => true,
             'notifyRequestApprovalsDenials' => true,
             'notifyNewResearchUploads' => true,
-            'browserNotifications' => false,
             'weeklyDigest' => false,
             'monthlyAnalyticsReport' => false,
         ];
+
+        return array_replace($defaults, array_intersect_key($stored, $defaults));
     }
 
     private function defaultSecurityPreferences($user): array
@@ -562,8 +564,9 @@ class AgencyProfileSettingsController extends Controller
 
         $relativePath = ltrim((string) $path, '/');
 
-        if ($relativePath !== '' && Str::startsWith($relativePath, $allowedDirectories)) {
-            Storage::disk('public')->delete($relativePath);
+        if ($relativePath !== '' && Str::startsWith($relativePath, $allowedDirectories)
+            && ! str_contains($relativePath, '\\') && ! preg_match('#(?:^|/)\.{1,2}(?:/|$)#', $relativePath)) {
+            $this->images->removeNewImage($relativePath);
         }
     }
 }

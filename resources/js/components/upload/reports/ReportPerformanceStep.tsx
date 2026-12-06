@@ -1,4 +1,5 @@
 import { BarChart3 } from 'lucide-react';
+import type { ReactNode } from 'react';
 import ReportPerformanceTable from '@/components/upload/reports/ReportPerformanceTable';
 import ReportStepLayout from '@/components/upload/reports/ReportStepLayout';
 import {
@@ -16,8 +17,10 @@ import type {
 } from '@/types/upload/reportWorkflow';
 import type { UploadWizardStepProps } from '@/types/uploadWizard';
 
-export default function ReportPerformanceStep(props: UploadWizardStepProps) {
-    const { state, stepData, setStepData, errors } = props;
+export default function ReportPerformanceStep(
+    props: UploadWizardStepProps & { additionalContent?: ReactNode },
+) {
+    const { state, stepData, setStepData, errors, additionalContent } = props;
     const data = stepData as ReportPerformanceData;
     const details = state.stepData[
         REPORT_STEP_IDS.details
@@ -92,8 +95,11 @@ export default function ReportPerformanceStep(props: UploadWizardStepProps) {
                 <ReportPerformanceTable
                     data={data}
                     onChange={updatePerformance}
+                    parIssues={props.parIssues}
                 />
             </div>
+
+            {additionalContent}
 
             <div className="mt-5 grid gap-3 rounded-[14px] border border-[#e5e7eb] bg-[#f9fafb] p-4 sm:grid-cols-2">
                 <div>
@@ -132,6 +138,15 @@ export default function ReportPerformanceStep(props: UploadWizardStepProps) {
                 </span>
                 <textarea
                     value={data.performanceRemarks ?? ''}
+                    data-validation-field="performanceRemarks"
+                    aria-invalid={
+                        Boolean(errors.performanceRemarks) || undefined
+                    }
+                    aria-describedby={
+                        errors.performanceRemarks
+                            ? 'performance-remarks-error'
+                            : undefined
+                    }
                     onChange={(event) =>
                         updatePerformance({
                             ...data,

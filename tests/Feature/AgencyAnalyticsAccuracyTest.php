@@ -129,6 +129,7 @@ test('agency analytics reports recorded views and download activity in the month
     $record = collect($data['records'])->firstWhere('id', (string) $research->id);
 
     expect($metrics['total-views']['value'])->toBe(2)
+        ->and($data['downloadActivityYear'])->toBe(2026)
         ->and($data['downloadTrends'][0]['downloads'])->toBe(0)
         ->and($data['downloadTrends'][7]['downloads'])->toBe(1)
         ->and($record['views'])->toBe(2)
@@ -137,6 +138,33 @@ test('agency analytics reports recorded views and download activity in the month
         ->and(array_sum($record['monthlyDownloads']))->toBe(1)
         ->and($data['mostAccessedResearch'][0]['views'])->toBe(2)
         ->and($downloadAggregationQueries)->toHaveCount(1);
+});
+
+test('agency analytics summary preserves filtered dashboard data with a smaller response', function () {
+    $agency = analyticsAgency('analytics-summary');
+    $user = analyticsAgencyUser($agency, 'analytics-summary@example.test');
+
+    foreach (range(1, 50) as $index) {
+        $research = analyticsResearch($agency, $user, "Summary Research {$index}", 3);
+        analyticsResearchFile($research, $user, 'research_document');
+        analyticsEvent($research, 'download', '2026-08-05 12:00:00');
+    }
+
+    $excluded = analyticsResearch($agency, $user, 'Different Publication Year', attributes: ['publication_year' => 2025]);
+    analyticsEvent($excluded, 'download', '2026-08-05 12:00:00');
+
+    $path = '/api/agency/analytics?year=2026&documentType=Research%20Study';
+    $full = $this->actingAs($user)->getJson($path)->assertOk();
+    $summary = $this->getJson($path.'&view=summary')->assertOk()
+        ->assertJsonMissingPath('data.records')
+        ->assertJsonPath('data.downloadTrends.7.downloads', 50);
+
+    $dashboard = $full->json('data');
+    expect($dashboard['records'])->toHaveCount(50);
+    unset($dashboard['records']);
+
+    expect($summary->json('data'))->toBe($dashboard)
+        ->and(strlen($summary->getContent()))->toBeLessThan(strlen($full->getContent()) / 2);
 });
 
 test('agency analytics derives and applies document types without leaking other agency or archived records', function () {
@@ -225,10 +253,13 @@ test('agency analytics maps and filters stored repository access policies', func
     $user = analyticsAgencyUser($agency, 'analytics-access@example.test');
     $embargoed = analyticsResearch($agency, $user, 'Embargoed Research', attributes: ['access_level' => 'embargoed']);
     $requestRequired = analyticsResearch($agency, $user, 'Request Required Research', attributes: ['access_level' => 'request_required']);
+    $private = analyticsResearch($agency, $user, 'Private Research', attributes: ['access_level' => 'private']);
+    $restricted = analyticsResearch($agency, $user, 'Restricted Research', attributes: ['access_level' => 'restricted']);
     $external = analyticsResearch($agency, $user, 'External Research', attributes: [
         'access_level' => 'restricted',
         'external_url' => 'https://example.test/external-research',
     ]);
+    $legacyExternal = analyticsResearch($agency, $user, 'Legacy External Research', attributes: ['access_level' => 'EXTERNAL']);
 
     $unfiltered = $this->actingAs($user)->getJson('/api/agency/analytics')->assertOk()->json('data');
     $records = collect($unfiltered['records'])->keyBy('id');
@@ -236,25 +267,70 @@ test('agency analytics maps and filters stored repository access policies', func
     expect($records[(string) $embargoed->id]['accessType'])->toBe('embargo')
         ->and($records[(string) $requestRequired->id]['accessType'])->toBe('request-access')
         ->and($records[(string) $external->id]['accessType'])->toBe('external-link')
+        ->and($records[(string) $private->id]['accessType'])->toBe('request-access')
         ->and($unfiltered['filterOptions']['accessTypes'])->toBe([
             'embargo',
             'external-link',
             'request-access',
+            'restricted',
         ]);
 
     foreach ([
-        'embargo' => $embargoed,
-        'request-access' => $requestRequired,
-        'external-link' => $external,
+        'embargo' => [$embargoed],
+        'request-access' => [$requestRequired, $private],
+        'external-link' => [$external, $legacyExternal],
+        'restricted' => [$restricted],
     ] as $filter => $expected) {
         $filtered = $this->actingAs($user)
             ->getJson('/api/agency/analytics?accessType='.urlencode($filter))
             ->assertOk()
             ->json('data.records');
 
-        expect($filtered)->toHaveCount(1)
-            ->and($filtered[0]['id'])->toBe((string) $expected->id);
+        expect(collect($filtered)->pluck('id')->sort()->values()->all())
+            ->toBe(collect($expected)->map(fn ($record) => (string) $record->id)->sort()->values()->all());
     }
+});
+
+test('agencies over the analytics limit can load filter choices and recover with a publication year', function () {
+    $agency = analyticsAgency('analytics-over-limit');
+    $user = analyticsAgencyUser($agency, 'analytics-limit@example.test');
+    $prior = analyticsResearch($agency, $user, 'Prior Year Record', attributes: ['publication_year' => 2025]);
+    $current = analyticsResearch($agency, $user, 'Current Year Record');
+    $template = $prior->getAttributes();
+    unset($template['id']);
+
+    foreach (array_chunk(range(1, 5000), 100) as $ids) {
+        DB::table('research')->insert(array_map(fn (int $id) => [
+            ...$template,
+            'slug' => 'analytics-limit-fixture-'.$id,
+        ], $ids));
+    }
+
+    $otherAgency = analyticsAgency('analytics-limit-other');
+    $otherUser = analyticsAgencyUser($otherAgency, 'analytics-limit-other@example.test');
+    analyticsResearch($otherAgency, $otherUser, 'Other Agency Record', attributes: [
+        'category' => 'Other Agency Category',
+        'publication_year' => 2024,
+    ]);
+
+    $this->getJson('/api/agency/analytics/filter-options')->assertUnauthorized();
+    $this->actingAs($user)->getJson('/api/agency/analytics?view=summary')
+        ->assertUnprocessable()
+        ->assertJsonPath('message', 'More than 5,000 research records match. Choose a publication year, category, or another filter to narrow your results.');
+
+    $this->getJson('/api/agency/analytics/filter-options')
+        ->assertOk()
+        ->assertJsonPath('data.years', [2026, 2025])
+        ->assertJsonPath('data.categories', ['Public Governance'])
+        ->assertJsonPath('data.documentTypes', ['Research Study'])
+        ->assertJsonPath('data.sdgs', ['SDG 16'])
+        ->assertJsonPath('data.accessTypes', ['public']);
+
+    $this->getJson('/api/agency/analytics?view=summary&year=2026')
+        ->assertOk()
+        ->assertJsonPath('data.summaryMetrics.0.value', 1)
+        ->assertJsonPath('data.summaryMetrics.0.trendDirection', 'down')
+        ->assertJsonPath('data.mostAccessedResearch.0.id', (string) $current->id);
 });
 
 test('agency analytics trends reapply filters and remain neutral for all years', function () {
@@ -263,7 +339,9 @@ test('agency analytics trends reapply filters and remain neutral for all years',
 
     analyticsResearch($agency, $user, 'Current One', attributes: ['publication_year' => 2026]);
     analyticsResearch($agency, $user, 'Current Two', attributes: ['publication_year' => 2026]);
-    analyticsResearch($agency, $user, 'Prior Matching', attributes: ['publication_year' => 2025]);
+    $prior = analyticsResearch($agency, $user, 'Prior Matching', attributes: ['publication_year' => 2025]);
+    analyticsEvent($prior, 'download', '2026-08-05 12:00:00');
+    analyticsEvent($prior, 'download', '2025-08-05 12:00:00');
     analyticsResearch($agency, $user, 'Prior Other Category', attributes: [
         'publication_year' => 2025,
         'category' => 'Agriculture',
@@ -286,6 +364,11 @@ test('agency analytics trends reapply filters and remain neutral for all years',
 
     expect($allYearMetrics->pluck('trend')->unique()->all())->toBe([0])
         ->and($allYearMetrics->pluck('trendDirection')->unique()->all())->toBe(['neutral']);
+
+    $this->getJson('/api/agency/analytics?year=2025&view=summary')
+        ->assertOk()
+        ->assertJsonPath('data.downloadActivityYear', 2026)
+        ->assertJsonPath('data.downloadTrends.7.downloads', 1);
 });
 
 test('agency analytics ignores inactive files and superseded research', function () {

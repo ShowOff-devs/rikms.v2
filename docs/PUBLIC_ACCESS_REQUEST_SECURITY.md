@@ -58,6 +58,18 @@ The browser sends the fixed Turnstile action `public_access_request` and disable
 
 Access-request audit logs retain the resolved Laravel client IP and a sanitized, length-limited user agent. Security metadata stores hashed requester email and hashed IP values. Public API responses do not include IP address, user agent, CAPTCHA data, or duplicate keys.
 
+## Restricted download grants
+
+Approval locks the research, request, and main PDF in that order. The decision audit stores the approved file ID and a fingerprint of the grant, recipient, publication, and file identity. Keep the approval audit for as long as its grant can be redeemed. Existing links issued without a file binding require manual review and a new request if access is still appropriate.
+
+Redemption rechecks the current grant and research eligibility. The emailed URL is a bearer credential. Exclude or redact `/approved-access/{token}` and `/approved-access/{token}/download` in web-server, proxy, and telemetry logs.
+
+Review stale pending access requests using the exact target database name.
+
+```powershell
+php artisan rikms:audit-access-request-eligibility --expect-database=rikms
+```
+
 ## Notifications
 
 Agency-admin notifications are queued with `DB::afterCommit`, so validation failures, CAPTCHA failures, duplicate conflicts, and rolled-back inserts do not create notifications. Notification creation checks the access-request id to avoid repeat notifications for the same record.

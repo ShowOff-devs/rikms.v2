@@ -10,6 +10,7 @@ import {
 import type { ReactNode } from 'react';
 import { useEffect, useState } from 'react';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
+import { PARMonitoringDetailPanel } from '@/components/analytics/PARMonitoringDetailPanel';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
@@ -157,6 +158,10 @@ function DetailContent({ data }: { data: ProjectReportAnalyticsDetail }) {
             </section>
 
             <PerformanceRowsPanel rows={data.performance_items} />
+
+            {data.par_monitoring ? (
+                <PARMonitoringDetailPanel monitoring={data.par_monitoring} />
+            ) : null}
         </>
     );
 }
@@ -185,6 +190,17 @@ function InfoPanel({ data }: { data: ProjectReportAnalyticsDetail }) {
                 <DetailItem
                     label="Reporting Period"
                     value={formatNullable(data.reporting_period)}
+                />
+                <DetailItem
+                    label="Project"
+                    value={
+                        data.project_context.project_title ??
+                        'Legacy unassociated report'
+                    }
+                />
+                <DetailItem
+                    label="Report Revision"
+                    value={String(data.project_context.revision_number)}
                 />
                 <DetailItem
                     label="Publication Year"
@@ -397,7 +413,12 @@ function PerformanceRowsPanel({
                                 </th>
                                 <th className="px-4 py-3">Target</th>
                                 <th className="px-4 py-3">Actual</th>
+                                <th className="px-4 py-3">Unit</th>
+                                <th className="px-4 py-3">Variance</th>
                                 <th className="px-4 py-3">Accomplishment %</th>
+                                <th className="px-4 py-3">
+                                    Variance explanation
+                                </th>
                                 <th className="px-4 py-3">Status</th>
                                 <th className="px-4 py-3">Remarks</th>
                             </tr>
@@ -418,11 +439,22 @@ function PerformanceRowsPanel({
                                         {formatNullable(row.actual_value)}
                                     </td>
                                     <td className="px-4 py-4 text-[#4a5565]">
+                                        {formatNullable(row.unit)}
+                                    </td>
+                                    <td className="px-4 py-4 text-[#4a5565]">
+                                        {formatNullable(row.physical_variance)}
+                                    </td>
+                                    <td className="px-4 py-4 text-[#4a5565]">
                                         {formatPercentage(
                                             numberOrNull(
                                                 row.accomplishment_percentage,
                                             ),
                                             'Not reported',
+                                        )}
+                                    </td>
+                                    <td className="px-4 py-4 text-[#4a5565]">
+                                        {formatNullable(
+                                            row.variance_explanation,
                                         )}
                                     </td>
                                     <td className="px-4 py-4">

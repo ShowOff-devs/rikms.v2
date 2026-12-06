@@ -9,7 +9,7 @@ import {
     ShieldCheck,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
     DropdownMenu,
     DropdownMenuContent,
@@ -18,7 +18,10 @@ import {
     DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
-import { getAgencyNotifications } from '@/lib/notifications/notification-service';
+import {
+    agencyNotificationsChanged,
+    getAgencyNotificationsPage,
+} from '@/lib/notifications/notification-service';
 import { cn } from '@/lib/utils';
 import type {
     AgencyNotification,
@@ -57,43 +60,60 @@ export function AgencyNotificationDropdown() {
     );
     const [isLoading, setIsLoading] = useState(true);
     const [hasError, setHasError] = useState(false);
+    const [unreadCount, setUnreadCount] = useState(0);
+    const refreshOnOpen = useRef<(() => void) | null>(null);
 
     useEffect(() => {
-        let isCurrent = true;
+        let currentRequest: AbortController | undefined;
+        const refresh = () => {
+            currentRequest?.abort();
+            const controller = new AbortController();
+            currentRequest = controller;
 
-        getAgencyNotifications(LATEST_NOTIFICATION_LIMIT)
-            .then((latestNotifications) => {
-                if (!isCurrent) {
-                    return;
-                }
+            void getAgencyNotificationsPage({
+                perPage: LATEST_NOTIFICATION_LIMIT,
+                signal: controller.signal,
+            })
+                .then(({ notifications, counts }) => {
+                    if (!controller.signal.aborted) {
+                        setNotifications(notifications);
+                        setUnreadCount(counts.unread);
+                        setHasError(false);
+                    }
+                })
+                .catch(() => {
+                    if (!controller.signal.aborted) {
+                        setHasError(true);
+                    }
+                })
+                .finally(() => {
+                    if (!controller.signal.aborted) {
+                        setIsLoading(false);
+                    }
+                });
+        };
 
-                setNotifications(
-                    latestNotifications.slice(0, LATEST_NOTIFICATION_LIMIT),
-                );
-                setHasError(false);
-            })
-            .catch(() => {
-                if (isCurrent) {
-                    setHasError(true);
-                }
-            })
-            .finally(() => {
-                if (isCurrent) {
-                    setIsLoading(false);
-                }
-            });
+        refreshOnOpen.current = refresh;
+        window.addEventListener(agencyNotificationsChanged, refresh);
+        window.addEventListener('focus', refresh);
+        refresh();
 
         return () => {
-            isCurrent = false;
+            currentRequest?.abort();
+            refreshOnOpen.current = null;
+            window.removeEventListener(agencyNotificationsChanged, refresh);
+            window.removeEventListener('focus', refresh);
         };
     }, []);
 
-    const hasUnreadNotifications = notifications.some(
-        (notification) => !notification.isRead,
-    );
-
     return (
-        <DropdownMenu>
+        <DropdownMenu
+            onOpenChange={(open) => {
+                if (open) {
+                    refreshOnOpen.current?.();
+                }
+            }}
+        >
             <DropdownMenuTrigger asChild>
                 <button
                     type="button"
@@ -102,7 +122,7 @@ export function AgencyNotificationDropdown() {
                     title="Notifications"
                 >
                     <Bell className="size-5" aria-hidden="true" />
-                    {hasUnreadNotifications ? (
+                    {unreadCount > 0 ? (
                         <span className="absolute top-1.5 right-2 size-2 rounded-full bg-[#fb2c36] ring-2 ring-white" />
                     ) : null}
                 </button>

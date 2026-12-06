@@ -1,4 +1,5 @@
 import { AlertTriangle, WalletCards } from 'lucide-react';
+import type { ReactNode } from 'react';
 import ReportStepLayout from '@/components/upload/reports/ReportStepLayout';
 import FinancialSummaryCard from '@/components/upload/shared/FinancialSummaryCard';
 import {
@@ -18,8 +19,10 @@ import type {
 } from '@/types/upload/reportWorkflow';
 import type { UploadWizardStepProps } from '@/types/uploadWizard';
 
-export default function ReportFinancialsStep(props: UploadWizardStepProps) {
-    const { state, stepData, setStepData, errors } = props;
+export default function ReportFinancialsStep(
+    props: UploadWizardStepProps & { additionalContent?: ReactNode },
+) {
+    const { state, stepData, setStepData, errors, additionalContent } = props;
     const data = stepData as ReportFinancialsData;
     const details = (state.stepData[
         REPORT_STEP_IDS.details
@@ -65,6 +68,7 @@ export default function ReportFinancialsStep(props: UploadWizardStepProps) {
             tone="green"
         >
             <div className="space-y-5">
+                {additionalContent}
                 <div className="grid gap-4 md:grid-cols-2">
                     <label className="block">
                         <span className="text-sm font-semibold text-[#344054]">

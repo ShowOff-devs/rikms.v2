@@ -110,17 +110,11 @@ function EditAgencyForm({
     const [officeAddress, setOfficeAddress] = useState(
         agency.officeAddress ?? '',
     );
-    const [agencyAdminId, setAgencyAdminId] = useState(
-        agency.agencyAdmin?.id ?? 'none',
-    );
+    const [agencyAdminId, setAgencyAdminId] = useState('none');
     const [status, setStatus] = useState<AgencyStatus>(agency.status);
     const [error, setError] = useState<string | null>(null);
     const availableAdminOptions = adminOptions.filter(
-        (admin) =>
-            admin.status === 'active' &&
-            (!admin.assignedAgencyId ||
-                admin.assignedAgencyId === agency.id ||
-                admin.id === agency.agencyAdmin?.id),
+        (admin) => admin.status === 'active' && !admin.assignedAgencyId,
     );
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -287,13 +281,15 @@ function EditAgencyForm({
             </label>
 
             <label className="space-y-1.5 text-sm font-medium text-[#1e2939]">
-                <span>Assigned Agency Admin</span>
+                <span>Add Agency Admin</span>
                 <Select value={agencyAdminId} onValueChange={setAgencyAdminId}>
                     <SelectTrigger className="h-10 w-full rounded-[8px] border-[#e5e7eb] shadow-none">
                         <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                        <SelectItem value="none">Unassigned</SelectItem>
+                        <SelectItem value="none">
+                            Keep current assignments
+                        </SelectItem>
                         {availableAdminOptions.map((admin) => (
                             <SelectItem key={admin.id} value={admin.id}>
                                 {admin.fullName} - {admin.email}

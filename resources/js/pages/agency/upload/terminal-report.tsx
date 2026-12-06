@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import AgencyAdminLayout from '@/components/agency/AgencyAdminLayout';
 import UploadWizard from '@/components/upload/wizard/UploadWizard';
 import { terminalReportUploadConfig } from '@/config/upload/terminalReportUploadConfig';
+import { terminalReportWorkflow } from '@/features/reports/terminal/workflow';
 import { useAgencySession } from '@/lib/auth/agency-auth';
 import { browserRecoveryUserId } from '@/lib/upload/draft-recovery';
 
@@ -48,9 +49,13 @@ export default function TerminalReportUploadPage({
                     recoveryScope={{
                         agencyId: session.agencyId,
                         userId: recoveryUserId,
-                        documentType: 'terminal-report',
+                        documentType:
+                            terminalReportWorkflow.recovery.documentType,
                     }}
-                    legacyRecoveryKey={`rikms.terminal-report.recovery.${session.agencyId}:${session.email}`}
+                    legacyRecoveryKey={terminalReportWorkflow.recovery.legacyKey?.(
+                        session.agencyId,
+                        session.email,
+                    )}
                 />
             </AgencyAdminLayout>
         </>

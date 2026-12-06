@@ -1,0 +1,36 @@
+<?php
+
+namespace App\Services;
+
+use App\Models\User;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+
+class PrivilegedCredentialSessions
+{
+    public const SESSION_KEY = 'rikms_credential_session_version';
+
+    public function revoke(User $user, ?string $keepSessionId = null): void
+    {
+        $user->setRememberToken(Str::random(60));
+        $user->forceFill(['credential_session_version' => Str::random(40)])->save();
+
+        if (config('session.driver') === 'database' && config('session.connection') === null) {
+            DB::table(config('session.table'))
+                ->where('user_id', $user->id)
+                ->when($keepSessionId !== null, fn ($query) => $query->where('id', '!=', $keepSessionId))
+                ->delete();
+        }
+    }
+
+    public function keepCurrent(Request $request, User $user): void
+    {
+        $guard = Auth::guard('web');
+        $guard->setUser($user);
+        $request->session()->put(self::SESSION_KEY, $user->credential_session_version);
+        $request->session()->put('password_hash_web', $guard->hashPasswordForCookie($user->getAuthPassword()));
+        $request->session()->regenerate(true);
+    }
+}

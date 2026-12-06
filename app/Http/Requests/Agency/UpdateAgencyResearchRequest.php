@@ -28,6 +28,8 @@ class UpdateAgencyResearchRequest extends FormRequest
     public function rules(): array
     {
         return [
+            'document_type' => ['prohibited'],
+            'project_report_series_id' => ['prohibited'],
             'title' => ['sometimes', 'required', 'string', 'max:255'],
             'abstract' => ['sometimes', 'nullable', 'string', 'max:'.self::LONG_TEXT_MAX],
             'authors' => ['sometimes', 'nullable', 'array', 'max:25'],
@@ -40,6 +42,8 @@ class UpdateAgencyResearchRequest extends FormRequest
             'public_metadata.*.key' => ['required_with:public_metadata', 'string', Rule::in(PublicMetadata::acceptedKeys())],
             'public_metadata.*.label' => ['required_with:public_metadata', 'string', 'max:120'],
             'public_metadata.*.value' => ['nullable', 'string', 'max:'.self::LONG_TEXT_MAX],
+            'par_supplementary_metadata' => ['sometimes', 'array:methodology,review_of_related_literature,theoretical_framework,results_and_discussion'],
+            'par_supplementary_metadata.*' => ['nullable', 'string', 'max:'.self::LONG_TEXT_MAX],
             'category' => ['sometimes', 'nullable', 'string', 'max:120'],
             'sdg_tags' => ['sometimes', 'nullable', 'array', 'max:17'],
             'sdg_tags.*' => ['string', 'max:50'],
@@ -56,8 +60,14 @@ class UpdateAgencyResearchRequest extends FormRequest
             'send_owner_copy_to_admin' => ['sometimes', 'boolean'],
             'expected_updated_at' => ['sometimes', 'nullable', 'date'],
             'expected_draft_version' => ['sometimes', 'nullable', 'integer', 'min:0'],
+            'expected_ai_file_id' => ['required_with:expected_ai_file_checksum,par_manual_metadata_reason', 'integer', 'min:1'],
+            'par_manual_metadata_reason' => ['sometimes', 'required', 'string', 'max:1000'],
+            'par_manual_metadata_verified' => ['exclude_without:par_manual_metadata_reason', 'accepted'],
+            'expected_ai_file_checksum' => ['required_with:expected_ai_file_id', 'string', 'regex:/\A[a-f0-9]{64}\z/i'],
             'report_details' => ['sometimes', 'array'],
             'report_details.reporting_period' => ['nullable', Rule::in(['Q1', 'Q2', 'Q3', 'Q4', 'Annual', 'Final'])],
+            'report_details.period_start_date' => ['nullable', 'date'],
+            'report_details.period_end_date' => ['nullable', 'date', 'after_or_equal:report_details.period_start_date'],
             'report_details.project_start_date' => ['nullable', 'date'],
             'report_details.project_end_date' => ['nullable', 'date'],
             'report_details.allotted_budget' => ['nullable', 'numeric', 'min:0'],
@@ -66,6 +76,10 @@ class UpdateAgencyResearchRequest extends FormRequest
             'report_details.utilized_amount' => ['nullable', 'numeric', 'min:0'],
             'report_details.physical_accomplishment_percent' => ['nullable', 'numeric', 'between:0,100'],
             'report_details.financial_as_of_date' => ['nullable', 'date'],
+            'report_details.period_allotted_budget' => ['nullable', 'numeric', 'min:0'],
+            'report_details.period_released_amount' => ['nullable', 'numeric', 'min:0'],
+            'report_details.period_obligated_amount' => ['nullable', 'numeric', 'min:0'],
+            'report_details.period_utilized_amount' => ['nullable', 'numeric', 'min:0'],
             'report_details.pap_categories' => ['nullable', 'array', 'max:20'],
             'report_details.pap_categories.*' => ['string', 'max:120'],
             'report_details.pap_description' => ['nullable', 'string', 'max:'.self::LONG_TEXT_MAX],
@@ -80,6 +94,10 @@ class UpdateAgencyResearchRequest extends FormRequest
             'performance_items.*.actual_value' => ['nullable', 'string', 'max:120'],
             'performance_items.*.target_numeric_value' => ['nullable', 'numeric', 'min:0'],
             'performance_items.*.actual_numeric_value' => ['nullable', 'numeric', 'min:0'],
+            'performance_items.*.cumulative_target_value' => ['nullable', 'numeric', 'min:0'],
+            'performance_items.*.cumulative_actual_value' => ['nullable', 'numeric', 'min:0'],
+            'performance_items.*.physical_variance' => ['prohibited'],
+            'performance_items.*.variance_explanation' => ['nullable', 'string', 'max:5000'],
             'performance_items.*.unit' => ['nullable', 'string', 'max:80'],
             'performance_items.*.accomplishment_percentage' => ['nullable', 'numeric', 'min:0'],
             'performance_items.*.project_status' => ['nullable', 'string', Rule::in(['not-reported', 'not-started', 'in-progress', 'substantially-complete', 'completed'])],
@@ -91,6 +109,27 @@ class UpdateAgencyResearchRequest extends FormRequest
             'report_highlights.*.description' => ['nullable', 'string', 'max:'.self::LONG_TEXT_MAX],
             'report_highlights.*.is_featured' => ['sometimes', 'boolean'],
             'report_highlights.*.sort_order' => ['nullable', 'integer', 'min:0'],
+            'par_issues' => ['sometimes', 'array', 'max:50'],
+            'par_issues.*.id' => ['nullable', 'integer', 'min:1'],
+            'par_issues.*.description' => ['nullable', 'string', 'max:5000'],
+            'par_issues.*.impact' => ['nullable', 'string', 'max:5000'],
+            'par_issues.*.status' => ['nullable', Rule::in(['open', 'monitoring', 'resolved'])],
+            'par_issues.*.sort_order' => ['nullable', 'integer', 'min:0'],
+            'par_corrective_actions' => ['sometimes', 'array', 'max:100'],
+            'par_corrective_actions.*.id' => ['nullable', 'integer', 'min:1'],
+            'par_corrective_actions.*.par_issue_id' => ['nullable', 'integer', 'min:1'],
+            'par_corrective_actions.*.description' => ['nullable', 'string', 'max:5000'],
+            'par_corrective_actions.*.owner' => ['nullable', 'string', 'max:255'],
+            'par_corrective_actions.*.due_date' => ['nullable', 'date'],
+            'par_corrective_actions.*.status' => ['nullable', Rule::in(['planned', 'in-progress', 'completed', 'deferred'])],
+            'par_corrective_actions.*.sort_order' => ['nullable', 'integer', 'min:0'],
+            'par_next_period_activities' => ['sometimes', 'array', 'max:100'],
+            'par_next_period_activities.*.id' => ['nullable', 'integer', 'min:1'],
+            'par_next_period_activities.*.activity' => ['nullable', 'string', 'max:5000'],
+            'par_next_period_activities.*.target_value' => ['nullable', 'numeric', 'min:0'],
+            'par_next_period_activities.*.target_unit' => ['nullable', 'string', 'max:80'],
+            'par_next_period_activities.*.due_date' => ['nullable', 'date'],
+            'par_next_period_activities.*.sort_order' => ['nullable', 'integer', 'min:0'],
         ];
     }
 
@@ -128,6 +167,8 @@ class UpdateAgencyResearchRequest extends FormRequest
         if (isset($payload['report_details']) && is_array($payload['report_details'])) {
             foreach ([
                 'reporting_period',
+                'period_start_date',
+                'period_end_date',
                 'project_start_date',
                 'project_end_date',
                 'allotted_budget',
@@ -136,6 +177,10 @@ class UpdateAgencyResearchRequest extends FormRequest
                 'utilized_amount',
                 'physical_accomplishment_percent',
                 'financial_as_of_date',
+                'period_allotted_budget',
+                'period_released_amount',
+                'period_obligated_amount',
+                'period_utilized_amount',
                 'pap_description',
                 'performance_remarks',
                 'last_wizard_step',
@@ -158,6 +203,9 @@ class UpdateAgencyResearchRequest extends FormRequest
                     'actual_value',
                     'target_numeric_value',
                     'actual_numeric_value',
+                    'cumulative_target_value',
+                    'cumulative_actual_value',
+                    'variance_explanation',
                     'unit',
                     'accomplishment_percentage',
                     'project_status',
@@ -182,6 +230,28 @@ class UpdateAgencyResearchRequest extends FormRequest
 
                 return $highlight;
             }, $payload['report_highlights']);
+        }
+
+        foreach ([
+            'par_issues' => ['description', 'impact', 'status'],
+            'par_corrective_actions' => ['par_issue_id', 'description', 'owner', 'due_date', 'status'],
+            'par_next_period_activities' => ['activity', 'target_value', 'target_unit', 'due_date'],
+        ] as $collection => $fields) {
+            if (! isset($payload[$collection]) || ! is_array($payload[$collection])) {
+                continue;
+            }
+
+            $payload[$collection] = array_map(function (mixed $item) use ($fields): mixed {
+                if (! is_array($item)) {
+                    return $item;
+                }
+
+                foreach ($fields as $field) {
+                    $item[$field] = $this->emptyStringToNull($item[$field] ?? null);
+                }
+
+                return $item;
+            }, $payload[$collection]);
         }
 
         return $payload;

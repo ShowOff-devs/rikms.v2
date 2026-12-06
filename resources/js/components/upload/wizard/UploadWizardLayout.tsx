@@ -11,6 +11,7 @@ type UploadWizardLayoutProps = {
     state: UploadWizardState;
     children: ReactNode;
     onStepSelect: (stepId: UploadStepId) => void;
+    validationCounts?: Partial<Record<UploadStepId, number>>;
 };
 
 export default function UploadWizardLayout({
@@ -18,6 +19,7 @@ export default function UploadWizardLayout({
     state,
     children,
     onStepSelect,
+    validationCounts,
 }: UploadWizardLayoutProps) {
     return (
         <main className="px-4 py-8 lg:px-8">
@@ -56,6 +58,7 @@ export default function UploadWizardLayout({
                                 Object.keys(errors ?? {}).length > 0,
                         )
                         .map(([stepId]) => stepId as UploadStepId)}
+                    validationCounts={validationCounts}
                     onStepSelect={onStepSelect}
                 />
 

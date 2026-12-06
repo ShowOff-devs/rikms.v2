@@ -3,6 +3,7 @@
 namespace App\Services\Analytics;
 
 use App\Models\Research;
+use App\Services\Reports\DocumentTypeResolver;
 use App\Support\Statuses;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
@@ -13,6 +14,8 @@ use Illuminate\Support\LazyCollection;
 
 class ProjectReportAnalyticsService
 {
+    private const AGGREGATE_CHUNK_SIZE = 500;
+
     public const REPORT_TYPES = [
         ReportTypeResolver::TERMINAL_REPORT,
         ReportTypeResolver::PROJECT_ACCOMPLISHMENT,
@@ -57,6 +60,7 @@ class ProjectReportAnalyticsService
         private readonly ReportCompletenessService $completeness,
         private readonly BudgetUtilizationService $budget,
         private readonly ProjectAccomplishmentService $accomplishment,
+        private readonly PARMonitoringAnalyticsService $parMonitoring,
     ) {}
 
     /**
@@ -117,6 +121,7 @@ class ProjectReportAnalyticsService
             'status' => $this->statusFromBundle($bundle),
             'budget' => $this->budgetFromBundle($bundle, $includeAgencies),
             'agencies' => $includeAgencies ? $this->agenciesFromBundle($bundle) : [],
+            'monitoring' => $bundle['monitoring'],
         ];
     }
 
@@ -127,6 +132,7 @@ class ProjectReportAnalyticsService
     private function aggregateBundle(array $filters, ?int $agencyScope, bool $allowAgencyFilter): array
     {
         $bundle = [
+            'count_mode' => ($filters['count_mode'] ?? 'versions') === 'logical' ? 'logical' : 'versions',
             'total' => 0,
             'types' => array_fill_keys(self::REPORT_TYPES, 0),
             'workflow' => array_fill_keys(Statuses::RESEARCH, 0),
@@ -139,6 +145,7 @@ class ProjectReportAnalyticsService
             'by_report_type' => [],
             'by_reporting_period' => [],
             'by_agency' => [],
+            'monitoring_state' => $this->parMonitoring->emptyState(),
         ];
 
         $query = $this->baseQuery($filters, $agencyScope, $allowAgencyFilter);
@@ -156,6 +163,7 @@ class ProjectReportAnalyticsService
             }
 
             $bundle['total']++;
+            $this->parMonitoring->capture($bundle['monitoring_state'], $research, $reportType);
 
             if (isset($bundle['types'][$reportType])) {
                 $bundle['types'][$reportType]++;
@@ -199,6 +207,8 @@ class ProjectReportAnalyticsService
         $bundle['by_report_type'] = $this->finalizeFinancialGroups($bundle['by_report_type']);
         $bundle['by_reporting_period'] = $this->finalizeFinancialGroups($bundle['by_reporting_period']);
         $bundle['by_agency'] = $this->finalizeFinancialGroups($bundle['by_agency']);
+        $bundle['monitoring'] = $this->parMonitoring->finalize($bundle['monitoring_state']);
+        unset($bundle['monitoring_state']);
 
         return $bundle;
     }
@@ -237,12 +247,18 @@ class ProjectReportAnalyticsService
             'published_reports' => $bundle['workflow'][Statuses::RESEARCH_PUBLISHED] ?? 0,
             'reports_with_financial_data' => $financial['reports_with_financial_data'],
             'reports_without_financial_data' => $financial['reports_without_financial_data'],
+            'reports_with_comparable_budget' => $financial['reports_with_comparable_budget'],
             'total_allotted_budget' => $financial['allotted_budget'],
             'total_released_amount' => $financial['released_amount'],
             'total_obligated_amount' => $financial['obligated_amount'],
             'total_utilized_amount' => $financial['utilized_amount'],
             'total_remaining_balance' => $financial['remaining_balance'],
             'overall_utilization_percentage' => $financial['utilization_percentage'],
+            'counting' => $bundle['monitoring']['counting'],
+            'count_mode' => $bundle['count_mode'],
+            'counted_reports' => $bundle['count_mode'] === 'logical'
+                ? $bundle['monitoring']['counting']['logical_report_count']
+                : $bundle['monitoring']['counting']['research_version_count'],
         ];
     }
 
@@ -369,19 +385,25 @@ class ProjectReportAnalyticsService
      */
     private function baseQuery(array $filters, ?int $agencyScope, bool $allowAgencyFilter): Builder
     {
+        $includeArchived = ($filters['workflow_status'] ?? null) === Statuses::RESEARCH_ARCHIVED;
         $query = Research::query()
-            ->whereNull('archived_at')
-            ->where('status', '!=', Statuses::RESEARCH_ARCHIVED)
-            ->where('status', '!=', Statuses::RESEARCH_SUPERSEDED)
-            ->where(function (Builder $query): void {
-                $query
-                    ->where('category', 'like', '%Terminal Report%')
-                    ->orWhere('category', 'like', '%Project Accomplishment%')
-                    ->orWhereHas('files', function (Builder $query): void {
-                        $this->activeReportFiles($query);
-                        $query->whereIn('file_type', self::REPORT_TYPES);
-                    });
-            });
+            ->when(! $includeArchived, fn (Builder $query) => $query
+                ->whereNull('archived_at')
+                ->where('status', '!=', Statuses::RESEARCH_ARCHIVED))
+            ->where('status', '!=', Statuses::RESEARCH_SUPERSEDED);
+
+        $query->where(function (Builder $reports) use ($filters): void {
+            $type = $filters['report_type'] ?? null;
+            if (filled($type)) {
+                $this->applyReportType($reports, (string) $type);
+
+                return;
+            }
+
+            foreach (self::REPORT_TYPES as $reportType) {
+                $reports->orWhere(fn (Builder $match) => $this->applyReportType($match, $reportType));
+            }
+        });
 
         if ($agencyScope !== null) {
             $query->where('agency_id', $agencyScope);
@@ -389,52 +411,21 @@ class ProjectReportAnalyticsService
             $query->where('agency_id', (int) $filters['agency_id']);
         }
 
-        if (filled($filters['report_type'] ?? null)) {
-            $this->applyReportType($query, (string) $filters['report_type']);
-        }
-
         return $query
             ->when(filled($filters['publication_year'] ?? null), fn (Builder $query) => $query->where('publication_year', (int) $filters['publication_year']))
             ->when(filled($filters['workflow_status'] ?? null), fn (Builder $query) => $query->where('status', $filters['workflow_status']))
             ->when(filled($filters['reporting_period'] ?? null), fn (Builder $query) => $query->whereHas('reportDetail', fn (Builder $query) => $query->where('reporting_period', $filters['reporting_period'])))
+            ->when(filled($filters['project_id'] ?? null), fn (Builder $query) => $query->whereHas('projectReportSeries', fn (Builder $query) => $query->where('project_id', (int) $filters['project_id'])))
             ->when(filled($filters['funding_source'] ?? null), fn (Builder $query) => $this->applyFundingSourceFilter($query, (string) $filters['funding_source']))
             ->when(filled($filters['date_from'] ?? null), fn (Builder $query) => $query->whereDate('created_at', '>=', $filters['date_from']))
-            ->when(filled($filters['date_to'] ?? null), fn (Builder $query) => $query->whereDate('created_at', '<=', $filters['date_to']));
+            ->when(filled($filters['date_to'] ?? null), fn (Builder $query) => $query->whereDate('created_at', '<=', $filters['date_to']))
+            ->when(filled($filters['period_date_from'] ?? null), fn (Builder $query) => $query->whereHas('reportDetail', fn (Builder $query) => $query->whereDate('period_end_date', '>=', $filters['period_date_from'])))
+            ->when(filled($filters['period_date_to'] ?? null), fn (Builder $query) => $query->whereHas('reportDetail', fn (Builder $query) => $query->whereDate('period_start_date', '<=', $filters['period_date_to'])));
     }
 
     private function applyReportType(Builder $query, string $reportType): void
     {
-        if ($reportType === ReportTypeResolver::TERMINAL_REPORT) {
-            $query->where(function (Builder $query): void {
-                $query
-                    ->where('category', 'like', '%Terminal Report%')
-                    ->orWhere(function (Builder $query): void {
-                        $query
-                            ->where(function (Builder $query): void {
-                                $query->whereNull('category')->orWhere('category', 'not like', '%Project Accomplishment%');
-                            })
-                            ->whereHas('files', function (Builder $query): void {
-                                $this->activeReportFiles($query, ReportTypeResolver::TERMINAL_REPORT);
-                            });
-                    });
-            });
-
-            return;
-        }
-
-        $query->where(function (Builder $query): void {
-            $query
-                ->where('category', 'like', '%Project Accomplishment%')
-                ->orWhere(function (Builder $query): void {
-                    $query
-                        ->where(function (Builder $query): void {
-                            $query->whereNull('category')->orWhere('category', 'not like', '%Terminal Report%');
-                        })
-                        ->whereHas('files', function (Builder $query): void {
-                            $this->activeReportFiles($query, ReportTypeResolver::PROJECT_ACCOMPLISHMENT);
-                        });
-                });
-        });
+        app(DocumentTypeResolver::class)->constrain($query, $reportType);
     }
 
     private function withAnalyticsRelations(Builder $query): Builder
@@ -446,18 +437,27 @@ class ProjectReportAnalyticsService
                 'reportDetail',
                 'performanceItems',
                 'files' => function ($query): void {
-                    $query->select('id', 'research_id', 'file_type');
+                    $query->select('id', 'research_id', 'file_type', 'status', 'archived_at');
                     $this->activeReportFiles($query);
                 },
             ]);
     }
 
-    private function activeReportFiles(Builder|Relation $query, ?string $reportType = null): void
+    private function activeReportFiles(Builder|Relation $query): void
     {
         $query
             ->whereNull('archived_at')
-            ->where('status', 'active')
-            ->when($reportType !== null, fn (Builder $query) => $query->where('file_type', $reportType));
+            ->where('status', 'active');
+    }
+
+    private function withMonitoringRelations(Builder $query): Builder
+    {
+        return $this->withAnalyticsRelations($query)->with([
+            'projectReportSeries.project:id,agency_id,project_code,title',
+            'parIssues:id,research_id,status',
+            'parCorrectiveActions:id,research_id,owner,due_date,status',
+            'parNextPeriodActivities:id,research_id,target_value,target_unit',
+        ]);
     }
 
     private function applyFundingSourceFilter(Builder $query, string $fundingSource): void
@@ -638,10 +638,13 @@ class ProjectReportAnalyticsService
             'report_count' => 0,
             'reports_with_financial_data' => 0,
             'reports_without_financial_data' => 0,
-            'allotted_budget' => '0.00',
-            'released_amount' => '0.00',
-            'obligated_amount' => '0.00',
-            'utilized_amount' => '0.00',
+            'allotted_budget' => null,
+            'released_amount' => null,
+            'obligated_amount' => null,
+            'utilized_amount' => null,
+            'reports_with_comparable_budget' => 0,
+            'comparable_allotted_budget' => null,
+            'comparable_utilized_amount' => null,
         ]);
     }
 
@@ -667,6 +670,11 @@ class ProjectReportAnalyticsService
             }
         }
 
+        if (Decimal::isReported($detail->allotted_budget) && Decimal::isReported($detail->utilized_amount)) {
+            $group['reports_with_comparable_budget']++;
+            $group['comparable_allotted_budget'] = Decimal::add($group['comparable_allotted_budget'], $detail->allotted_budget);
+            $group['comparable_utilized_amount'] = Decimal::add($group['comparable_utilized_amount'], $detail->utilized_amount);
+        }
     }
 
     /**
@@ -676,13 +684,14 @@ class ProjectReportAnalyticsService
     private function finalizeFinancialGroup(array $group): array
     {
         $group['remaining_balance'] = Decimal::subtract(
-            $group['allotted_budget'],
-            $group['utilized_amount'],
-        ) ?? '0.00';
-        $group['utilization_percentage'] = Decimal::percentage(
-            $group['utilized_amount'],
-            $group['allotted_budget'],
+            $group['comparable_allotted_budget'],
+            $group['comparable_utilized_amount'],
         );
+        $group['utilization_percentage'] = Decimal::percentage(
+            $group['comparable_utilized_amount'],
+            $group['comparable_allotted_budget'],
+        );
+        unset($group['comparable_allotted_budget'], $group['comparable_utilized_amount']);
 
         return $group;
     }
@@ -730,8 +739,8 @@ class ProjectReportAnalyticsService
      */
     private function chunkReports(Builder $query, callable $callback): void
     {
-        $this->withAnalyticsRelations((clone $query)->reorder('research.id'))
-            ->chunkById(100, function (Collection $reports) use ($callback): void {
+        $this->withMonitoringRelations((clone $query)->reorder('research.id'))
+            ->chunkById(self::AGGREGATE_CHUNK_SIZE, function (Collection $reports) use ($callback): void {
                 $reports->each($callback);
             }, 'research.id', 'id');
     }

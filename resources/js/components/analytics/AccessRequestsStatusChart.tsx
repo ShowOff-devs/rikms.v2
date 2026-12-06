@@ -2,37 +2,46 @@ import { AnalyticsEmptyState } from '@/components/analytics/AnalyticsEmptyState'
 import { ChartHeading } from '@/components/analytics/YearlyPublicationsChart';
 import type { AccessRequestBreakdown } from '@/types/analytics';
 
-const statusStyles = {
-    approved: {
-        label: 'Approved',
-        color: '#16a34a',
-        bg: 'bg-[#f0fdf4]',
-        text: 'text-[#008236]',
-    },
-    pending: {
-        label: 'Pending',
-        color: '#2563eb',
-        bg: 'bg-[#eff6ff]',
-        text: 'text-[#1447e6]',
-    },
-    denied: {
-        label: 'Denied',
-        color: '#dc2626',
-        bg: 'bg-[#fef2f2]',
-        text: 'text-[#e7000b]',
-    },
-    expired: {
-        label: 'Expired',
-        color: '#64748b',
-        bg: 'bg-[#f8fafc]',
-        text: 'text-[#475569]',
-    },
-    cancelled: {
-        label: 'Cancelled',
-        color: '#9333ea',
-        bg: 'bg-[#faf5ff]',
-        text: 'text-[#7e22ce]',
-    },
+const statusStyles = new Map(
+    Object.entries({
+        approved: {
+            label: 'Approved',
+            color: '#16a34a',
+            bg: 'bg-[#f0fdf4]',
+            text: 'text-[#008236]',
+        },
+        pending: {
+            label: 'Pending',
+            color: '#2563eb',
+            bg: 'bg-[#eff6ff]',
+            text: 'text-[#1447e6]',
+        },
+        denied: {
+            label: 'Denied',
+            color: '#dc2626',
+            bg: 'bg-[#fef2f2]',
+            text: 'text-[#e7000b]',
+        },
+        expired: {
+            label: 'Expired',
+            color: '#64748b',
+            bg: 'bg-[#f8fafc]',
+            text: 'text-[#475569]',
+        },
+        cancelled: {
+            label: 'Cancelled',
+            color: '#9333ea',
+            bg: 'bg-[#faf5ff]',
+            text: 'text-[#7e22ce]',
+        },
+    }),
+);
+
+const unknownStatusStyle = {
+    label: 'Other status',
+    color: '#6b7280',
+    bg: 'bg-[#f3f4f6]',
+    text: 'text-[#4b5563]',
 };
 
 export function AccessRequestsStatusChart({
@@ -42,10 +51,21 @@ export function AccessRequestsStatusChart({
     data: AccessRequestBreakdown;
     onSelect: (title: string, description: string) => void;
 }) {
-    const entries = Object.entries(data) as Array<
-        [keyof AccessRequestBreakdown, number]
-    >;
-    const total = entries.reduce((sum, [, value]) => sum + value, 0);
+    const entries = Object.entries(data).map(([status, value]) => {
+        const style = statusStyles.get(status) ?? unknownStatusStyle;
+
+        return {
+            status,
+            value,
+            style,
+            select: () =>
+                onSelect(
+                    `${style.label} Requests`,
+                    `${value.toLocaleString()} access request${value === 1 ? '' : 's'} with status “${status}”.`,
+                ),
+        };
+    });
+    const total = entries.reduce((sum, { value }) => sum + value, 0);
 
     return (
         <article className="rounded-[14px] border border-[#e5e7eb] bg-white p-6 shadow-[0px_1px_3px_0px_rgba(0,0,0,0.08),0px_1px_2px_0px_rgba(0,0,0,0.06)]">
@@ -59,43 +79,33 @@ export function AccessRequestsStatusChart({
             ) : (
                 <div className="mt-5 space-y-5">
                     <div className="flex h-4 overflow-hidden rounded-full bg-[#f3f4f6]">
-                        {entries.map(([status, value]) => (
+                        {entries.map(({ status, value, style, select }) => (
                             <button
                                 key={status}
                                 type="button"
-                                title={`${statusStyles[status].label}: ${value}`}
-                                onClick={() =>
-                                    onSelect(
-                                        `${statusStyles[status].label} Requests`,
-                                        `${value.toLocaleString()} access request${value === 1 ? '' : 's'} are currently ${statusStyles[status].label.toLowerCase()}.`,
-                                    )
-                                }
+                                title={`${style.label}: ${value}`}
+                                onClick={select}
                                 className="h-full"
                                 style={{
                                     width: `${(value / total) * 100}%`,
-                                    backgroundColor: statusStyles[status].color,
+                                    backgroundColor: style.color,
                                 }}
                             />
                         ))}
                     </div>
 
                     <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-5">
-                        {entries.map(([status, value]) => (
+                        {entries.map(({ status, value, style, select }) => (
                             <button
                                 key={status}
                                 type="button"
-                                onClick={() =>
-                                    onSelect(
-                                        `${statusStyles[status].label} Requests`,
-                                        `${value.toLocaleString()} access request${value === 1 ? '' : 's'} are currently ${statusStyles[status].label.toLowerCase()}.`,
-                                    )
-                                }
-                                className={`rounded-[12px] px-4 py-3 text-left ${statusStyles[status].bg}`}
+                                onClick={select}
+                                className={`rounded-[12px] px-4 py-3 text-left ${style.bg}`}
                             >
                                 <p
-                                    className={`text-xs font-medium ${statusStyles[status].text}`}
+                                    className={`text-xs font-medium ${style.text}`}
                                 >
-                                    {statusStyles[status].label}
+                                    {style.label}
                                 </p>
                                 <p className="mt-2 text-2xl font-bold text-[#1e2939]">
                                     {value.toLocaleString()}

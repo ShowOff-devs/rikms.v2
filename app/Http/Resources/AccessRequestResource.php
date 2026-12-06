@@ -2,6 +2,8 @@
 
 namespace App\Http\Resources;
 
+use App\Services\RestrictedAccessEligibility;
+use App\Support\Statuses;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
 
@@ -34,6 +36,22 @@ class AccessRequestResource extends JsonResource
             'message' => $this->message,
             'intended_use' => $this->intended_use,
             'status' => $this->status,
+            'approval_eligibility' => $this->when(
+                $request->routeIs('api.agency.access-requests.index') && $this->status === Statuses::ACCESS_REQUEST_PENDING,
+                function (): array {
+                    if (! $this->resource->isPendingDecision()) {
+                        return ['allowed' => false, 'reason' => 'This request is no longer awaiting a decision.'];
+                    }
+
+                    $eligibility = app(RestrictedAccessEligibility::class);
+                    [$reason] = $eligibility->inspect($this->resource, $this->research);
+
+                    return [
+                        'allowed' => $reason === null,
+                        'reason' => $reason === null ? null : $eligibility->message($reason),
+                    ];
+                },
+            ),
             'requested_at' => $this->requested_at?->toISOString(),
             'review_notes' => $this->when($canViewInternalNotes, $this->review_notes),
             'public_denial_reason' => $this->public_denial_reason,
@@ -57,7 +75,9 @@ class AccessRequestResource extends JsonResource
                 ])
                 ->values()
                 ->all()),
-            'research' => new ResearchResource($this->whenLoaded('research')),
+            'research' => $this->whenLoaded('research', fn () => $this->research->trashed()
+                ? null
+                : new ResearchResource($this->research)),
             'requester' => new UserResource($this->whenLoaded('requester')),
             'reviewer' => new UserResource($this->whenLoaded('reviewer')),
             'created_at' => $this->created_at?->toISOString(),

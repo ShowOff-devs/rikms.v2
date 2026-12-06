@@ -14,6 +14,7 @@ import {
     WalletCards,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { PARMonitoringAnalyticsPanel } from '@/components/analytics/PARMonitoringAnalyticsPanel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -44,6 +45,7 @@ import type {
     ProjectReportStatusAnalytics,
     ProjectReportSummary,
     ProjectReportWorkflowStatus,
+    PARMonitoringAnalytics,
     ReportCompletenessClassification,
 } from '@/types/project-report-analytics';
 
@@ -113,6 +115,9 @@ const initialFilters: ProjectReportAnalyticsFilters = {
     funding_source: '',
     date_from: '',
     date_to: '',
+    period_date_from: '',
+    period_date_to: '',
+    count_mode: 'versions',
 };
 
 type AggregateState = {
@@ -120,6 +125,7 @@ type AggregateState = {
     status: ProjectReportStatusAnalytics;
     budget: ProjectReportBudgetAnalytics;
     agencies: ProjectReportAgencyComparison[];
+    monitoring: PARMonitoringAnalytics;
 };
 
 type RecordsState = {
@@ -205,12 +211,12 @@ export function AdminProjectReportAnalyticsSection() {
         let isCurrent = true;
 
         getAdminProjectReportOverview(filters, controller.signal)
-            .then(({ summary, status, budget, agencies }) => {
+            .then(({ summary, status, budget, agencies, monitoring }) => {
                 if (!isCurrent) {
                     return;
                 }
 
-                setAggregate({ summary, status, budget, agencies });
+                setAggregate({ summary, status, budget, agencies, monitoring });
                 setAgencyFilterOptions((current) =>
                     current.length > 0 ? current : agencies,
                 );
@@ -524,6 +530,10 @@ export function AdminProjectReportAnalyticsSection() {
                         <RegionalBudgetPanel budget={aggregate.budget} />
                     </section>
 
+                    <PARMonitoringAnalyticsPanel
+                        monitoring={aggregate.monitoring}
+                    />
+
                     <section className="grid gap-5 xl:grid-cols-2">
                         <AgencyBudgetComparisonChart
                             agencies={sortedAgencies}
@@ -626,7 +636,7 @@ function ProjectReportFilters({
                 />
                 <FilterInput
                     id="publication_year"
-                    label="Publication Year"
+                    label="Reporting Year"
                     type="number"
                     min="1900"
                     max="2100"
@@ -704,6 +714,44 @@ function ProjectReportFilters({
                     type="date"
                     value={filters.date_to ?? ''}
                     onChange={(value) => onFilterChange('date_to', value)}
+                />
+                <FilterInput
+                    id="project_id"
+                    label="Project ID"
+                    type="number"
+                    value={filters.project_id ?? ''}
+                    onChange={(value) => onFilterChange('project_id', value)}
+                />
+                <FilterInput
+                    id="period_date_from"
+                    label="Reporting Period From"
+                    type="date"
+                    value={filters.period_date_from ?? ''}
+                    onChange={(value) =>
+                        onFilterChange('period_date_from', value)
+                    }
+                />
+                <FilterInput
+                    id="period_date_to"
+                    label="Reporting Period To"
+                    type="date"
+                    value={filters.period_date_to ?? ''}
+                    onChange={(value) =>
+                        onFilterChange('period_date_to', value)
+                    }
+                />
+                <FilterSelect
+                    id="count_mode"
+                    label="Count Basis"
+                    placeholder="Research versions"
+                    value={filters.count_mode ?? 'versions'}
+                    options={['versions', 'logical']}
+                    format={(value) =>
+                        value === 'logical'
+                            ? 'Logical report series'
+                            : 'Research versions'
+                    }
+                    onChange={(value) => onFilterChange('count_mode', value)}
                 />
             </div>
 
@@ -812,8 +860,10 @@ function ProjectReportSummaryCards({
     const cards = [
         [
             'total',
-            'Total Reports',
-            formatNumber(summary.total_reports),
+            summary.count_mode === 'logical'
+                ? 'Logical Reports'
+                : 'Research Versions',
+            formatNumber(summary.counted_reports ?? summary.total_reports),
             FileText,
             'bg-[#eff6ff] text-[#1e3a8a]',
         ],
@@ -889,7 +939,7 @@ function ProjectReportSummaryCards({
         ],
         [
             'balance',
-            'Regional Remaining Balance',
+            'Regional Remaining Balance (Comparable Reports)',
             formatCurrency(summary.total_remaining_balance),
             Landmark,
             'bg-[#f8fafc] text-[#475569]',
@@ -1033,7 +1083,7 @@ function RegionalBudgetPanel({
                         />
                     ))}
                     <p className="text-xs leading-5 text-[#6a7282]">
-                        Overall utilization:{' '}
+                        Utilization for reports with both allotted and utilized amounts:{' '}
                         <span className="font-semibold text-[#1e2939]">
                             {formatPercentage(
                                 budget.totals.utilization_percentage,
@@ -1640,7 +1690,7 @@ function BudgetBar({
     color,
 }: {
     label: string;
-    amount: string;
+    amount: string | null;
     maxAmount: number;
     color: string;
 }) {
@@ -1674,7 +1724,7 @@ function BudgetMiniBar({
     color,
 }: {
     label: string;
-    amount: string;
+    amount: string | null;
     maxAmount: number;
     color: string;
 }) {

@@ -20,6 +20,6 @@ class DeleteResearchFileRequest extends FormRequest
      */
     public function rules(): array
     {
-        return [];
+        return ['expected_draft_version' => ['sometimes', 'integer', 'min:0']];
     }
 }

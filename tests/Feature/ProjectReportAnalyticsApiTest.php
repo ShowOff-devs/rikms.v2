@@ -7,6 +7,7 @@ use App\Models\Role;
 use App\Models\User;
 use App\Services\Analytics\ProjectReportAnalyticsService;
 use Illuminate\Support\Facades\DB;
+use OpenSpout\Reader\XLSX\Reader;
 
 function phase4ReportAgency(string $slug): Agency
 {
@@ -437,7 +438,8 @@ test('AgencyAnalytics project report endpoints return valid no data responses', 
         ->getJson('/api/agency/analytics/project-reports/summary')
         ->assertOk()
         ->assertJsonPath('data.total_reports', 0)
-        ->assertJsonPath('data.total_allotted_budget', '0.00')
+        ->assertJsonPath('data.total_allotted_budget', null)
+        ->assertJsonPath('data.total_remaining_balance', null)
         ->assertJsonPath('data.overall_utilization_percentage', null);
 
     $this->actingAs($admin)
@@ -538,6 +540,68 @@ test('AgencyAnalytics project report exports are filtered and agency scoped', fu
     expect($csv->streamedContent())
         ->toContain('Own Export Report')
         ->not->toContain('Other Agency Export Report');
+});
+
+test('agency project report Excel export has scoped summary and styled typed report data', function () {
+    $agency = phase4ReportAgency('workbook-agency');
+    $otherAgency = phase4ReportAgency('workbook-other');
+    $admin = phase4ReportUser('agency_admin', $agency);
+    $otherAdmin = phase4ReportUser('agency_admin', $otherAgency);
+    $literalTitle = '=1+1';
+    phase4ReportRecord($agency, $admin, research: ['title' => $literalTitle], detail: [
+        'allotted_budget' => '1000.00',
+        'utilized_amount' => '0.00',
+        'released_amount' => null,
+        'physical_accomplishment_percent' => '0.00',
+    ]);
+    phase4ReportRecord($agency, $admin, 'project-accomplishment');
+    phase4ReportRecord($otherAgency, $otherAdmin, research: ['title' => 'Other agency workbook record']);
+
+    $response = $this->actingAs($admin)
+        ->get('/api/agency/analytics/project-reports/export?format=xlsx&report_type=terminal-report&agency_id='.$otherAgency->id)
+        ->assertOk()
+        ->assertHeader('content-type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        ->assertDownload('agency-project-report-analytics-'.now()->format('Y-m-d').'.xlsx');
+
+    $path = $response->baseResponse->getFile()->getPathname();
+    $reader = new Reader;
+    try {
+        $reader->open($path);
+        $sheets = [];
+        foreach ($reader->getSheetIterator() as $sheet) {
+            $sheets[$sheet->getName()] = iterator_to_array($sheet->getRowIterator());
+        }
+
+        expect(array_keys($sheets))->toBe(['Summary', 'Report Data']);
+        $summaryRows = array_map(fn ($row) => $row->toArray(), $sheets['Summary']);
+        $matching = collect($summaryRows)->first(fn ($row) => ($row[1] ?? null) === 'Matching report records');
+        expect($matching[2] ?? null)->toEqual(1);
+        $released = collect($summaryRows)->first(fn ($row) => ($row[1] ?? null) === 'Total Released Amount');
+        expect($released[2] ?? null)->toBeIn([null, '']);
+        $detail = array_values($sheets['Report Data']);
+        $header = $detail[count($detail) - 2];
+        $record = end($detail);
+        expect($header->toArray()[2])->toBe('Title')
+            ->and($record->toArray()[2])->toBe($literalTitle)
+            ->and($record->toArray()[10])->toEqual(0)
+            ->and($record->toArray()[12])->toEqual(1000)
+            ->and($record->toArray()[13])->toBeIn([null, ''])
+            ->and($record->toArray()[15])->toEqual(0);
+
+        $zip = new ZipArchive;
+        expect($zip->open($path))->toBeTrue();
+        try {
+            $worksheet = $zip->getFromName('xl/worksheets/sheet2.xml');
+            expect($worksheet)->toContain('<autoFilter ref="B6:Q7"', 'topLeftCell="D7"', 'inlineStr')
+                ->not->toContain('<f>', 'Other agency workbook record');
+            expect($zip->getFromName('xl/styles.xml'))->toContain('<fgColor rgb="FF1E3A8A"', 'numFmtId="10"');
+        } finally {
+            $zip->close();
+        }
+    } finally {
+        $reader->close();
+        unlink($path);
+    }
 });
 
 test('project report PDF renders missing financial values as not reported', function () {
@@ -709,7 +773,7 @@ test('ReportAnalytics aggregate calculations preserve missing financial values a
         ->assertJsonPath('data.overall_utilization_percentage', 50);
 });
 
-test('ReportAnalytics aggregate financial cards use the same reported totals', function () {
+test('ReportAnalytics uses comparable reports for aggregate balance and utilization', function () {
     $agency = phase4ReportAgency('phase-four-comparable-financials');
     $admin = phase4ReportUser('agency_admin', $agency);
 
@@ -744,10 +808,18 @@ test('ReportAnalytics aggregate financial cards use the same reported totals', f
         ->assertOk()
         ->assertJsonPath('data.reports_with_financial_data', 3)
         ->assertJsonPath('data.reports_without_financial_data', 1)
+        ->assertJsonPath('data.reports_with_comparable_budget', 1)
         ->assertJsonPath('data.total_allotted_budget', '1200.00')
         ->assertJsonPath('data.total_utilized_amount', '1000.00')
-        ->assertJsonPath('data.total_remaining_balance', '200.00')
-        ->assertJsonPath('data.overall_utilization_percentage', 83.33);
+        ->assertJsonPath('data.total_remaining_balance', '100.00')
+        ->assertJsonPath('data.overall_utilization_percentage', 50);
+
+    $this->getJson('/api/agency/analytics/project-reports/budget?budget_classification=not_reported')
+        ->assertOk()
+        ->assertJsonPath('data.totals.released_amount', null)
+        ->assertJsonPath('data.totals.reports_with_comparable_budget', 0)
+        ->assertJsonPath('data.totals.remaining_balance', null)
+        ->assertJsonPath('data.totals.utilization_percentage', null);
 });
 
 test('AgencyAnalytics exposes zero-budget utilization as overutilized', function () {

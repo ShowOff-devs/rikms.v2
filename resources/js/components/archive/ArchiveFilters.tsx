@@ -8,6 +8,7 @@ import type {
 
 type ArchiveFiltersProps = {
     filters: ArchiveFiltersValue;
+    years: number[];
     hasActiveFilters: boolean;
     onFiltersChange: (filters: ArchiveFiltersValue) => void;
     onClearFilters: () => void;
@@ -17,7 +18,6 @@ const dateOptions: Array<{ value: ArchiveDateFilter; label: string }> = [
     { value: 'all', label: 'All Archive Dates' },
     { value: 'last-7-days', label: 'Last 7 Days' },
     { value: 'last-30-days', label: 'Last 30 Days' },
-    { value: 'year-2026', label: '2026' },
 ];
 
 const documentTypeOptions: Array<{
@@ -33,6 +33,7 @@ const documentTypeOptions: Array<{
 
 export function ArchiveFilters({
     filters,
+    years,
     hasActiveFilters,
     onFiltersChange,
     onClearFilters,
@@ -93,6 +94,11 @@ export function ArchiveFilters({
                         {dateOptions.map((option) => (
                             <option key={option.value} value={option.value}>
                                 {option.label}
+                            </option>
+                        ))}
+                        {years.map((year) => (
+                            <option key={year} value={`year-${year}`}>
+                                {year}
                             </option>
                         ))}
                     </select>

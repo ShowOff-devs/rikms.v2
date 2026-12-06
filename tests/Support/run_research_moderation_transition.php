@@ -1,11 +1,13 @@
 <?php
 
 use App\Exceptions\ResearchModerationTransitionException;
+use App\Http\Controllers\Api\AgencyArchiveController;
 use App\Models\Research;
 use App\Models\User;
 use App\Services\ResearchModerationTransitionService;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Http\Request;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 require dirname(__DIR__, 2).'/vendor/autoload.php';
 
@@ -35,8 +37,18 @@ while (! file_exists($goPath)) {
 }
 
 try {
-    $updated = $app->make(ResearchModerationTransitionService::class)->transition($request, $research, $action);
-    $result = ['outcome' => 'success', 'status' => $updated->status];
+    if (in_array($action, ['agency-archive', 'agency-restore'], true)) {
+        $controller = $app->make(AgencyArchiveController::class);
+        $response = $action === 'agency-archive'
+            ? $controller->archiveResearch($request, $research)
+            : $controller->restoreResearch($request, $research);
+        $result = ['outcome' => 'success', 'http_status' => $response->getStatusCode()];
+    } else {
+        $updated = $app->make(ResearchModerationTransitionService::class)->transition($request, $research, $action);
+        $result = ['outcome' => 'success', 'status' => $updated->status];
+    }
+} catch (HttpExceptionInterface $exception) {
+    $result = ['outcome' => 'denied', 'http_status' => $exception->getStatusCode()];
 } catch (ResearchModerationTransitionException $exception) {
     $result = [
         'outcome' => $exception->stale ? 'conflict' : 'invalid',

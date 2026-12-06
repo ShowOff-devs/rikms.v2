@@ -10,6 +10,7 @@ use App\Support\Statuses;
 use App\Support\UserNotificationPreferences;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\DB;
 
 class SendScheduledAgencyNotifications extends Command
 {
@@ -37,21 +38,36 @@ class SendScheduledAgencyNotifications extends Command
             ->whereNotNull('agency_id')
             ->whereNotNull('email')
             ->whereNotNull('email_verified_at')
-            ->with('agency')
+            ->with(['agency', 'roles'])
             ->orderBy('id')
             ->chunkById(100, function ($users) use ($reports, $frequency, $preference, $startsAt, $endsAt, &$queued): void {
                 foreach ($users as $user) {
-                    if (! UserNotificationPreferences::wants($user, $preference, false)) {
+                    $agencyId = (int) $user->agency_id;
+                    if (! UserNotificationPreferences::canReceiveScheduledReport($user, $agencyId, $preference)) {
                         continue;
                     }
 
-                    $data = $reports->summary($user, $startsAt, $endsAt);
-                    $notification = $frequency === 'weekly'
-                        ? new WeeklyAgencyDigestNotification($data)
-                        : new MonthlyAgencyAnalyticsReportNotification($data);
+                    $dispatch = [
+                        'user_id' => $user->id,
+                        'agency_id' => $agencyId,
+                        'frequency' => $frequency,
+                        'period_start' => $startsAt->toDateString(),
+                    ];
+                    $dispatched = DB::transaction(function () use ($dispatch, $reports, $user, $frequency, $agencyId, $startsAt, $endsAt): bool {
+                        if (DB::table('agency_scheduled_email_dispatches')->insertOrIgnore($dispatch) === 0) {
+                            return false;
+                        }
 
-                    $user->notify($notification);
-                    $queued++;
+                        $data = $reports->summary($user, $startsAt, $endsAt) + ['agencyId' => $agencyId];
+                        $notification = $frequency === 'weekly'
+                            ? new WeeklyAgencyDigestNotification($data)
+                            : new MonthlyAgencyAnalyticsReportNotification($data);
+                        // Persist the job and its dispatch record together when the queue shares this database.
+                        $user->notify($notification->beforeCommit());
+
+                        return true;
+                    });
+                    $queued += (int) $dispatched;
                 }
             });
 

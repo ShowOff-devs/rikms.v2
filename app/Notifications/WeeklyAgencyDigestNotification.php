@@ -2,6 +2,8 @@
 
 namespace App\Notifications;
 
+use App\Models\User;
+use App\Support\UserNotificationPreferences;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Notifications\Messages\MailMessage;
@@ -30,6 +32,15 @@ class WeeklyAgencyDigestNotification extends Notification implements ShouldQueue
     public function via(object $notifiable): array
     {
         return ['mail'];
+    }
+
+    public function shouldSend(User $notifiable): bool
+    {
+        return UserNotificationPreferences::canReceiveScheduledReport(
+            $notifiable,
+            (int) ($this->data['agencyId'] ?? 0),
+            'weeklyDigest',
+        );
     }
 
     public function toMail(object $notifiable): MailMessage

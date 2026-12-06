@@ -136,8 +136,6 @@ const reportUploadedFileSchema = z
     )
     .optional();
 
-const reportingPeriodOptions = ['Q1', 'Q2', 'Q3', 'Q4', 'Annual', 'Final'];
-
 const reportDateSchema = z.string().refine(
     (value) => {
         if (!value.trim()) {
@@ -149,102 +147,100 @@ const reportDateSchema = z.string().refine(
     { message: 'Enter a valid date.' },
 );
 
-const reportDetailsSchema = z
-    .object({
-        uploadedFile: reportUploadedFileSchema,
-        researchId: z.string().optional(),
-        uploadedFileId: z.string().optional(),
-        uploadedFileName: z.string().optional(),
-        uploadedFileType: z.string().optional(),
-        uploadedFileSize: z.number().optional(),
-        uploadError: z.string().nullable().optional(),
-        browserRecoveryRestored: z.boolean().optional(),
-        reportTitle: z.string(),
-        reportDescription: z.string(),
-        projectStartDate: reportDateSchema.refine(
-            (value) => value.trim() !== '',
-            'Project start date is required.',
-        ),
-        projectEndDate: reportDateSchema.refine(
-            (value) => value.trim() !== '',
-            'Project end date is required.',
-        ),
-        reportingPeriod: z
-            .string()
-            .trim()
-            .refine((value) => reportingPeriodOptions.includes(value), {
-                message: 'Choose a valid reporting period.',
-            }),
-        reportingYear: z
-            .string()
-            .trim()
-            .regex(/^\d{4}$/u, 'Enter a four-digit reporting year.')
-            .refine(
-                (value) => {
-                    const year = Number(value);
-
-                    return year >= 1900 && year <= new Date().getFullYear() + 1;
-                },
-                {
-                    message: `Year must be between 1900 and ${new Date().getFullYear() + 1}.`,
-                },
+export function createReportDetailsSchema<TPeriod extends z.ZodTypeAny>(
+    reportingPeriodSchema: TPeriod,
+) {
+    return z
+        .object({
+            uploadedFile: reportUploadedFileSchema,
+            researchId: z.string().optional(),
+            uploadedFileId: z.string().optional(),
+            uploadedFileName: z.string().optional(),
+            uploadedFileType: z.string().optional(),
+            uploadedFileSize: z.number().optional(),
+            uploadError: z.string().nullable().optional(),
+            browserRecoveryRestored: z.boolean().optional(),
+            reportTitle: z.string(),
+            reportDescription: z.string(),
+            projectStartDate: reportDateSchema.refine(
+                (value) => value.trim() !== '',
+                'Project start date is required.',
             ),
-        agency: z
-            .string()
-            .trim()
-            .min(
-                1,
-                'Agency context is unavailable. Contact an administrator before continuing.',
+            projectEndDate: reportDateSchema.refine(
+                (value) => value.trim() !== '',
+                'Project end date is required.',
             ),
-        uploadStatus: z.enum(['idle', 'uploading', 'uploaded', 'error']),
-    })
-    .superRefine((value, context) => {
-        if (!value.uploadedFileName || value.uploadStatus !== 'uploaded') {
-            context.addIssue({
-                code: z.ZodIssueCode.custom,
-                message: 'Upload a PDF report before continuing.',
-                path: ['uploadedFile'],
-            });
-        }
+            reportingPeriod: reportingPeriodSchema,
+            reportingYear: z
+                .string()
+                .trim()
+                .regex(/^\d{4}$/u, 'Enter a four-digit reporting year.')
+                .refine(
+                    (value) => {
+                        const year = Number(value);
 
-        const extension = value.uploadedFileName
-            ?.split('.')
-            .pop()
-            ?.toLowerCase();
+                        return (
+                            year >= 1900 && year <= new Date().getFullYear() + 1
+                        );
+                    },
+                    {
+                        message: `Year must be between 1900 and ${new Date().getFullYear() + 1}.`,
+                    },
+                ),
+            agency: z
+                .string()
+                .trim()
+                .min(
+                    1,
+                    'Agency context is unavailable. Contact an administrator before continuing.',
+                ),
+            uploadStatus: z.enum(['idle', 'uploading', 'uploaded', 'error']),
+        })
+        .superRefine((value, context) => {
+            if (!value.uploadedFileName || value.uploadStatus !== 'uploaded') {
+                context.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: 'Upload a PDF report before continuing.',
+                    path: ['uploadedFile'],
+                });
+            }
 
-        if (extension && extension !== 'pdf') {
-            context.addIssue({
-                code: z.ZodIssueCode.custom,
-                message: 'The main report must be a PDF.',
-                path: ['uploadedFile'],
-            });
-        }
+            const extension = value.uploadedFileName
+                ?.split('.')
+                .pop()
+                ?.toLowerCase();
 
-        if (
-            value.projectStartDate &&
-            value.projectEndDate &&
-            Date.parse(value.projectEndDate) <
-                Date.parse(value.projectStartDate)
-        ) {
-            context.addIssue({
-                code: z.ZodIssueCode.custom,
-                message: 'Project end date must be on or after start date.',
-                path: ['projectEndDate'],
-            });
-        }
-    });
+            if (extension && extension !== 'pdf') {
+                context.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: 'The main report must be a PDF.',
+                    path: ['uploadedFile'],
+                });
+            }
 
-export const reportStepSchemas = {
-    docType: z.object({
-        documentType: z.enum(['terminal-report', 'project-accomplishment']),
-        selectedWorkflow: z.enum([
-            'terminal-report',
-            'project-accomplishment',
-            'research-study',
-        ]),
+            if (
+                value.projectStartDate &&
+                value.projectEndDate &&
+                Date.parse(value.projectEndDate) <
+                    Date.parse(value.projectStartDate)
+            ) {
+                context.addIssue({
+                    code: z.ZodIssueCode.custom,
+                    message: 'Project end date must be on or after start date.',
+                    path: ['projectEndDate'],
+                });
+            }
+        });
+}
+
+const reportDetailsSchema = createReportDetailsSchema(
+    z.enum(['Q1', 'Q2', 'Q3', 'Q4', 'Annual', 'Final'], {
+        message: 'Choose a valid reporting period.',
     }),
-    details: reportDetailsSchema,
-    aiMetadata: z
+);
+
+export const reportMetadataSchema = (allowManual = false) =>
+    z
         .object({
             aiAnalysisStarted: z.boolean(),
             aiAnalysisCompleted: z.boolean(),
@@ -264,11 +260,18 @@ export const reportStepSchemas = {
             userEditedFields: z.array(reportMetadataKeySchema),
             metadataValidated: z.boolean(),
             analysisMessage: z.string().nullable().optional(),
+            manualMetadataFileId: z
+                .string()
+                .regex(/^[1-9]\d*$/)
+                .optional(),
         })
         .superRefine((value, context) => {
+            const manual = allowManual && Boolean(value.manualMetadataFileId);
+
             if (
-                !value.aiAnalysisCompleted ||
-                value.extractionStatus !== 'success'
+                !manual &&
+                (!value.aiAnalysisCompleted ||
+                    value.extractionStatus !== 'success')
             ) {
                 context.addIssue({
                     code: z.ZodIssueCode.custom,
@@ -281,26 +284,29 @@ export const reportStepSchemas = {
                 context.addIssue({
                     code: z.ZodIssueCode.custom,
                     message: 'Metadata title is required.',
-                    path: ['extractedMetadata'],
+                    path: ['extractedMetadata', 'title'],
                 });
             }
 
-            if (!value.extractedMetadata.abstract.trim()) {
+            if (!manual && !value.extractedMetadata.abstract.trim()) {
                 context.addIssue({
                     code: z.ZodIssueCode.custom,
                     message: 'Metadata abstract is required.',
-                    path: ['extractedMetadata'],
+                    path: ['extractedMetadata', 'abstract'],
                 });
             }
 
-            if (value.selectedPublicMetadata.length === 0) {
+            if (!manual && value.selectedPublicMetadata.length === 0) {
                 context.addIssue({
                     code: z.ZodIssueCode.custom,
                     message: 'Select at least one public metadata field.',
                     path: ['selectedPublicMetadata'],
                 });
             }
-        }),
+        });
+
+export const sharedReportStepSchemas = {
+    aiMetadata: reportMetadataSchema(),
     performance: z
         .object({
             performanceProjects: z
@@ -316,10 +322,12 @@ export const reportStepSchemas = {
                         targetValue: z.string().max(120).nullable(),
                         actualValue: z.string().max(120).nullable(),
                         targetNumericValue: z
-                            .number()
+                            .number({ message: 'Enter a numeric target.' })
                             .positive('Target must be greater than zero.'),
                         actualNumericValue: z
-                            .number()
+                            .number({
+                                message: 'Enter a numeric accomplishment.',
+                            })
                             .min(0, 'Actual value cannot be negative.'),
                         unit: z.string().trim().max(80),
                         accomplishmentPercentage: z.number().min(0).nullable(),
@@ -467,4 +475,18 @@ export const reportStepSchemas = {
         submissionStatus: z.enum(['draft', 'pending', 'submitted']),
         submittedAt: z.string().optional(),
     }),
+} satisfies Record<string, z.ZodTypeAny>;
+
+/** Compatibility schema for generic report consumers. */
+export const reportStepSchemas = {
+    docType: z.object({
+        documentType: z.enum(['terminal-report', 'project-accomplishment']),
+        selectedWorkflow: z.enum([
+            'terminal-report',
+            'project-accomplishment',
+            'research-study',
+        ]),
+    }),
+    details: reportDetailsSchema,
+    ...sharedReportStepSchemas,
 } satisfies Record<string, z.ZodTypeAny>;

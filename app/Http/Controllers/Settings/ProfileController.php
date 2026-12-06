@@ -6,16 +6,28 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Settings\ProfileDeleteRequest;
 use App\Http\Requests\Settings\ProfileUpdateRequest;
 use App\Models\User;
+use App\Notifications\SuperAdminEmailChange;
+use App\Services\PrivilegedCredentialSessions;
+use App\Services\RequiredAuditWriter;
 use App\Support\AuditLogger;
 use App\Support\Statuses;
+use App\Support\UserName;
 use Illuminate\Contracts\Auth\MustVerifyEmail;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Schema;
+use Illuminate\Support\Facades\URL;
+use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
+use Illuminate\Validation\ValidationException;
 use Inertia\Inertia;
 use Inertia\Response;
+use Throwable;
 
 class ProfileController extends Controller
 {
@@ -33,17 +45,118 @@ class ProfileController extends Controller
     /**
      * Update the user's profile information.
      */
-    public function update(ProfileUpdateRequest $request): RedirectResponse
+    public function update(ProfileUpdateRequest $request, RequiredAuditWriter $audit): RedirectResponse
     {
-        $request->user()->fill($request->validated());
+        $user = $request->user();
+        $validated = $request->validated();
 
-        if ($request->user()->isDirty('email')) {
-            $request->user()->email_verified_at = null;
+        if ($user->isSuperAdmin()) {
+            return $this->updateSuperAdmin($request, $audit);
         }
 
-        $request->user()->save();
+        if ($user->isAgencyAdmin()) {
+            if (strcasecmp($user->email, $validated['email']) !== 0) {
+                throw ValidationException::withMessages([
+                    'email' => ['Change your email from Agency Settings so you can confirm your current password.'],
+                ]);
+            }
+            $validated = UserName::attributes($validated['name']);
+        }
+
+        $user->fill($validated);
+        if ($user->isDirty('email')) {
+            $user->email_verified_at = null;
+        }
+
+        $user->save();
 
         return to_route('profile.edit');
+    }
+
+    private function updateSuperAdmin(ProfileUpdateRequest $request, RequiredAuditWriter $audit): RedirectResponse
+    {
+        $pending = DB::transaction(function () use ($request, $audit): ?array {
+            $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);
+            abort_unless($user->isActive() && $user->isSuperAdmin(), 403);
+
+            $email = Str::lower($request->validated('email'));
+            $pending = null;
+            if (strcasecmp($user->email, $email) !== 0) {
+                $password = $request->validate(['current_password' => ['required', 'string']])['current_password'];
+                if (! Hash::check($password, $user->password)) {
+                    throw ValidationException::withMessages(['current_password' => [__('validation.current_password')]]);
+                }
+
+                $nonce = Str::random(64);
+                $user->pending_admin_email_change = ['email' => $email, 'nonce_hash' => hash('sha256', $nonce)];
+                $pending = [
+                    'old_email' => $user->email,
+                    'new_email' => $email,
+                    'url' => URL::temporarySignedRoute('profile.email.confirm', now()->addMinutes(30), ['nonce' => $nonce]),
+                ];
+                $audit->record($request, 'super_admin.email_change_requested', $user, ['email' => $user->email], ['pending_email' => $email]);
+            }
+
+            $oldName = $user->name;
+            $user->name = $request->validated('name');
+            if ($user->isDirty('name')) {
+                $audit->record($request, 'super_admin.profile_updated', $user, ['name' => $oldName], ['name' => $user->name]);
+            }
+            $user->save();
+
+            return $pending;
+        });
+
+        if ($pending === null) {
+            return to_route('profile.edit');
+        }
+
+        try {
+            Notification::route('mail', $pending['old_email'])->notify(new SuperAdminEmailChange);
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+
+        try {
+            Notification::route('mail', $pending['new_email'])->notify(new SuperAdminEmailChange($pending['url']));
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return to_route('profile.edit')->with('status', 'admin-email-confirmation-failed');
+        }
+
+        return to_route('profile.edit')->with('status', 'admin-email-confirmation-sent');
+    }
+
+    public function confirmEmail(Request $request, string $nonce, RequiredAuditWriter $audit, PrivilegedCredentialSessions $sessions): RedirectResponse
+    {
+        $user = DB::transaction(function () use ($request, $nonce, $audit, $sessions): User {
+            $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);
+            abort_unless($user->isActive() && $user->isSuperAdmin(), 403);
+
+            $pending = $user->pending_admin_email_change;
+            abort_unless($pending && hash_equals($pending['nonce_hash'], hash('sha256', $nonce)), 403);
+
+            $request->merge(['email' => $pending['email']]);
+            $request->validate(['email' => [Rule::unique(User::class)->ignore($user->id)]]);
+
+            $oldValues = $user->only(['email', 'email_verified_at']);
+            Password::broker()->deleteToken($user);
+            $user->forceFill([
+                'email' => $pending['email'],
+                'email_verified_at' => now(),
+                'pending_admin_email_change' => null,
+            ]);
+            Password::broker()->deleteToken($user);
+            $sessions->revoke($user, $request->session()->getId());
+            $audit->record($request, 'super_admin.email_changed', $user, $oldValues, $user->only(['email', 'email_verified_at']));
+
+            return $user;
+        });
+
+        $sessions->keepCurrent($request, $user);
+
+        return to_route('profile.edit')->with('status', 'admin-email-confirmed');
     }
 
     /**
@@ -51,10 +164,13 @@ class ProfileController extends Controller
      */
     public function destroy(ProfileDeleteRequest $request): RedirectResponse
     {
-        $user = $request->user();
-        $oldValues = $user->only(['agency_id', 'role', 'status', 'archived_at', 'archived_by', 'archive_reason', 'deleted_at']);
+        $userId = $request->user()->id;
 
-        DB::transaction(function () use ($request, $user, $oldValues): void {
+        DB::transaction(function () use ($request, $userId): void {
+            $user = User::query()->lockForUpdate()->findOrFail($userId);
+            abort_if($user->isSuperAdmin(), 403, 'Super Admin accounts cannot be deleted through profile settings.');
+
+            $oldValues = $user->only(['agency_id', 'role', 'status', 'archived_at', 'archived_by', 'archive_reason', 'deleted_at']);
             $user->forceFill([
                 'status' => Statuses::USER_ARCHIVED,
                 'archived_at' => now(),

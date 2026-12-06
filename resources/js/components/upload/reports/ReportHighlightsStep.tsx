@@ -1,5 +1,6 @@
 import { Star, Trash2, Upload } from 'lucide-react';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import ReportStepLayout from '@/components/upload/reports/ReportStepLayout';
 import CharacterCounter from '@/components/upload/shared/CharacterCounter';
 import FileUploader from '@/components/upload/shared/FileUploader';
@@ -7,38 +8,40 @@ import {
     InlineFieldError,
     RequiredIndicator,
 } from '@/components/upload/shared/ReportFieldFeedback';
+import { requireReportWorkflow } from '@/features/reports/workflow-definition';
 import { apiMessage } from '@/lib/api-client';
 import { buildUploadDraftPath } from '@/lib/upload/draft-route';
-import {
-    REPORT_STEP_IDS,
-    buildReportWorkflowData,
-} from '@/lib/upload/report-workflow';
+import { REPORT_STEP_IDS } from '@/lib/upload/report-workflow';
 import {
     removeReportFile,
     reportHighlightFileError,
-    saveReportDraft,
     uploadReportHighlightFile,
 } from '@/lib/upload/services/report-upload-service';
 import { useEffectiveUploadLimitMb } from '@/lib/upload/upload-limits';
 import { cn } from '@/lib/utils';
 import type {
     ReportDetailsData,
-    ReportDocumentType,
     ReportHighlightsData,
 } from '@/types/upload/reportWorkflow';
 import type { UploadWizardStepProps } from '@/types/uploadWizard';
 
-export default function ReportHighlightsStep(props: UploadWizardStepProps) {
+export default function ReportHighlightsStep(
+    props: UploadWizardStepProps & { additionalContent?: ReactNode },
+) {
     const {
         config,
         state,
         stepData,
         setStepData,
         setWorkflowStepData,
+        writePARSupportingFile,
         errors,
+        additionalContent,
     } = props;
     const data = stepData as ReportHighlightsData;
+    const workflowDefinition = requireReportWorkflow(config.reportWorkflow);
     const [uploading, setUploading] = useState(false);
+    const attachmentPending = useRef(false);
     const supportingFileMaxMb = Math.min(useEffectiveUploadLimitMb(20), 20);
 
     const updateHighlights = (updates: Partial<ReportHighlightsData>) => {
@@ -48,7 +51,29 @@ export default function ReportHighlightsStep(props: UploadWizardStepProps) {
         } satisfies ReportHighlightsData);
     };
 
+    const writePARFile = async (
+        change: Parameters<NonNullable<typeof writePARSupportingFile>>[0],
+    ) => {
+        if (!writePARSupportingFile || attachmentPending.current) {
+            return;
+        }
+
+        attachmentPending.current = true;
+        setUploading(true);
+
+        try {
+            await writePARSupportingFile(change);
+        } finally {
+            attachmentPending.current = false;
+            setUploading(false);
+        }
+    };
+
     const addSupportingFile = async (file: File) => {
+        if (attachmentPending.current) {
+            return;
+        }
+
         const fileError = reportHighlightFileError(
             file,
             data.supportingFiles.length,
@@ -73,40 +98,51 @@ export default function ReportHighlightsStep(props: UploadWizardStepProps) {
             return;
         }
 
+        if (writePARSupportingFile) {
+            await writePARFile({ file });
+
+            return;
+        }
+
         setUploading(true);
         updateHighlights({ uploadError: null });
 
         try {
-            const workflow = buildReportWorkflowData(
-                config.type as ReportDocumentType,
-                {
-                    ...state.stepData,
-                    [REPORT_STEP_IDS.highlights]: data,
-                },
-            );
+            const workflow = workflowDefinition.buildData({
+                ...state.stepData,
+                [REPORT_STEP_IDS.highlights]: data,
+            });
             workflow.details.lastWizardStep = REPORT_STEP_IDS.highlights;
-            const draft = await saveReportDraft(workflow);
+            const draft = await workflowDefinition.saveDraft(workflow);
             const highlight = draft.report_highlights?.[0];
 
             if (!highlight?.id) {
                 throw new Error('Save the highlight before uploading files.');
             }
 
+            const details = state.stepData[
+                REPORT_STEP_IDS.details
+            ] as ReportDetailsData;
+
+            const checkpoint = {
+                ...details,
+                researchId: String(draft.id),
+                serverUpdatedAt: draft.updated_at ?? null,
+                serverDraftVersion: draft.report_detail?.draft_version ?? null,
+            } satisfies ReportDetailsData;
+
             const attachment = await uploadReportHighlightFile(
                 draft.id,
                 highlight.id,
                 file,
             );
-            const details = state.stepData[
-                REPORT_STEP_IDS.details
-            ] as ReportDetailsData;
-
             setWorkflowStepData(REPORT_STEP_IDS.details, {
-                ...details,
-                researchId: String(draft.id),
-                serverUpdatedAt: draft.updated_at ?? null,
-                serverDraftVersion: draft.report_detail?.draft_version ?? null,
-            } satisfies ReportDetailsData);
+                ...checkpoint,
+                serverUpdatedAt:
+                    attachment.draftUpdatedAt ?? checkpoint.serverUpdatedAt,
+                serverDraftVersion:
+                    attachment.draftVersion ?? checkpoint.serverDraftVersion,
+            });
             setStepData({
                 ...data,
                 highlightId: String(highlight.id),
@@ -135,6 +171,12 @@ export default function ReportHighlightsStep(props: UploadWizardStepProps) {
     };
 
     const removeSupportingFile = async (fileId: string) => {
+        if (writePARSupportingFile) {
+            await writePARFile({ removeId: fileId });
+
+            return;
+        }
+
         const details = state.stepData[
             REPORT_STEP_IDS.details
         ] as ReportDetailsData;
@@ -146,7 +188,19 @@ export default function ReportHighlightsStep(props: UploadWizardStepProps) {
         setUploading(true);
 
         try {
-            await removeReportFile(details.researchId, fileId);
+            const checkpoint = await removeReportFile(
+                details.researchId,
+                fileId,
+            );
+
+            if (checkpoint) {
+                setWorkflowStepData(REPORT_STEP_IDS.details, {
+                    ...details,
+                    serverUpdatedAt: checkpoint.draft_updated_at,
+                    serverDraftVersion: checkpoint.draft_version,
+                } satisfies ReportDetailsData);
+            }
+
             updateHighlights({
                 supportingFiles: data.supportingFiles.filter(
                     (file) => file.id !== fileId,
@@ -174,6 +228,7 @@ export default function ReportHighlightsStep(props: UploadWizardStepProps) {
             tone="green"
         >
             <div className="space-y-5">
+                {additionalContent}
                 <label className="block">
                     <span className="text-sm font-semibold text-[#344054]">
                         Highlight Title
@@ -232,6 +287,7 @@ export default function ReportHighlightsStep(props: UploadWizardStepProps) {
                             : undefined
                     }
                     onFileSelect={addSupportingFile}
+                    disabled={Boolean(writePARSupportingFile) && uploading}
                 />
                 <p className="-mt-3 text-xs text-[#6a7282]">
                     Up to 5 files, maximum {supportingFileMaxMb} MB each. Every
@@ -301,7 +357,7 @@ export default function ReportHighlightsStep(props: UploadWizardStepProps) {
                         <div className="space-y-1">
                             {data.supportingFiles.map((file) => (
                                 <div
-                                    key={`${file.name}-${file.size}`}
+                                    key={file.id}
                                     className="flex items-center justify-between gap-3 text-xs text-[#6a7282]"
                                 >
                                     <span>{file.name}</span>

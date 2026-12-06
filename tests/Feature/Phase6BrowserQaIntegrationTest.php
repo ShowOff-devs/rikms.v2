@@ -1,6 +1,7 @@
 <?php
 
 use App\Models\Agency;
+use App\Models\Permission;
 use App\Models\Research;
 use App\Models\Role;
 use App\Models\User;
@@ -68,7 +69,13 @@ test('agency active detail endpoint hides archived research after browser QA fin
         'status' => 'active',
     ]);
     $agencyAdmin = createPhase6User('agency_admin', $agency);
-    $research = createPhase6Research($agency, $agencyAdmin, 'submitted');
+    $permission = Permission::firstOrCreate(['slug' => 'archive.manage'], [
+        'name' => 'Manage archive',
+        'display_name' => 'Manage archive',
+        'module' => 'archive',
+    ]);
+    createPhase6Role('agency_admin')->permissions()->syncWithoutDetaching([$permission->id]);
+    $research = createPhase6Research($agency, $agencyAdmin);
 
     $this->actingAs($agencyAdmin)
         ->postJson("/api/agency/research/{$research->id}/archive", [
@@ -99,7 +106,8 @@ test('ai review and apply endpoints are protected and validate missing mongo res
     $agencyAdmin = createPhase6User('agency_admin', $agency);
     $otherAdmin = createPhase6User('agency_admin', $otherAgency);
     $superAdmin = createPhase6User('super_admin');
-    $research = createPhase6Research($agency, $agencyAdmin, 'submitted');
+    $research = createPhase6Research($agency, $agencyAdmin);
+    testRestrictedMainPdf($research);
     $otherResearch = createPhase6Research($otherAgency, $otherAdmin, 'submitted');
 
     $this->actingAs($agencyAdmin)
@@ -118,6 +126,7 @@ test('ai review and apply endpoints are protected and validate missing mongo res
     $this->actingAs($agencyAdmin)
         ->postJson("/api/agency/research/{$research->id}/ai-results/missing-result/apply", [
             'fields' => ['title'],
+            'expected_updated_at' => $research->fresh()->updated_at->toISOString(),
         ])
         ->assertNotFound();
 

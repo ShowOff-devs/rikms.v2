@@ -48,6 +48,27 @@ class Notification extends Model
             ->whereNotNull('hidden_at'));
     }
 
+    public function scopeForAgencyInbox(Builder $query, User $user): Builder
+    {
+        return $query->where(function (Builder $query) use ($user): void {
+            $query->where('user_id', $user->id)
+                ->orWhere(function (Builder $query) use ($user): void {
+                    $query->whereNull('user_id')
+                        ->where('agency_id', $user->agency_id)
+                        // Recipient-only events can have a null recipient on legacy rows.
+                        ->whereNotIn('type', [
+                            'access_request.submitted',
+                            'access_request.approved',
+                            'access_request.denied',
+                            'agency_access_request.approved',
+                            'agency_access_request.denied',
+                            'research.created',
+                            'security.password_changed',
+                        ]);
+                });
+        })->visibleTo($user->id);
+    }
+
     public function scopeReadBy(Builder $query, int $userId): Builder
     {
         return $query->where(function (Builder $query) use ($userId): void {

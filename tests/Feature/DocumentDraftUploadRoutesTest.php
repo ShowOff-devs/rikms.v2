@@ -99,7 +99,7 @@ test('saved PAR data persists and resumes by research id after refresh', functio
     $agency = documentDraftRouteAgency('par-refresh');
     $user = documentDraftRouteUser($agency);
     $created = $this->actingAs($user)
-        ->postJson('/api/agency/research', [
+        ->postJson('/api/agency/research/reports/project-accomplishment', [
             'title' => 'Persisted PAR draft',
             'abstract' => 'Persisted description after refresh.',
             'category' => 'Project Accomplishment Report',

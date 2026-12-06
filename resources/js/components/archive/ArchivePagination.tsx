@@ -24,7 +24,12 @@ export function ArchivePagination({
     onPageChange,
     onRowsPerPageChange,
 }: ArchivePaginationProps) {
-    const pages = Array.from({ length: totalPages }, (_, index) => index + 1);
+    const first = Math.max(1, currentPage - 2);
+    const last = Math.min(totalPages, currentPage + 2);
+    const pages = Array.from(
+        { length: last - first + 1 },
+        (_, index) => first + index,
+    );
 
     return (
         <div className="flex min-h-[61px] flex-col gap-3 border-t border-[#f3f4f6] px-4 py-3 text-xs text-[#6a7282] sm:flex-row sm:items-center sm:justify-between lg:px-6">
@@ -50,6 +55,9 @@ export function ArchivePagination({
             </div>
 
             <div className="flex items-center gap-1">
+                <span className="sr-only">
+                    Page {currentPage} of {totalPages}
+                </span>
                 <button
                     type="button"
                     disabled={currentPage === 1}

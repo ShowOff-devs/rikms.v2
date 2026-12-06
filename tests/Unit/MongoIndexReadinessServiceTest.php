@@ -27,10 +27,10 @@ test('mongo index readiness creates every missing required index', function () {
     $after = $service->inspect(true);
 
     expect($before['ready'])->toBeFalse()
-        ->and($before['missing'])->toHaveCount(6)
+        ->and($before['missing'])->toHaveCount(9)
         ->and($after['ready'])->toBeTrue()
-        ->and($after['created'])->toHaveCount(6)
-        ->and($service->created)->toHaveCount(6);
+        ->and($after['created'])->toHaveCount(9)
+        ->and($service->created)->toHaveCount(9);
 });
 
 test('mongo index readiness fails closed on a conflicting index definition', function () {

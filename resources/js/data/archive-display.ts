@@ -10,10 +10,11 @@ export const archiveDocumentTypeLabels: Record<
     'research-study': 'Research Study',
     'terminal-report': 'Terminal Report',
     'project-accomplishment': 'Project Accomplishment',
+    unclassified: 'Unclassified',
 };
 
 export const archiveActivityLabels: Record<ArchiveActivityType, string> = {
     'research-archived': 'Research archived',
     'research-restored': 'Research restored',
-    'research-permanently-deleted': 'Research permanently deleted',
+    'research-deleted': 'Research removed from archive',
 };

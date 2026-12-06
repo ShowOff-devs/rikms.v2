@@ -10,6 +10,7 @@ use App\Models\Role;
 use App\Models\User;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
+use App\Support\UserName;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -116,13 +117,10 @@ class AdminAgencyAdminUserController extends Controller
 
         $user = DB::transaction(function () use ($request, $validated): User {
             Agency::query()->whereKey($validated['agency_id'])->whereNull('archived_at')->where('status', 'active')->lockForUpdate()->firstOrFail();
-            [$firstName, $lastName] = $this->splitName($validated['full_name']);
             $role = $this->agencyAdminRole();
             $user = User::query()->create([
                 'agency_id' => $validated['agency_id'],
-                'first_name' => $firstName,
-                'last_name' => $lastName,
-                'name' => trim($validated['full_name']),
+                ...UserName::attributes($validated['full_name']),
                 'email' => str($validated['email'])->lower()->toString(),
                 'password' => Hash::make($validated['temporary_password'] ?? Str::random(24)),
                 'role' => 'agency_admin',
@@ -183,14 +181,11 @@ class AdminAgencyAdminUserController extends Controller
         $user = DB::transaction(function () use ($request, $validated, $user): User {
             Agency::query()->whereKey($validated['agency_id'])->whereNull('archived_at')->where('status', 'active')->lockForUpdate()->firstOrFail();
             $user = User::query()->lockForUpdate()->findOrFail($user->id);
-            $oldValues = $user->only(['agency_id', 'name', 'email', 'status']);
-            [$firstName, $lastName] = $this->splitName($validated['full_name']);
+            $oldValues = $user->only(['agency_id', 'name', 'first_name', 'last_name', 'email', 'status']);
 
             $user->forceFill([
                 'agency_id' => $validated['agency_id'],
-                'first_name' => $firstName,
-                'last_name' => $lastName,
-                'name' => trim($validated['full_name']),
+                ...UserName::attributes($validated['full_name']),
                 'email' => str($validated['email'])->lower()->toString(),
                 'role' => 'agency_admin',
                 'status' => $validated['status'],
@@ -203,9 +198,7 @@ class AdminAgencyAdminUserController extends Controller
                 ],
             ]);
 
-            AuditLogger::record($request, 'agency_admin_user.updated', $user, $oldValues, $user->only([
-                'agency_id', 'name', 'email', 'status',
-            ]));
+            AuditLogger::record($request, 'agency_admin_user.updated', $user, $oldValues, $user->only(array_keys($oldValues)));
 
             return $user;
         });
@@ -344,19 +337,6 @@ class AdminAgencyAdminUserController extends Controller
             ->whereNull('deleted_at')
             ->whereNull('archived_at')
             ->where('status', 'active');
-    }
-
-    /**
-     * @return array{0: string|null, 1: string|null}
-     */
-    private function splitName(string $fullName): array
-    {
-        $parts = preg_split('/\s+/', trim($fullName)) ?: [];
-
-        return [
-            $parts[0] ?? null,
-            count($parts) > 1 ? implode(' ', array_slice($parts, 1)) : null,
-        ];
     }
 
     private function abortUnlessAgencyAdmin(User $user): void

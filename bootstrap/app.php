@@ -37,6 +37,12 @@ return Application::configure(basePath: dirname(__DIR__))
 
         $middleware->statefulApi();
 
+        // Browser CSP reporting requests cannot include Laravel's CSRF token.
+        // Keep this exception limited to the unauthenticated, rate-limited collector.
+        $middleware->validateCsrfTokens(except: [
+            'api/security/csp-reports',
+        ]);
+
         $middleware->encryptCookies(except: ['appearance', 'sidebar_state']);
 
         $middleware->alias([

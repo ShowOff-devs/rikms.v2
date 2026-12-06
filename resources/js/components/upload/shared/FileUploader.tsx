@@ -10,6 +10,9 @@ type FileUploaderProps = {
     error?: string;
     validationField?: string;
     errorId?: string;
+    disabled?: boolean;
+    buttonLabel?: string;
+    showPicker?: boolean;
     onFileSelect: (file: File) => void;
 };
 
@@ -20,6 +23,9 @@ export default function FileUploader({
     error,
     validationField,
     errorId,
+    disabled = false,
+    buttonLabel = 'Browse File',
+    showPicker = true,
     onFileSelect,
 }: FileUploaderProps) {
     const inputRef = useRef<HTMLInputElement>(null);
@@ -27,7 +33,7 @@ export default function FileUploader({
     const handleFiles = (files: FileList | null) => {
         const file = files?.item(0);
 
-        if (file) {
+        if (file && !disabled && showPicker) {
             onFileSelect(file);
         }
     };
@@ -53,7 +59,11 @@ export default function FileUploader({
                 type="file"
                 className="hidden"
                 accept={accept}
-                onChange={(event) => handleFiles(event.target.files)}
+                disabled={disabled}
+                onChange={(event) => {
+                    handleFiles(event.currentTarget.files);
+                    event.currentTarget.value = '';
+                }}
             />
             <div className="flex size-14 items-center justify-center rounded-[14px] bg-[#e5e7eb] text-[#1e3a8a]">
                 <Upload className="size-7" />
@@ -61,15 +71,18 @@ export default function FileUploader({
             <p className="mt-4 text-sm font-semibold text-[#344054]">
                 {fileName ?? 'Drag & drop your document here'}
             </p>
-            <p className="mt-1 text-xs text-[#99a1af]">or</p>
-            <Button
-                type="button"
-                className="mt-4 h-10 rounded-[14px] bg-[#1e3a8a] px-5 text-white hover:bg-[#172f70]"
-                onClick={() => inputRef.current?.click()}
-            >
-                <Upload className="size-4" />
-                Browse File
-            </Button>
+            {showPicker && <p className="mt-1 text-xs text-[#99a1af]">or</p>}
+            {showPicker && (
+                <Button
+                    type="button"
+                    disabled={disabled}
+                    className="mt-4 h-10 rounded-[14px] bg-[#1e3a8a] px-5 text-white hover:bg-[#172f70]"
+                    onClick={() => inputRef.current?.click()}
+                >
+                    <Upload className="size-4" />
+                    {buttonLabel}
+                </Button>
+            )}
             <p className="mt-5 text-xs text-[#99a1af]">{helperText}</p>
             {error ? (
                 <p

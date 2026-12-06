@@ -1,9 +1,14 @@
 import { Building2, Trash2, Upload } from 'lucide-react';
 import { useRef } from 'react';
+import {
+    agencyImageRequirements,
+    useAgencyImageLimits,
+} from '@/lib/upload/upload-limits';
 import type { AgencyLogoState } from '@/types/agency-profile';
 
 type AgencyLogoSectionProps = {
     logoState: AgencyLogoState;
+    isSaving: boolean;
     onLogoSelected: (file: File) => void;
     onRemoveLogo: () => void;
 };
@@ -13,10 +18,12 @@ const acceptedLogoTypes =
 
 export function AgencyLogoSection({
     logoState,
+    isSaving,
     onLogoSelected,
     onRemoveLogo,
 }: AgencyLogoSectionProps) {
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const imageLimits = useAgencyImageLimits();
     const visibleLogoUrl = logoState.logoPreviewUrl ?? logoState.logoUrl;
 
     return (
@@ -59,6 +66,7 @@ export function AgencyLogoSection({
                         />
                         <button
                             type="button"
+                            disabled={isSaving}
                             onClick={() => fileInputRef.current?.click()}
                             className="inline-flex h-9 items-center gap-2 rounded-[10px] bg-[#1e3a8a] px-4 text-sm leading-5 font-medium text-white hover:bg-[#172f73]"
                         >
@@ -67,6 +75,7 @@ export function AgencyLogoSection({
                         </button>
                         <button
                             type="button"
+                            disabled={isSaving}
                             onClick={onRemoveLogo}
                             className="inline-flex h-[38px] items-center gap-2 rounded-[10px] border border-[#ffc9c9] bg-[#fef2f2] px-4 text-sm leading-5 font-medium text-[#e7000b] hover:bg-[#ffe2e2]"
                         >
@@ -76,12 +85,7 @@ export function AgencyLogoSection({
                     </div>
 
                     <div className="mt-3 space-y-0.5 text-xs leading-4 text-[#99a1af]">
-                        <p>
-                            Accepted formats:{' '}
-                            <span className="font-medium text-[#6a7282]">
-                                PNG, JPG, WebP
-                            </span>
-                        </p>
+                        <p>{agencyImageRequirements(imageLimits)}</p>
                         <p>
                             Recommended size:{' '}
                             <span className="font-medium text-[#6a7282]">
@@ -89,6 +93,15 @@ export function AgencyLogoSection({
                             </span>
                         </p>
                     </div>
+
+                    {logoState.logoUploadStatus === 'uploading' ? (
+                        <p
+                            role="status"
+                            className="mt-2 text-sm text-[#4a5565]"
+                        >
+                            Uploading and checking the logo…
+                        </p>
+                    ) : null}
 
                     {logoState.error ? (
                         <p className="mt-2 text-xs leading-4 font-medium text-[#e7000b]">

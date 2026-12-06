@@ -2,7 +2,6 @@ import {
     AlertTriangle,
     BarChart3,
     ClipboardCheck,
-    Download,
     FileCheck2,
     FileText,
     FolderOpen,
@@ -13,6 +12,8 @@ import {
     WalletCards,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { ExportReportDialog } from '@/components/analytics/ExportReportDialog';
+import { PARMonitoringAnalyticsPanel } from '@/components/analytics/PARMonitoringAnalyticsPanel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -24,12 +25,14 @@ import {
 } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import {
+    countActiveProjectReportFilters,
     exportAgencyProjectReportAnalytics,
     getProjectReportOverview,
     getProjectReportRecords,
     projectReportAnalyticsPath,
     projectReportDetailPath,
     projectReportStateFromSearch,
+    updateProjectReportFilter,
 } from '@/lib/analytics/project-report-analytics-service';
 import type {
     AccomplishmentClassification,
@@ -42,6 +45,7 @@ import type {
     ProjectReportStatusAnalytics,
     ProjectReportSummary,
     ProjectReportWorkflowStatus,
+    PARMonitoringAnalytics,
     ReportCompletenessClassification,
 } from '@/types/project-report-analytics';
 
@@ -62,6 +66,7 @@ const workflowStatusOptions: ProjectReportWorkflowStatus[] = [
     'approved',
     'rejected',
     'published',
+    'archived',
 ];
 
 const completenessOptions: ReportCompletenessClassification[] = [
@@ -99,12 +104,16 @@ const initialFilters: ProjectReportAnalyticsFilters = {
     funding_source: '',
     date_from: '',
     date_to: '',
+    period_date_from: '',
+    period_date_to: '',
+    count_mode: 'versions',
 };
 
 type ProjectReportAnalyticsState = {
     summary: ProjectReportSummary;
     status: ProjectReportStatusAnalytics;
     budget: ProjectReportBudgetAnalytics;
+    monitoring: PARMonitoringAnalytics;
 };
 
 type ProjectReportRecordsState = {
@@ -112,7 +121,13 @@ type ProjectReportRecordsState = {
     pagination: ApiPagination;
 };
 
-export function ProjectReportAnalyticsSection() {
+export function ProjectReportAnalyticsSection({
+    isExportOpen,
+    onExportOpenChange,
+}: {
+    isExportOpen: boolean;
+    onExportOpenChange: (open: boolean) => void;
+}) {
     const initialUrlState = useMemo(
         () =>
             projectReportStateFromSearch(
@@ -141,9 +156,7 @@ export function ProjectReportAnalyticsSection() {
     const [recordsError, setRecordsError] = useState('');
     const [reloadToken, setReloadToken] = useState(0);
     const [recordsReloadToken, setRecordsReloadToken] = useState(0);
-    const [exportingFormat, setExportingFormat] = useState<
-        'pdf' | 'csv' | null
-    >(null);
+    const [isExporting, setIsExporting] = useState(false);
     const [exportMessage, setExportMessage] = useState('');
 
     useEffect(() => {
@@ -251,13 +264,7 @@ export function ProjectReportAnalyticsSection() {
         };
     }, [filters, page, recordsReloadToken]);
 
-    const activeFilterCount = useMemo(
-        () =>
-            Object.values(filters).filter(
-                (value) => value && value !== allValue,
-            ).length,
-        [filters],
-    );
+    const activeFilterCount = countActiveProjectReportFilters(filters);
 
     const hasReports = (analytics?.summary.total_reports ?? 0) > 0;
 
@@ -270,29 +277,7 @@ export function ProjectReportAnalyticsSection() {
         setError('');
         setRecordsError('');
         setPage(1);
-        setFilters((current) => {
-            const next = { ...current, [key]: value };
-
-            if (
-                key === 'date_from' &&
-                value &&
-                current.date_to &&
-                current.date_to < value
-            ) {
-                next.date_to = '';
-            }
-
-            if (
-                key === 'date_to' &&
-                value &&
-                current.date_from &&
-                value < current.date_from
-            ) {
-                next.date_from = '';
-            }
-
-            return next;
-        });
+        setFilters((current) => updateProjectReportFilter(current, key, value));
     };
 
     const clearFilters = () => {
@@ -300,7 +285,7 @@ export function ProjectReportAnalyticsSection() {
         setIsRecordsLoading(true);
         setError('');
         setRecordsError('');
-        setFilters(initialFilters);
+        setFilters({ ...initialFilters });
         setPublicationYearDraft('');
         setFundingSourceDraft('');
         setPage(1);
@@ -324,8 +309,8 @@ export function ProjectReportAnalyticsSection() {
         setRecordsReloadToken((current) => current + 1);
     };
 
-    const exportReport = async (format: 'pdf' | 'csv') => {
-        setExportingFormat(format);
+    const exportReport = async (format: 'pdf' | 'csv' | 'xlsx') => {
+        setIsExporting(true);
         setExportMessage('');
 
         try {
@@ -334,12 +319,15 @@ export function ProjectReportAnalyticsSection() {
                 format,
             );
             setExportMessage(`${result.fileName} is ready.`);
-        } catch {
+        } catch (error) {
             setExportMessage(
-                'Project report analytics could not be exported. Please try again.',
+                error instanceof Error
+                    ? error.message
+                    : 'Project report analytics could not be exported. Please try again.',
             );
         } finally {
-            setExportingFormat(null);
+            setIsExporting(false);
+            onExportOpenChange(false);
         }
     };
 
@@ -364,36 +352,25 @@ export function ProjectReportAnalyticsSection() {
                     accomplishment, and budget utilization across all available
                     Terminal Reports and Project Accomplishment Reports.
                 </p>
-                <div className="mt-4 flex flex-wrap gap-2">
-                    <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => exportReport('pdf')}
-                        disabled={exportingFormat !== null}
-                    >
-                        <Download className="size-4" />
-                        {exportingFormat === 'pdf'
-                            ? 'Exporting PDF...'
-                            : 'Export PDF'}
-                    </Button>
-                    <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => exportReport('csv')}
-                        disabled={exportingFormat !== null}
-                    >
-                        <Download className="size-4" />
-                        {exportingFormat === 'csv'
-                            ? 'Exporting CSV...'
-                            : 'Export CSV'}
-                    </Button>
-                </div>
                 {exportMessage ? (
                     <p className="mt-2 text-xs text-[#4a5565]" role="status">
                         {exportMessage}
                     </p>
                 ) : null}
             </div>
+
+            <ExportReportDialog
+                open={isExportOpen}
+                report="project-reports"
+                filters={filters}
+                isExporting={isExporting}
+                onOpenChange={(open) => {
+                    if (!isExporting) {
+                        onExportOpenChange(open);
+                    }
+                }}
+                onConfirm={exportReport}
+            />
 
             <ProjectReportFilters
                 filters={filters}
@@ -457,6 +434,10 @@ export function ProjectReportAnalyticsSection() {
                         />
                         <BudgetAnalyticsPanel budget={analytics.budget} />
                     </section>
+
+                    <PARMonitoringAnalyticsPanel
+                        monitoring={analytics.monitoring}
+                    />
 
                     {isRecordsLoading ? (
                         <Skeleton className="h-[420px] rounded-[14px]" />
@@ -523,7 +504,7 @@ function ProjectReportFilters({
                 />
                 <FilterInput
                     id="publication_year"
-                    label="Publication Year"
+                    label="Reporting Year"
                     type="number"
                     min="1900"
                     max="2100"
@@ -602,6 +583,44 @@ function ProjectReportFilters({
                     value={filters.date_to ?? ''}
                     onChange={(value) => onFilterChange('date_to', value)}
                 />
+                <FilterInput
+                    id="project_id"
+                    label="Project ID"
+                    type="number"
+                    value={filters.project_id ?? ''}
+                    onChange={(value) => onFilterChange('project_id', value)}
+                />
+                <FilterInput
+                    id="period_date_from"
+                    label="Reporting Period From"
+                    type="date"
+                    value={filters.period_date_from ?? ''}
+                    onChange={(value) =>
+                        onFilterChange('period_date_from', value)
+                    }
+                />
+                <FilterInput
+                    id="period_date_to"
+                    label="Reporting Period To"
+                    type="date"
+                    value={filters.period_date_to ?? ''}
+                    onChange={(value) =>
+                        onFilterChange('period_date_to', value)
+                    }
+                />
+                <FilterSelect
+                    id="count_mode"
+                    label="Headline Count Basis"
+                    placeholder="Research versions"
+                    value={filters.count_mode ?? 'versions'}
+                    options={['versions', 'logical']}
+                    format={(value) =>
+                        value === 'logical'
+                            ? 'Logical report series'
+                            : 'Research versions'
+                    }
+                    onChange={(value) => onFilterChange('count_mode', value)}
+                />
             </div>
 
             <div className="mt-4 flex flex-col gap-3 border-t border-[#f3f4f6] pt-4 sm:flex-row sm:items-center sm:justify-between">
@@ -620,6 +639,10 @@ function ProjectReportFilters({
                     Reset filters
                 </button>
             </div>
+            <p className="mt-3 text-xs text-[#6a7282]">
+                The headline count can group records by report series. Charts,
+                budget totals, and exports use matching report records.
+            </p>
         </section>
     );
 }
@@ -709,8 +732,13 @@ function ProjectReportSummaryCards({
     const cards = [
         {
             id: 'total',
-            label: 'Total Reports',
-            value: formatNumber(summary.total_reports),
+            label:
+                summary.count_mode === 'logical'
+                    ? 'Logical Reports'
+                    : 'Research Versions',
+            value: formatNumber(
+                summary.counted_reports ?? summary.total_reports,
+            ),
             icon: FileText,
             tone: 'bg-[#eff6ff] text-[#1e3a8a]',
         },
@@ -772,7 +800,7 @@ function ProjectReportSummaryCards({
         },
         {
             id: 'remaining',
-            label: 'Remaining Balance',
+            label: 'Remaining Balance (Comparable Reports)',
             value: formatCurrency(summary.total_remaining_balance),
             icon: Landmark,
             tone:
@@ -782,7 +810,7 @@ function ProjectReportSummaryCards({
         },
         {
             id: 'utilization',
-            label: 'Overall Budget Utilization',
+            label: 'Budget Utilization (Comparable Reports)',
             value: formatPercentage(summary.overall_utilization_percentage),
             icon: PieChart,
             tone: 'bg-[#fff7ed] text-[#f97316]',
@@ -817,7 +845,7 @@ function ProjectReportSummaryCards({
     );
 }
 
-function DistributionChart({
+export function DistributionChart({
     title,
     description,
     data,
@@ -833,7 +861,6 @@ function DistributionChart({
     tone: 'blue' | 'green' | 'violet';
 }) {
     const total = data.reduce((sum, item) => sum + item.count, 0);
-    const max = Math.max(...data.map((item) => item.count), 0);
     const barClass = {
         blue: 'bg-[#2563eb]',
         green: 'bg-[#009966]',
@@ -858,7 +885,10 @@ function DistributionChart({
                         .join(', ')}`}
                 >
                     {data.map((item) => {
-                        const width = max > 0 ? (item.count / max) * 100 : 0;
+                        const width = Math.min(
+                            100,
+                            Math.max(0, item.percentage ?? 0),
+                        );
 
                         return (
                             <div key={item.key} className="space-y-2">
@@ -878,7 +908,7 @@ function DistributionChart({
                                     <div
                                         className={`h-full rounded-full ${barClass}`}
                                         style={{
-                                            width: `${Math.max(width, 4)}%`,
+                                            width: `${width}%`,
                                         }}
                                     />
                                 </div>
@@ -900,13 +930,15 @@ function BudgetAnalyticsPanel({
     const allotted = parseDecimal(totals.allotted_budget);
     const utilized = parseDecimal(totals.utilized_amount);
     const maxAmount = Math.max(Math.abs(allotted), Math.abs(utilized), 0);
-    const hasOverutilization = utilized > allotted;
+    const hasOverutilization =
+        totals.remaining_balance !== null &&
+        parseDecimal(totals.remaining_balance) < 0;
 
     return (
         <article className="rounded-[14px] border border-[#e5e7eb] bg-white p-6 shadow-[0px_1px_3px_0px_rgba(0,0,0,0.08),0px_1px_2px_0px_rgba(0,0,0,0.06)]">
             <ChartHeading
                 title="Budget Analytics"
-                description="Aggregate financial values from persisted report metrics."
+                description="Totals include reported amounts. Balance and utilization use only reports with both an allotted and a utilized amount."
             />
 
             {hasOverutilization ? (
@@ -945,6 +977,10 @@ function BudgetAnalyticsPanel({
                     value={formatPercentage(totals.utilization_percentage)}
                 />
                 <BudgetStat
+                    label="Reports With Comparable Budget Data"
+                    value={formatNumber(totals.reports_with_comparable_budget)}
+                />
+                <BudgetStat
                     label="Reports Missing Financial Data"
                     value={formatNumber(totals.reports_without_financial_data)}
                 />
@@ -959,13 +995,13 @@ function BudgetAnalyticsPanel({
             >
                 <BudgetBar
                     label="Allotted"
-                    amount={allotted}
+                    amount={totals.allotted_budget}
                     maxAmount={maxAmount}
                     color="bg-[#1e3a8a]"
                 />
                 <BudgetBar
                     label="Utilized"
-                    amount={utilized}
+                    amount={totals.utilized_amount}
                     maxAmount={maxAmount}
                     color={hasOverutilization ? 'bg-[#dc2626]' : 'bg-[#009966]'}
                 />
@@ -992,25 +1028,26 @@ function BudgetBar({
     color,
 }: {
     label: string;
-    amount: number;
+    amount: string | null;
     maxAmount: number;
     color: string;
 }) {
-    const width = maxAmount > 0 ? (Math.abs(amount) / maxAmount) * 100 : 0;
+    const width =
+        maxAmount > 0 ? (Math.abs(parseDecimal(amount)) / maxAmount) * 100 : 0;
 
     return (
         <div className="space-y-2">
             <div className="flex items-center justify-between gap-3 text-sm">
                 <span className="font-medium text-[#1e2939]">{label}</span>
                 <span className="text-xs font-semibold text-[#4a5565]">
-                    {formatCurrency(String(amount.toFixed(2)))}
+                    {formatCurrency(amount)}
                 </span>
             </div>
             <div className="h-3 overflow-hidden rounded-full bg-[#edf2f7]">
                 <div
                     className={`h-full rounded-full ${color}`}
                     style={{
-                        width: `${Math.max(width, amount === 0 ? 0 : 4)}%`,
+                        width: `${width}%`,
                     }}
                 />
             </div>
@@ -1183,16 +1220,23 @@ function ProjectReportRecordsTable({
                                             />
                                         </td>
                                         <td className="px-6 py-4 text-right">
-                                            <a
-                                                href={projectReportDetailPath(
-                                                    `/agency/analytics/project-reports/${record.research_id}`,
-                                                    returnPath,
-                                                )}
-                                                className="inline-flex h-8 items-center gap-2 rounded-[8px] border border-[#e5e7eb] bg-white px-3 text-xs font-medium text-[#1e3a8a] hover:bg-[#f9fafb]"
-                                            >
-                                                <FolderOpen className="size-3.5" />
-                                                View Analytics
-                                            </a>
+                                            {record.workflow_status ===
+                                            'archived' ? (
+                                                <span className="text-xs text-[#6a7282]">
+                                                    Detail unavailable
+                                                </span>
+                                            ) : (
+                                                <a
+                                                    href={projectReportDetailPath(
+                                                        `/agency/analytics/project-reports/${record.research_id}`,
+                                                        returnPath,
+                                                    )}
+                                                    className="inline-flex h-8 items-center gap-2 rounded-[8px] border border-[#e5e7eb] bg-white px-3 text-xs font-medium text-[#1e3a8a] hover:bg-[#f9fafb]"
+                                                >
+                                                    <FolderOpen className="size-3.5" />
+                                                    View Analytics
+                                                </a>
+                                            )}
                                         </td>
                                     </tr>
                                 );
@@ -1403,6 +1447,10 @@ function parseDecimal(value: string | null | undefined) {
 }
 
 function formatCurrency(value: string | null | undefined) {
+    if (value === null || value === undefined || value.trim() === '') {
+        return 'Not reported';
+    }
+
     const amount = parseDecimal(value);
     const formatted = new Intl.NumberFormat('en-PH', {
         style: 'currency',

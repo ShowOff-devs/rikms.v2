@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification as NotificationFacade;
 use Illuminate\Support\Facades\Storage;
@@ -82,24 +83,34 @@ test('agency profile settings and analytics endpoints are database backed', func
         ->assertOk()
         ->assertJsonPath('data.shortName', 'UAPA');
 
+    $user->update(['notification_preferences' => ['browserNotifications' => true]]);
+
     $this->actingAs($user)
         ->getJson('/api/agency/settings')
         ->assertOk()
-        ->assertJsonPath('data.account.emailAddress', $user->email);
+        ->assertJsonPath('data.account.emailAddress', $user->email)
+        ->assertJsonMissingPath('data.notifications.browserNotifications');
+
+    $preferences = [
+        'notifyNewAccessRequests' => true,
+        'notifyRequestApprovalsDenials' => true,
+        'notifyNewResearchUploads' => false,
+        'weeklyDigest' => true,
+        'monthlyAnalyticsReport' => false,
+    ];
 
     $this->actingAs($user)
-        ->patchJson('/api/agency/settings/notifications', [
-            'notifyNewAccessRequests' => true,
-            'notifyRequestApprovalsDenials' => true,
-            'notifyNewResearchUploads' => false,
-            'browserNotifications' => false,
-            'weeklyDigest' => true,
-            'monthlyAnalyticsReport' => false,
-        ])
+        ->patchJson('/api/agency/settings/notifications', $preferences)
         ->assertOk()
-        ->assertJsonPath('data.notifyNewResearchUploads', false);
+        ->assertJsonPath('data.notifyNewResearchUploads', false)
+        ->assertJsonMissingPath('data.browserNotifications');
 
-    expect($user->fresh()->notification_preferences['notifyNewResearchUploads'])->toBeFalse();
+    $this->patchJson('/api/agency/settings/notifications', $preferences + ['browserNotifications' => false])
+        ->assertOk()->assertJsonMissingPath('data.browserNotifications');
+    $this->patchJson('/api/agency/settings/notifications', $preferences + ['browserNotifications' => true])
+        ->assertUnprocessable()->assertJsonValidationErrors('browserNotifications');
+
+    expect($user->fresh()->notification_preferences)->toEqual($preferences);
     $notificationAudit = AuditLog::query()->where('event', 'agency.notification_settings.updated')->first();
     expect($notificationAudit)->not->toBeNull()
         ->and($notificationAudit->old_values)->toBeArray()
@@ -167,6 +178,8 @@ test('agency profile settings and analytics endpoints are database backed', func
 });
 
 test('agency notifications support scoped server pagination search and category filters', function () {
+    $this->freezeTime();
+
     $agency = agencyPortalApiAgency();
     $user = agencyPortalApiUser($agency);
     $otherAgency = agencyPortalApiAgency();
@@ -196,6 +209,8 @@ test('agency notifications support scoped server pagination search and category 
         ->getJson('/api/agency/notifications?per_page=5&page=2')
         ->assertOk()
         ->assertJsonCount(5, 'data')
+        ->assertJsonPath('data.0.title', 'Needle notification')
+        ->assertJsonPath('data.4.title', 'Notification 4')
         ->assertJsonPath('meta.pagination.current_page', 2)
         ->assertJsonPath('meta.pagination.per_page', 5)
         ->assertJsonPath('meta.pagination.total', 13)
@@ -265,14 +280,14 @@ test('agency logo upload rejects invalid and oversized files', function () {
         ->post('/api/agency/profile/logo', [
             'logo' => UploadedFile::fake()->create('agency-logo.pdf', 12, 'application/pdf'),
         ], ['Accept' => 'application/json'])
-        ->assertUnprocessable()
+        ->assertStatus(415)
         ->assertJsonValidationErrors('logo');
 
     $this->actingAs($user)
         ->post('/api/agency/profile/logo', [
             'logo' => UploadedFile::fake()->image('huge-logo.png', 512, 512)->size(2049),
         ], ['Accept' => 'application/json'])
-        ->assertUnprocessable()
+        ->assertStatus(413)
         ->assertJsonValidationErrors('logo');
 
     expect($agency->fresh()->logo_path)->toBeNull()
@@ -324,10 +339,12 @@ test('agency email change requires password clears verification sends notice and
     $originalVerifiedAt = $user->email_verified_at;
 
     $this->actingAs($user)->patchJson('/api/agency/settings/account', [
-        'fullName' => 'Name Only',
+        'fullName' => 'Name   Only',
         'emailAddress' => $user->email,
-    ])->assertOk();
-    expect($user->fresh()->email_verified_at?->equalTo($originalVerifiedAt))->toBeTrue();
+    ])->assertOk()->assertJsonPath('data.fullName', 'Name Only');
+    expect($user->fresh()->email_verified_at?->equalTo($originalVerifiedAt))->toBeTrue()
+        ->and($user->fresh()->first_name)->toBe('Name')
+        ->and($user->fresh()->last_name)->toBe('Only');
 
     $this->actingAs($user)->patchJson('/api/agency/settings/account', [
         'fullName' => 'Changed Email',
@@ -352,13 +369,52 @@ test('agency email change requires password clears verification sends notice and
     $this->actingAs($user)->getJson('/api/agency/settings')->assertForbidden();
 });
 
+test('agency account and password updates share a credential request limit', function () {
+    $user = agencyPortalApiUser(agencyPortalApiAgency());
+    $this->actingAs($user);
+
+    foreach (range(1, 5) as $_) {
+        $this->postJson('/api/agency/settings/password', [])->assertUnprocessable();
+    }
+
+    $this->patchJson('/api/agency/settings/account', [
+        'fullName' => 'Throttled Name',
+        'emailAddress' => $user->email,
+    ])->assertTooManyRequests()->assertHeader('Retry-After');
+    $this->postJson('/api/agency/settings/password', [])->assertTooManyRequests();
+    $this->putJson(route('user-password.update'), [])->assertTooManyRequests();
+    $this->patchJson(route('profile.update'), [])->assertTooManyRequests();
+
+    expect($user->fresh()->name)->toBe($user->name);
+    expect(SecurityEvent::query()->where('user_id', $user->id)
+        ->where('event_type', 'credential_operation.rate_limited')->count())->toBe(1);
+});
+
+test('shared profile settings sync agency admin names and direct email changes to the agency portal', function () {
+    $user = agencyPortalApiUser(agencyPortalApiAgency());
+    $this->actingAs($user)->patchJson(route('profile.update'), [
+        'name' => 'Sam',
+        'email' => $user->email,
+    ])->assertRedirect(route('profile.edit'));
+    $this->patchJson(route('profile.update'), [
+        'name' => 'Sam',
+        'email' => 'profile-new-address@example.test',
+    ])->assertUnprocessable()->assertJsonValidationErrors('email');
+
+    $saved = $user->fresh();
+    expect($saved->name)->toBe('Sam')
+        ->and($saved->first_name)->toBe('Sam')
+        ->and($saved->last_name)->toBeNull()
+        ->and($saved->email)->toBe($user->email);
+});
+
 test('agency profile photos reject svg and can be removed safely', function () {
     Storage::fake('public');
     $user = agencyPortalApiUser(agencyPortalApiAgency());
 
     $this->actingAs($user)->post('/api/agency/settings/profile-photo', [
         'photo' => UploadedFile::fake()->create('unsafe.svg', 2, 'image/svg+xml'),
-    ], ['Accept' => 'application/json'])->assertUnprocessable()->assertJsonValidationErrors('photo');
+    ], ['Accept' => 'application/json'])->assertStatus(415)->assertJsonValidationErrors('photo');
     expect(Storage::disk('public')->allFiles('profile-photos'))->toBeEmpty();
 
     $this->actingAs($user)->post('/api/agency/settings/profile-photo', [
@@ -388,6 +444,11 @@ test('password change revokes other sessions and records security activity', fun
         ->and(AuditLog::where('event', 'agency.account.password_changed')->exists())->toBeTrue()
         ->and(SecurityEvent::where('event_type', 'password.changed')->exists())->toBeTrue()
         ->and(Notification::where('type', 'security.password_changed')->exists())->toBeTrue();
+
+    $this->getJson('/api/agency/notifications?category=settings')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.type', 'security.password_changed');
 });
 
 test('agency settings reports confirmed two factor state from fortify fields', function () {
@@ -496,6 +557,7 @@ test('agency notification preferences control access decisions and research uplo
         'access_level' => 'restricted',
     ]);
 
+    testRestrictedMainPdf($research);
     $accessRequest = AccessRequest::create([
         'research_id' => $research->id,
         'agency_id' => $agency->id,
@@ -543,4 +605,66 @@ test('agency notification preferences control access decisions and research uplo
         'user_id' => $subscribedAdmin->id,
         'type' => 'research.created',
     ]);
+
+    $privateNotification = Notification::query()
+        ->where('user_id', $subscribedAdmin->id)
+        ->where('type', 'research.created')
+        ->sole();
+    $sharedNotification = Notification::query()->create([
+        'agency_id' => $agency->id,
+        'type' => 'research.revision_requested',
+        'title' => 'Shared revision notice',
+        'message' => 'Available to agency admins.',
+    ]);
+
+    $this->getJson('/api/agency/notifications')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.id', $sharedNotification->id)
+        ->assertJsonPath('meta.notification_counts.unread', 1);
+    $this->getJson('/api/agency/dashboard')
+        ->assertOk()
+        ->assertJsonPath('data.metrics.unread_notifications', 1);
+    $this->postJson("/api/agency/notifications/{$privateNotification->id}/read")
+        ->assertForbidden();
+    $this->postJson("/api/agency/notifications/{$privateNotification->id}/unread")
+        ->assertForbidden();
+    $this->postJson('/api/agency/notifications/read-all')
+        ->assertOk()
+        ->assertJsonPath('data.updated_count', 1)
+        ->assertJsonPath('data.unread_count', 0);
+
+    $this->actingAs($subscribedAdmin)->getJson('/api/agency/notifications')
+        ->assertOk()
+        ->assertJsonCount(2, 'data')
+        ->assertJsonPath('meta.notification_counts.unread', 2);
+});
+
+test('a failed upload notification write rolls back the research draft', function () {
+    $user = agencyPortalApiUser(agencyPortalApiAgency());
+    $failNotification = true;
+    Event::listen('eloquent.creating: '.Notification::class, function () use (&$failNotification): void {
+        if ($failNotification) {
+            throw new RuntimeException('Notification write failed.');
+        }
+    });
+
+    $payload = [
+        'title' => 'Atomic research draft',
+        'abstract' => 'Notification write failure coverage.',
+        'authors' => ['Agency Tester'],
+        'publication_year' => 2026,
+        'category' => 'Public Governance',
+        'sdgs' => ['SDG 16'],
+        'keywords' => ['notifications'],
+        'access_level' => 'request_required',
+    ];
+
+    $this->actingAs($user)->postJson('/api/agency/research', $payload)->assertServerError();
+    $this->assertDatabaseMissing('research', ['title' => $payload['title']]);
+    $this->assertDatabaseCount('notifications', 0);
+
+    $failNotification = false;
+    $this->postJson('/api/agency/research', $payload)->assertCreated();
+    $this->assertDatabaseCount('notifications', 1);
 });

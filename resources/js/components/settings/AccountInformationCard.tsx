@@ -1,6 +1,10 @@
 import { Camera, Mail, Trash2 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useMemo, useRef } from 'react';
+import {
+    agencyImageRequirements,
+    useAgencyImageLimits,
+} from '@/lib/upload/upload-limits';
 import type { AccountSettings } from '@/types/settings';
 
 type AccountInformationCardProps = {
@@ -41,6 +45,7 @@ export function AccountInformationCard({
     onRemovePhoto,
 }: AccountInformationCardProps) {
     const fileInputRef = useRef<HTMLInputElement | null>(null);
+    const imageLimits = useAgencyImageLimits();
     const visiblePhotoUrl = profilePhotoPreviewUrl ?? account.profilePhotoUrl;
     const initials = useMemo(
         () =>
@@ -104,6 +109,7 @@ export function AccountInformationCard({
                     <button
                         type="button"
                         data-field="profilePhoto"
+                        disabled={isSavingPhoto}
                         onClick={() => fileInputRef.current?.click()}
                         className="mt-3 inline-flex h-9 items-center gap-2 rounded-[10px] border border-[#e5e7eb] bg-white px-3 text-sm leading-5 font-medium text-[#364153] hover:bg-[#f9fafb]"
                     >
@@ -131,7 +137,7 @@ export function AccountInformationCard({
                         </button>
                     ) : null}
                     <p className="mt-2 text-xs text-[#6a7282]">
-                        PNG, JPG, or WebP. Maximum 2 MB.
+                        {agencyImageRequirements(imageLimits)}
                     </p>
                     {errors.profilePhoto ? (
                         <p className="mt-2 text-xs leading-4 font-medium text-[#e7000b]">

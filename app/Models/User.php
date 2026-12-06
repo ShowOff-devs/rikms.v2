@@ -79,6 +79,8 @@ class User extends Authenticatable implements MustVerifyEmail
         'two_factor_secret',
         'two_factor_recovery_codes',
         'remember_token',
+        'credential_session_version',
+        'pending_admin_email_change',
     ];
 
     /**
@@ -91,6 +93,7 @@ class User extends Authenticatable implements MustVerifyEmail
         return [
             'email_verified_at' => 'datetime',
             'mfa_required' => 'boolean',
+            'pending_admin_email_change' => 'array',
             'password' => 'hashed',
             'two_factor_confirmed_at' => 'datetime',
             'notification_preferences' => 'array',

@@ -67,7 +67,7 @@ export function AgencyTable({
                             Short Name
                         </th>
                         <th className="w-[18%] px-4 text-[11px] font-semibold text-[#6a7282]">
-                            Agency Admin
+                            Agency Admins
                         </th>
                         <th className="w-[10%] px-4 text-center text-[11px] leading-3 font-semibold text-[#6a7282]">
                             Total
@@ -120,15 +120,20 @@ export function AgencyTable({
                                     </span>
                                 </td>
                                 <td className="px-4">
-                                    {agency.agencyAdmin ? (
-                                        <span className="min-w-0">
-                                            <span className="block truncate text-sm leading-5 font-medium text-[#364153]">
-                                                {agency.agencyAdmin.fullName}
+                                    {agency.agencyAdmins.length ? (
+                                        agency.agencyAdmins.map((admin) => (
+                                            <span
+                                                key={admin.id}
+                                                className="block min-w-0"
+                                            >
+                                                <span className="block truncate text-sm leading-5 font-medium text-[#364153]">
+                                                    {admin.fullName}
+                                                </span>
+                                                <span className="block truncate text-xs leading-4 text-[#99a1af]">
+                                                    {admin.email}
+                                                </span>
                                             </span>
-                                            <span className="block truncate text-xs leading-4 text-[#99a1af]">
-                                                {agency.agencyAdmin.email}
-                                            </span>
-                                        </span>
+                                        ))
                                     ) : (
                                         <span className="text-xs leading-4 text-[#99a1af]">
                                             Unassigned

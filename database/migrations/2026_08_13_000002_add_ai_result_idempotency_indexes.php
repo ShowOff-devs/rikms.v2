@@ -12,12 +12,17 @@ return new class extends Migration
         }
 
         foreach ($this->collections() as $collection) {
-            DB::connection('mongodb')
-                ->getCollection($collection)
-                ->createIndex(
+            $mongoCollection = DB::connection('mongodb')->getCollection($collection);
+            $indexName = $collection.'_idempotency_key_unique';
+            $indexExists = collect(iterator_to_array($mongoCollection->listIndexes()))
+                ->contains(fn ($index): bool => $index->getName() === $indexName);
+
+            if (! $indexExists) {
+                $mongoCollection->createIndex(
                     ['idempotency_key' => 1],
-                    ['name' => $collection.'_idempotency_key_unique', 'unique' => true, 'sparse' => true],
+                    ['name' => $indexName, 'unique' => true, 'sparse' => true],
                 );
+            }
         }
     }
 

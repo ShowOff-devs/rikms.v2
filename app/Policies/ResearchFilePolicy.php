@@ -19,6 +19,7 @@ class ResearchFilePolicy
             && (int) $research->agency_id === (int) $user->agency_id
             && in_array($research->status, [Statuses::RESEARCH_DRAFT, 'rejected'], true)
             && $research->archived_at === null
-            && $researchFile->archived_at === null;
+            && $researchFile->archived_at === null
+            && $researchFile->status !== 'superseded';
     }
 }

@@ -76,7 +76,16 @@ export default function ReportPAPClassificationStep(
                     </div>
                 )}
 
-                <section data-validation-field="papCategories" tabIndex={-1}>
+                <section
+                    data-validation-field="papCategories"
+                    tabIndex={-1}
+                    aria-invalid={Boolean(errors.papCategories) || undefined}
+                    aria-describedby={
+                        errors.papCategories
+                            ? 'pap-categories-error'
+                            : undefined
+                    }
+                >
                     <h3 className="mb-3 text-sm font-bold text-[#101828]">
                         PAP Categories
                         <RequiredIndicator />
@@ -106,6 +115,14 @@ export default function ReportPAPClassificationStep(
                     <textarea
                         value={data.papDescription}
                         data-validation-field="papDescription"
+                        aria-invalid={
+                            Boolean(errors.papDescription) || undefined
+                        }
+                        aria-describedby={
+                            errors.papDescription
+                                ? 'pap-description-error'
+                                : undefined
+                        }
                         onChange={(event) =>
                             updatePAPClassification({
                                 papDescription: event.target.value,
@@ -123,6 +140,14 @@ export default function ReportPAPClassificationStep(
                 <section
                     data-validation-field="beneficiarySectors"
                     tabIndex={-1}
+                    aria-invalid={
+                        Boolean(errors.beneficiarySectors) || undefined
+                    }
+                    aria-describedby={
+                        errors.beneficiarySectors
+                            ? 'beneficiary-sectors-error'
+                            : undefined
+                    }
                 >
                     <h3 className="mb-3 text-sm font-bold text-[#101828]">
                         Beneficiary Sectors (Pentahelix)

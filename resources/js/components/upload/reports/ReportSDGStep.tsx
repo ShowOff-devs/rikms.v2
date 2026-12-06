@@ -65,7 +65,14 @@ export default function ReportSDGStep(props: UploadWizardStepProps) {
                     </div>
                 )}
 
-                <section data-validation-field="selectedSDGs" tabIndex={-1}>
+                <section
+                    data-validation-field="selectedSDGs"
+                    tabIndex={-1}
+                    aria-invalid={Boolean(errors.selectedSDGs) || undefined}
+                    aria-describedby={
+                        errors.selectedSDGs ? 'selected-sdgs-error' : undefined
+                    }
+                >
                     <h3 className="mb-3 text-sm font-bold text-[#101828]">
                         Select at least one SDG
                         <RequiredIndicator />

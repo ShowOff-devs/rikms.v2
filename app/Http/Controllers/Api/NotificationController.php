@@ -11,6 +11,7 @@ use App\Support\Statuses;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class NotificationController extends Controller
 {
@@ -106,8 +107,7 @@ class NotificationController extends Controller
 
     private function canManageAgencyNotification(Request $request, Notification $notification): bool
     {
-        return (int) $notification->user_id === (int) $request->user()->id
-            || ($notification->agency_id !== null && (int) $notification->agency_id === (int) $request->user()->agency_id);
+        return $this->agencyNotificationQuery($request)->whereKey($notification->id)->exists();
     }
 
     private function canManageAdminNotification(Request $request, Notification $notification): bool
@@ -118,11 +118,7 @@ class NotificationController extends Controller
 
     private function agencyNotificationQuery(Request $request): Builder
     {
-        return Notification::query()
-            ->where(function (Builder $query) use ($request): void {
-                $query->where('user_id', $request->user()->id)
-                    ->orWhere('agency_id', $request->user()->agency_id);
-            })->visibleTo($request->user()->id);
+        return Notification::query()->forAgencyInbox($request->user());
     }
 
     private function adminNotificationQuery(Request $request): Builder
@@ -138,9 +134,9 @@ class NotificationController extends Controller
 
     private function unreadCountForRequest(Request $request): int
     {
-        $query = $request->user()->isSuperAdmin()
-            ? $this->adminNotificationQuery($request)
-            : $this->agencyNotificationQuery($request);
+        $query = $request->routeIs('api.agency.*')
+            ? $this->agencyNotificationQuery($request)
+            : $this->adminNotificationQuery($request);
 
         return $query
             ->unreadBy($request->user()->id)
@@ -149,22 +145,27 @@ class NotificationController extends Controller
 
     private function markQueryRead(Builder $query, Request $request): int
     {
-        $ids = $query->unreadBy($request->user()->id)->pluck('id');
+        $userId = $request->user()->id;
         $now = now();
+        $updated = 0;
 
-        foreach ($ids as $notificationId) {
-            NotificationUserState::query()->updateOrCreate(
-                ['notification_id' => $notificationId, 'user_id' => $request->user()->id],
-                ['read_at' => $now, 'hidden_at' => null],
-            );
-        }
+        $query->unreadBy($userId)->select('id')->chunkById(150, function ($notifications) use ($userId, $now, &$updated): void {
+            $ids = $notifications->modelKeys();
+            DB::transaction(function () use ($ids, $userId, $now): void {
+                NotificationUserState::query()->upsert(
+                    array_map(fn ($id) => ['notification_id' => $id, 'user_id' => $userId, 'read_at' => $now], $ids),
+                    ['notification_id', 'user_id'],
+                    ['read_at'],
+                );
+                Notification::query()->whereKey($ids)->where('user_id', $userId)->update([
+                    'read_at' => $now,
+                    'status' => Statuses::NOTIFICATION_READ,
+                    'updated_at' => $now,
+                ]);
+            });
+            $updated += count($ids);
+        });
 
-        Notification::query()->whereIn('id', $ids)->where('user_id', $request->user()->id)->update([
-            'read_at' => $now,
-            'status' => Statuses::NOTIFICATION_READ,
-            'updated_at' => $now,
-        ]);
-
-        return $ids->count();
+        return $updated;
     }
 }

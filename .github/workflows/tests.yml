@@ -170,6 +170,33 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  agency-ai-mongodb:
+    runs-on: ubuntu-latest
+    env:
+      RIKMS_AI_TEST_MONGODB_URI: 'mongodb://127.0.0.1:27017/?serverSelectionTimeoutMS=3000'
+    services:
+      mongodb:
+        image: mongo:7.0
+        ports:
+          - 27017:27017
+        options: >-
+          --health-cmd="mongosh --quiet --eval 'db.adminCommand({ping:1}).ok'"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mongodb-1.21.2
+          tools: composer:v2
+      - run: composer install --no-interaction --prefer-dist --no-progress
+      - run: |
+          cp .env.example .env
+          php artisan key:generate
+      - run: php artisan test tests/Feature/AiMetadataAuthorizationAndMainPdfIntegrityTest.php
+
   mysql-integration:
     runs-on: ubuntu-latest
     env:
@@ -181,6 +208,7 @@ jobs:
       DB_DATABASE: rikms_test
       DB_USERNAME: rikms_test
       DB_PASSWORD: rikms_test_password
+      MYSQL_ROOT_PASSWORD: rikms_test_root_password
       MONGODB_URI: ''
       MONGODB_DATABASE: ''
       CACHE_STORE: array
@@ -188,6 +216,7 @@ jobs:
       QUEUE_CONNECTION: sync
       SESSION_DRIVER: array
       RIKMS_ALLOW_DEV_SEED_ACCOUNTS: 'false'
+      RIKMS_ALLOW_MYSQL_TESTS: 'true'
     services:
       mysql:
         image: mysql:8.4
@@ -223,6 +252,11 @@ jobs:
         run: |
           cp .env.example .env
           php artisan key:generate
+
+      - name: Allow deterministic concurrency test triggers
+        env:
+          MYSQL_PWD: ${{ env.MYSQL_ROOT_PASSWORD }}
+        run: mysql --host=127.0.0.1 --port=3306 --user=root --execute="SET GLOBAL log_bin_trust_function_creators = 1"
 
       - name: Fresh MySQL migrations and required seeders
         run: php artisan migrate:fresh --seed --force

@@ -101,9 +101,7 @@ export async function getAgencyNotificationsPage(
     };
 }
 
-export async function getAgencyNotifications(perPage = 50) {
-    return (await getAgencyNotificationsPage({ perPage })).notifications;
-}
+export const agencyNotificationsChanged = 'agency-notifications-changed';
 
 function mapNotification(
     notification: NotificationApiRecord,
@@ -132,30 +130,26 @@ export async function updateAgencyNotificationReadState(
     notificationId: string,
     isRead: boolean,
 ) {
-    if (isRead) {
-        return fetchApi<{
-            notification: NotificationApiRecord;
-            unread_count: number;
-        }>(`/api/agency/notifications/${notificationId}/read`, {
-            method: 'POST',
-        });
-    }
-
-    return fetchApi<{
+    const action = isRead ? 'read' : 'unread';
+    const response = await fetchApi<{
         notification: NotificationApiRecord;
         unread_count: number;
-    }>(`/api/agency/notifications/${notificationId}/unread`, {
+    }>(`/api/agency/notifications/${notificationId}/${action}`, {
         method: 'POST',
     });
+    window.dispatchEvent(new Event(agencyNotificationsChanged));
+
+    return response;
 }
 
 export async function markAllAgencyNotificationsRead() {
-    return fetchApi<{ updated_count: number; unread_count: number }>(
-        '/api/agency/notifications/read-all',
-        {
-            method: 'POST',
-        },
-    );
+    const response = await fetchApi<{
+        updated_count: number;
+        unread_count: number;
+    }>('/api/agency/notifications/read-all', { method: 'POST' });
+    window.dispatchEvent(new Event(agencyNotificationsChanged));
+
+    return response;
 }
 
 function mapNotificationType(type: string): AgencyNotification['type'] {

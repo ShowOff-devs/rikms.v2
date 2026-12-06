@@ -9,25 +9,13 @@ import {
     MonitorCog,
     Save,
     ShieldCheck,
-    TriangleAlert,
     UserRound,
 } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useState } from 'react';
 import ProfileController from '@/actions/App/Http/Controllers/Settings/ProfileController';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
 import InputError from '@/components/input-error';
 import PasswordInput from '@/components/password-input';
-import { Button } from '@/components/ui/button';
-import {
-    Dialog,
-    DialogClose,
-    DialogContent,
-    DialogDescription,
-    DialogFooter,
-    DialogTitle,
-    DialogTrigger,
-} from '@/components/ui/dialog';
-import { Label } from '@/components/ui/label';
 import { edit as editAppearance } from '@/routes/appearance';
 import { show as showTwoFactor } from '@/routes/two-factor';
 import { edit as editPassword } from '@/routes/user-password';
@@ -203,8 +191,6 @@ export function SuperAdminProfilePage({
                                     ))}
                                 </nav>
                             </section>
-
-                            <DeleteAccountCard />
                         </aside>
                     </div>
                 </div>
@@ -237,6 +223,7 @@ function ProfileInformationCard({
             <Form
                 {...ProfileController.update.form()}
                 options={{ preserveScroll: true }}
+                resetOnSuccess={['current_password']}
                 className="mt-6"
             >
                 {({ processing, recentlySuccessful, errors }) => (
@@ -288,6 +275,47 @@ function ProfileInformationCard({
                                 />
                             </label>
                         </div>
+
+                        <label className="mt-5 block">
+                            <span className="mb-1.5 block text-sm font-semibold">
+                                Current password
+                            </span>
+                            <PasswordInput
+                                name="current_password"
+                                autoComplete="current-password"
+                                aria-invalid={Boolean(errors.current_password)}
+                            />
+                            <span className="mt-1 block text-xs text-[#4a5565]">
+                                Required only to change your email address.
+                            </span>
+                            <InputError
+                                className="mt-1.5"
+                                message={errors.current_password}
+                            />
+                        </label>
+
+                        {status === 'admin-email-confirmation-sent' && (
+                            <p className="mt-4 text-sm" role="status">
+                                Check your new inbox for a confirmation link.
+                                Keep using your current email until you confirm
+                                the change.
+                            </p>
+                        )}
+                        {status === 'admin-email-confirmation-failed' && (
+                            <p
+                                className="mt-4 text-sm text-red-700"
+                                role="alert"
+                            >
+                                The confirmation email could not be sent. Submit
+                                the change again to retry.
+                            </p>
+                        )}
+                        {status === 'admin-email-confirmed' && (
+                            <p className="mt-4 text-sm" role="status">
+                                Your email was updated. Other sessions were
+                                signed out.
+                            </p>
+                        )}
 
                         <div className="mt-5 grid gap-5 md:grid-cols-2">
                             <label className="block">
@@ -362,104 +390,6 @@ function ProfileInformationCard({
                     </>
                 )}
             </Form>
-        </section>
-    );
-}
-
-function DeleteAccountCard() {
-    const passwordInput = useRef<HTMLInputElement>(null);
-
-    return (
-        <section className="rounded-[14px] border border-[#fecaca] bg-white p-5 shadow-[0_1px_3px_rgba(0,0,0,0.08)]">
-            <div className="flex items-start gap-3">
-                <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-[#fef2f2] text-[#e7000b]">
-                    <TriangleAlert className="size-4" />
-                </span>
-                <div>
-                    <h2 className="text-sm font-bold text-[#991b1b]">
-                        Danger zone
-                    </h2>
-                    <p className="mt-1 text-xs leading-5 text-[#b91c1c]">
-                        Deleting this account immediately revokes your access to
-                        RIKMS administration.
-                    </p>
-                </div>
-            </div>
-
-            <Dialog>
-                <DialogTrigger asChild>
-                    <button
-                        type="button"
-                        data-test="delete-user-button"
-                        className="mt-4 inline-flex h-9 w-full items-center justify-center rounded-[10px] border border-[#fecaca] bg-white px-3 text-sm font-semibold text-[#c10007] transition hover:bg-[#fef2f2]"
-                    >
-                        Delete my account
-                    </button>
-                </DialogTrigger>
-                <DialogContent>
-                    <DialogTitle>Confirm account deletion</DialogTitle>
-                    <DialogDescription>
-                        This disables your account access. Historical records
-                        may be retained for audit and records-management
-                        purposes. Enter your password to confirm.
-                    </DialogDescription>
-                    <Form
-                        {...ProfileController.destroy.form()}
-                        options={{ preserveScroll: true }}
-                        onError={() => passwordInput.current?.focus()}
-                        resetOnSuccess
-                        className="space-y-6"
-                    >
-                        {({ resetAndClearErrors, processing, errors }) => (
-                            <>
-                                <div className="grid gap-2">
-                                    <Label
-                                        htmlFor="delete-account-password"
-                                        className="sr-only"
-                                    >
-                                        Password
-                                    </Label>
-                                    <PasswordInput
-                                        id="delete-account-password"
-                                        name="password"
-                                        ref={passwordInput}
-                                        placeholder="Current password"
-                                        autoComplete="current-password"
-                                    />
-                                    <InputError message={errors.password} />
-                                </div>
-                                <DialogFooter className="gap-2">
-                                    <DialogClose asChild>
-                                        <Button
-                                            type="button"
-                                            variant="secondary"
-                                            onClick={() =>
-                                                resetAndClearErrors()
-                                            }
-                                        >
-                                            Cancel
-                                        </Button>
-                                    </DialogClose>
-                                    <Button
-                                        variant="destructive"
-                                        disabled={processing}
-                                        asChild
-                                    >
-                                        <button
-                                            type="submit"
-                                            data-test="confirm-delete-user-button"
-                                        >
-                                            {processing
-                                                ? 'Deleting...'
-                                                : 'Delete Account'}
-                                        </button>
-                                    </Button>
-                                </DialogFooter>
-                            </>
-                        )}
-                    </Form>
-                </DialogContent>
-            </Dialog>
         </section>
     );
 }

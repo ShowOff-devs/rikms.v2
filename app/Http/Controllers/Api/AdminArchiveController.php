@@ -14,9 +14,11 @@ use App\Models\ResearchFile;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\ResearchFileStorage;
+use App\Services\RequiredAuditWriter;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
 use App\Support\CsvExport;
+use App\Support\DocumentTypes;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -223,6 +225,14 @@ class AdminArchiveController extends Controller
         $oldValues = $file->only(['status', 'archived_at', 'archived_by', 'archive_reason', 'restored_at', 'restored_by']);
 
         DB::transaction(function () use ($request, $file, $archiveRecord, $oldValues): void {
+            if ($file->file_type === DocumentTypes::PROJECT_ACCOMPLISHMENT && $file->report_highlight_id === null) {
+                $research = Research::query()->whereKey($file->research_id)->lockForUpdate()->firstOrFail();
+                $file = ResearchFile::withTrashed()->whereKey($file->id)->lockForUpdate()->firstOrFail();
+                abort_if($research->archived_at !== null || $file->status === 'superseded' || $file->status === 'deleted'
+                    || $file->archived_at === null || $research->files()->whereNull('report_highlight_id')
+                        ->where('file_type', DocumentTypes::PROJECT_ACCOMPLISHMENT)->where('status', 'active')->whereNull('archived_at')->exists(),
+                    409, 'This archived PAR PDF cannot be restored over an active or superseding document.');
+            }
             if ($file->trashed()) {
                 $file->restore();
             }
@@ -266,9 +276,12 @@ class AdminArchiveController extends Controller
             return ApiResponse::error('This agency is not archived.', [], 422);
         }
 
-        $oldValues = $agency->only(['status', 'archived_at', 'archived_by', 'archive_reason', 'restored_at', 'restored_by', 'deleted_at']);
-
-        DB::transaction(function () use ($request, $agency, $oldValues): void {
+        DB::transaction(function () use ($request, $agency): void {
+            $agency = Agency::withTrashed()->lockForUpdate()->findOrFail($agency->id);
+            abort_if($agency->status === 'deleted', 410, 'This agency was permanently deleted and cannot be restored.');
+            abort_unless($agency->archived_at || $agency->trashed(), 422, 'This agency is not archived.');
+            $fields = ['status', 'archived_at', 'archived_by', 'archive_reason', 'restored_at', 'restored_by', 'deleted_at'];
+            $oldValues = $agency->only($fields);
             if ($agency->trashed()) {
                 $agency->restore();
             }
@@ -282,12 +295,13 @@ class AdminArchiveController extends Controller
                 'restored_by' => $request->user()->id,
             ])->save();
 
-            AuditLogger::record(
+            app(RequiredAuditWriter::class)->record(
                 $request,
                 'admin.agency.restored',
                 $agency,
                 $oldValues,
-                $agency->fresh()->only(['status', 'archived_at', 'archived_by', 'archive_reason', 'restored_at', 'restored_by', 'deleted_at']),
+                $agency->only($fields),
+                agencyId: (int) $agency->id,
             );
         });
 
@@ -422,23 +436,29 @@ class AdminArchiveController extends Controller
             return ApiResponse::error('Only archived agencies can be deleted from the archive.', [], 422);
         }
 
-        $oldValues = $agency->only(['status', 'archived_at', 'archived_by', 'archive_reason', 'deleted_at']);
-        $responseData = $this->agencyPayload($agency->load('archivedBy'));
-
-        DB::transaction(function () use ($request, $agency, $oldValues): void {
+        $responseData = DB::transaction(function () use ($request, $agency): array {
+            $agency = Agency::withTrashed()->lockForUpdate()->findOrFail($agency->id);
+            abort_unless($agency->archived_at || $agency->trashed(), 422, 'Only archived agencies can be deleted from the archive.');
+            abort_if($agency->status === 'deleted', 410, 'This agency was already permanently deleted.');
+            $fields = ['status', 'archived_at', 'archived_by', 'archive_reason', 'deleted_at'];
+            $oldValues = $agency->only($fields);
+            $responseData = $this->agencyPayload($agency->load('archivedBy'));
             $agency->forceFill(['status' => 'deleted'])->save();
 
             if (! $agency->trashed()) {
                 $agency->delete();
             }
 
-            AuditLogger::record(
+            app(RequiredAuditWriter::class)->record(
                 $request,
                 'admin.agency.deleted',
                 $agency,
                 $oldValues,
-                $agency->fresh()?->only(['status', 'archived_at', 'archived_by', 'archive_reason', 'deleted_at']) ?? ['deleted_at' => now()->toISOString()],
+                $agency->only($fields),
+                agencyId: (int) $agency->id,
             );
+
+            return $responseData;
         });
 
         return ApiResponse::success('Archived agency deleted.', $responseData);

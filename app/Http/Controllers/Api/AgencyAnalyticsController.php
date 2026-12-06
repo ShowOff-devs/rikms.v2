@@ -6,6 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Models\AccessRequest;
 use App\Models\Research;
 use App\Models\ResearchAnalyticsEvent;
+use App\Models\ResearchFile;
+use App\Services\Reports\DocumentTypeResolver;
 use App\Support\ApiResponse;
 use App\Support\CsvExport;
 use Dompdf\Dompdf;
@@ -30,33 +32,44 @@ class AgencyAnalyticsController extends Controller
 
     private ?array $cachedFilterOptions = null;
 
+    private array $legacyDocumentTypes = [];
+
     public function show(Request $request): JsonResponse
     {
         $filters = $this->filters($request);
-        $records = $this->filteredResearch($request, $filters);
-        $previousRecords = $filters['year'] === 'all'
+        $includeRecords = $request->query('view') !== 'summary';
+        $records = $this->filteredResearch($request, $filters, $includeRecords);
+        $previousTotals = $filters['year'] === 'all'
             ? null
-            : $this->filteredResearch($request, [
+            : $this->comparisonTotals($request, [
                 ...$filters,
                 'year' => (string) ((int) $filters['year'] - 1),
             ]);
-        $downloadActivity = $this->downloadActivity($request, $records);
+        $downloadActivity = $this->downloadActivity($request, $records, $includeRecords);
 
         return ApiResponse::success('Agency analytics retrieved.', [
             'filters' => $filters,
-            'summaryMetrics' => $this->summaryMetrics($records, $previousRecords),
+            'summaryMetrics' => $this->summaryMetrics($records, $previousTotals),
             'yearlyPublications' => $this->yearlyPublications($records),
             'categoryDistribution' => $this->categoryDistribution($records),
             'sdgContributions' => $this->sdgContributions($records),
             'mostAccessedResearch' => $this->mostAccessedResearch($records),
             'accessRequestBreakdown' => $this->accessRequestBreakdown($records),
             'downloadTrends' => $downloadActivity['trends'],
-            'records' => $records->map(fn (Research $research): array => $this->analyticsRecord(
-                $research,
-                $downloadActivity['byResearch'][(string) $research->id] ?? array_fill(0, 12, 0),
-            ))->values(),
+            'downloadActivityYear' => $downloadActivity['year'],
+            ...($includeRecords ? [
+                'records' => $records->map(fn (Research $research): array => $this->analyticsRecord(
+                    $research,
+                    $downloadActivity['byResearch'][(string) $research->id],
+                ))->values(),
+            ] : []),
             'filterOptions' => $this->filterOptions($request),
         ]);
+    }
+
+    public function options(Request $request): JsonResponse
+    {
+        return ApiResponse::success('Agency analytics filter options retrieved.', $this->filterOptions($request));
     }
 
     public function export(Request $request): Response
@@ -152,15 +165,16 @@ class AgencyAnalyticsController extends Controller
             ]);
     }
 
-    private function filteredResearch(Request $request, array $filters): Collection
+    private function filteredResearch(Request $request, array $filters, bool $includeFiles): Collection
     {
         $records = $this->filteredResearchQuery($request, $filters)
+            ->when(! $includeFiles, fn (Builder $query) => $query->without('files'))
             ->limit(self::DASHBOARD_RECORD_LIMIT + 1)
             ->get();
 
         $this->ensureDashboardLimit($records);
 
-        return $this->applyDocumentTypeFilter($records, $filters);
+        return $records;
     }
 
     private function filteredResearchQuery(Request $request, array $filters): Builder
@@ -182,32 +196,70 @@ class AgencyAnalyticsController extends Controller
             ->when($filters['sdg'] !== 'all', function ($query) use ($filters): void {
                 $query->whereJsonContains('sdgs', $filters['sdg']);
             })
-            ->latest();
+            ->when($filters['documentType'] !== 'all', fn (Builder $query) => $this->applyDocumentTypeFilter($query, $filters['documentType']))
+            ->latest()
+            ->orderByDesc('id');
     }
 
-    private function applyDocumentTypeFilter(Collection $records, array $filters): Collection
+    private function applyDocumentTypeFilter(Builder $query, string $label): void
     {
+        $resolver = app(DocumentTypeResolver::class);
+        $type = match ($label) {
+            'Terminal Report' => 'terminal-report',
+            'Project Accomplishment Report' => 'project-accomplishment',
+            'Unclassified' => null,
+            default => 'research-study',
+        };
 
-        if ($filters['documentType'] === 'all') {
-            return $records;
+        $legacyTypes = array_map('strval', array_keys($this->legacyDocumentTypes[$label] ?? []));
+
+        if ($type !== 'research-study' && $legacyTypes === []) {
+            $resolver->constrain($query, $type);
+
+            return;
         }
 
-        $documentType = (string) $filters['documentType'];
+        $column = $query->getConnection()->getDriverName() === 'mysql' ? 'BINARY file_type' : 'file_type';
+        $latestFile = ResearchFile::query()->selectRaw($column)
+            ->whereColumn('research_id', 'research.id')
+            ->where('status', 'active')->whereNull('archived_at')
+            ->whereRaw("$column NOT IN (?, ?, ?)", ['', '0', 'report-highlight-supporting'])
+            ->orderByDesc('uploaded_at')->orderByDesc('id')->limit(1);
+        $sql = 'COALESCE(('.$latestFile->toSql().'), ?)';
+        $bindings = [...$latestFile->getBindings(), ''];
 
-        return $records
-            ->filter(fn (Research $research): bool => $this->documentType($research) === $documentType)
-            ->values();
+        if ($label === 'Research Study') {
+            $legacyTypes = [...$legacyTypes, '', 'research', 'research-study', 'research_document'];
+        }
+
+        $filterLegacyFile = fn (Builder $legacy) => $legacy->whereRaw(
+            "$sql IN (".implode(', ', array_fill(0, count($legacyTypes), '?')).')',
+            [...$bindings, ...$legacyTypes],
+        );
+
+        if ($label === 'Research Study') {
+            $resolver->constrain($query, $type, $filterLegacyFile);
+
+            return;
+        }
+
+        $query->where(function (Builder $matches) use ($type, $resolver, $filterLegacyFile): void {
+            if ($type !== 'research-study') {
+                $resolver->constrain($matches, $type);
+            }
+
+            $matches->orWhere(function (Builder $legacy) use ($resolver, $filterLegacyFile): void {
+                $legacy->whereNull('research.document_type');
+                $resolver->constrain($legacy, 'research-study', $filterLegacyFile);
+            });
+        });
     }
 
     private function lazyFilteredResearch(Request $request, array $filters): LazyCollection
     {
-        $documentType = (string) $filters['documentType'];
-
         return $this->filteredResearchQuery($request, $filters)
             ->reorder('id')
-            ->lazyById(250)
-            ->filter(fn (Research $research): bool => $documentType === 'all'
-                || $this->documentType($research) === $documentType);
+            ->lazyById(250);
     }
 
     private function ensureDashboardLimit(Collection $records): void
@@ -215,7 +267,7 @@ class AgencyAnalyticsController extends Controller
         abort_if(
             $records->count() > self::DASHBOARD_RECORD_LIMIT,
             422,
-            'Too many research records to analyze at once. Apply one or more filters and try again.',
+            'More than '.number_format(self::DASHBOARD_RECORD_LIMIT).' research records match. Choose a publication year, category, or another filter to narrow your results.',
         );
     }
 
@@ -241,13 +293,23 @@ class AgencyAnalyticsController extends Controller
         ];
     }
 
-    private function summaryMetrics(Collection $records, ?Collection $previousRecords): array
+    private function comparisonTotals(Request $request, array $filters): object
+    {
+        $matchingResearch = $this->filteredResearchQuery($request, $filters)->reorder()->toBase();
+
+        return $matchingResearch->getConnection()->query()
+            ->fromSub($matchingResearch, 'matching_research')
+            ->selectRaw('COUNT(*) AS research_count, COALESCE(SUM(downloads), 0) AS downloads, COALESCE(SUM(views_count), 0) AS views, COALESCE(SUM(access_requests_count), 0) AS access_requests')
+            ->first();
+    }
+
+    private function summaryMetrics(Collection $records, ?object $previousTotals): array
     {
         return [
-            $this->metric('total-research', 'Total Research', $records->count(), $previousRecords?->count()),
-            $this->metric('total-downloads', 'Total Downloads', $records->sum('downloads'), $previousRecords?->sum('downloads')),
-            $this->metric('total-views', 'Total Views', $records->sum('views_count'), $previousRecords?->sum('views_count')),
-            $this->metric('access-requests', 'Access Requests', $this->accessRequestCount($records), $previousRecords ? $this->accessRequestCount($previousRecords) : null),
+            $this->metric('total-research', 'Total Research', $records->count(), isset($previousTotals->research_count) ? (int) $previousTotals->research_count : null),
+            $this->metric('total-downloads', 'Total Downloads', $records->sum('downloads'), isset($previousTotals->downloads) ? (int) $previousTotals->downloads : null),
+            $this->metric('total-views', 'Total Views', $records->sum('views_count'), isset($previousTotals->views) ? (int) $previousTotals->views : null),
+            $this->metric('access-requests', 'Access Requests', $this->accessRequestCount($records), isset($previousTotals->access_requests) ? (int) $previousTotals->access_requests : null),
         ];
     }
 
@@ -328,14 +390,14 @@ class AgencyAnalyticsController extends Controller
         ];
     }
 
-    private function downloadActivity(Request $request, Collection $records): array
+    private function downloadActivity(Request $request, Collection $records, bool $includeRecords): array
     {
         $startOfYear = now()->startOfYear();
         $months = collect(range(0, 11))->map(fn (int $offset) => $startOfYear->copy()->addMonths($offset));
         $researchIds = $records->pluck('id');
-        $byResearch = $researchIds
-            ->mapWithKeys(fn (int|string $id): array => [(string) $id => array_fill(0, 12, 0)])
-            ->all();
+        $byResearch = $includeRecords
+            ? array_fill_keys($researchIds->all(), array_fill(0, 12, 0))
+            : [];
 
         $monthlyTotals = array_fill(0, 12, 0);
 
@@ -353,15 +415,16 @@ class AgencyAnalyticsController extends Controller
                 ->where('event_type', 'download')
                 ->where('occurred_at', '>=', $startOfYear)
                 ->where('occurred_at', '<', $startOfYear->copy()->addYear())
-                ->select('research_id')
                 ->selectRaw("{$monthExpression} as month_number, count(*) as aggregate")
-                ->groupBy('research_id')
+                ->when($includeRecords, fn (Builder $query) => $query->addSelect('research_id')->groupBy('research_id'))
                 ->groupByRaw($monthExpression)
                 ->get();
 
             foreach ($counts as $count) {
                 $index = (int) $count->month_number - 1;
-                $byResearch[(string) $count->research_id][$index] = (int) $count->aggregate;
+                if ($includeRecords) {
+                    $byResearch[(string) $count->research_id][$index] = (int) $count->aggregate;
+                }
                 $monthlyTotals[$index] += (int) $count->aggregate;
             }
         }
@@ -373,7 +436,7 @@ class AgencyAnalyticsController extends Controller
             ];
         })->all();
 
-        return ['trends' => $trends, 'byResearch' => $byResearch];
+        return ['trends' => $trends, 'byResearch' => $byResearch, 'year' => $startOfYear->year];
     }
 
     private function filterOptions(Request $request): array
@@ -389,19 +452,21 @@ class AgencyAnalyticsController extends Controller
         $accessTypes = [];
 
         $records = Research::query()
+            ->select('id', 'publication_year', 'document_type', 'category', 'sdgs', 'access_level', 'external_url')
             ->where('agency_id', $request->user()->agency_id)
             ->whereNull('archived_at')
             ->whereNull('superseded_by_id')
             ->whereNotIn('status', ['archived', 'superseded'])
             ->with([
                 'files' => fn ($query) => $query
+                    ->select('id', 'research_id', 'file_type', 'status', 'archived_at', 'uploaded_at')
                     ->whereNull('archived_at')
                     ->where('status', 'active')
                     ->orderByDesc('uploaded_at')
                     ->orderByDesc('id'),
             ])
             ->reorder('id')
-            ->lazyById(250);
+            ->lazyById(500);
 
         foreach ($records as $research) {
             if ($research->publication_year !== null) {
@@ -467,26 +532,28 @@ class AgencyAnalyticsController extends Controller
 
     private function documentType(Research $research): string
     {
-        $category = str((string) $research->category)->lower()->toString();
+        $inspection = app(DocumentTypeResolver::class)->inspect($research);
+        $documentType = $inspection['document_type'];
 
-        if (str_contains($category, 'terminal report')) {
-            return 'Terminal Report';
+        if ($documentType === 'research-study' && $inspection['source'] === 'legacy-default') {
+            $legacyFileType = $research->files
+                ->pluck('file_type')
+                ->filter()
+                ->first(fn (string $type): bool => $type !== 'report-highlight-supporting');
+
+            if (! in_array($legacyFileType, [null, 'research', 'research-study', 'research_document'], true)) {
+                $label = str((string) $legacyFileType)->replace(['-', '_'], ' ')->headline()->toString();
+                $this->legacyDocumentTypes[$label][$legacyFileType] = true;
+
+                return $label;
+            }
         }
 
-        if (str_contains($category, 'project accomplishment')) {
-            return 'Project Accomplishment Report';
-        }
-
-        $fileType = $research->files
-            ->pluck('file_type')
-            ->filter()
-            ->first(fn (string $type): bool => $type !== 'report-highlight-supporting');
-
-        return match ($fileType) {
-            null, 'research', 'research-study', 'research_document' => 'Research Study',
+        return match ($documentType) {
             'terminal-report' => 'Terminal Report',
-            'project-accomplishment', 'project-accomplishment-report' => 'Project Accomplishment Report',
-            default => str($fileType)->replace(['-', '_'], ' ')->headline()->toString(),
+            'project-accomplishment' => 'Project Accomplishment Report',
+            'research-study' => 'Research Study',
+            default => 'Unclassified',
         };
     }
 
@@ -520,7 +587,7 @@ class AgencyAnalyticsController extends Controller
             return 'external-link';
         }
 
-        return match ($accessLevel) {
+        return match (strtolower(trim($accessLevel ?? ''))) {
             'public' => 'public',
             'restricted' => 'restricted',
             'embargo', 'embargoed' => 'embargo',
@@ -532,13 +599,20 @@ class AgencyAnalyticsController extends Controller
 
     private function applyAccessTypeFilter(Builder $query, string $accessType): void
     {
+        $hasExternalUrl = "TRIM(COALESCE(external_url, '')) <> ''";
+        $accessLevel = DB::raw("LOWER(TRIM(COALESCE(access_level, '')))");
+        if ($accessType === 'external-link') {
+            $query->where(fn (Builder $external) => $external
+                ->whereRaw($hasExternalUrl)->orWhere($accessLevel, 'external'));
+
+            return;
+        }
+
+        $query->whereRaw("TRIM(COALESCE(external_url, '')) = ''");
         match ($accessType) {
-            'external-link' => $query->whereNotNull('external_url')->where('external_url', '!=', ''),
-            'embargo' => $query->whereIn('access_level', ['embargo', 'embargoed']),
-            'request-access' => $query->where('access_level', 'request_required')->where(function (Builder $query): void {
-                $query->whereNull('external_url')->orWhere('external_url', '');
-            }),
-            default => $query->where('access_level', $accessType),
+            'embargo' => $query->whereIn($accessLevel, ['embargo', 'embargoed']),
+            'request-access' => $query->whereNotIn($accessLevel, ['public', 'restricted', 'embargo', 'embargoed', 'external']),
+            default => $query->where($accessLevel, $accessType),
         };
     }
 }

@@ -16,12 +16,15 @@ import { SummaryMetricCards } from '@/components/analytics/SummaryMetricCards';
 import { YearlyPublicationsChart } from '@/components/analytics/YearlyPublicationsChart';
 import {
     exportAgencyAnalyticsReport,
-    getAgencyAnalytics,
+    fetchAnalyticsFilterOptions,
+    getAgencyAnalyticsSummary,
     getAnalyticsFilterOptions,
+    repositoryAnalyticsLoadError,
 } from '@/lib/analytics/analytics-service';
 import { useAgencySession } from '@/lib/auth/agency-auth';
 import type {
-    AgencyAnalyticsPayload,
+    AgencyAnalyticsSummary,
+    AnalyticsFilterOptions,
     AnalyticsFilters as AnalyticsFiltersValue,
     MostAccessedResearch,
 } from '@/types/analytics';
@@ -48,7 +51,7 @@ export function AgencyAnalyticsPage() {
     );
     const [filters, setFilters] =
         useState<AnalyticsFiltersValue>(initialFilters);
-    const [analytics, setAnalytics] = useState<AgencyAnalyticsPayload | null>(
+    const [analytics, setAnalytics] = useState<AgencyAnalyticsSummary | null>(
         null,
     );
     const [search, setSearch] = useState('');
@@ -58,6 +61,10 @@ export function AgencyAnalyticsPage() {
     const [feedback, setFeedback] = useState('');
     const [feedbackIsError, setFeedbackIsError] = useState(false);
     const [loadError, setLoadError] = useState('');
+    const [independentOptions, setIndependentOptions] =
+        useState<AnalyticsFilterOptions | null>(null);
+    const [optionsError, setOptionsError] = useState(false);
+    const [optionsAttempt, setOptionsAttempt] = useState(0);
     const [drillDown, setDrillDown] = useState<AnalyticsDrillDown | null>(null);
 
     useEffect(() => {
@@ -92,7 +99,7 @@ export function AgencyAnalyticsPage() {
         setIsLoading(true);
         setLoadError('');
 
-        void getAgencyAnalytics(filters)
+        void getAgencyAnalyticsSummary(filters)
             .then((payload) => {
                 if (!isCurrent) {
                     return;
@@ -101,15 +108,12 @@ export function AgencyAnalyticsPage() {
                 setAnalytics(payload);
                 setIsLoading(false);
             })
-            .catch(() => {
+            .catch((error: unknown) => {
                 if (!isCurrent) {
                     return;
                 }
 
-                setAnalytics(null);
-                setLoadError(
-                    'Unable to load repository analytics. Review the selected filters and try again.',
-                );
+                setLoadError(repositoryAnalyticsLoadError(error));
                 setIsLoading(false);
             });
 
@@ -118,8 +122,30 @@ export function AgencyAnalyticsPage() {
         };
     }, [activeView, filters]);
 
-    const filterOptions =
-        analytics?.filterOptions ?? getAnalyticsFilterOptions();
+    useEffect(() => {
+        if (activeView !== 'repository' || independentOptions) {
+            return;
+        }
+
+        const controller = new AbortController();
+        setOptionsError(false);
+
+        void fetchAnalyticsFilterOptions(controller.signal)
+            .then((options) => {
+                if (!controller.signal.aborted) {
+                    setIndependentOptions(options);
+                }
+            })
+            .catch(() => {
+                if (!controller.signal.aborted) {
+                    setOptionsError(true);
+                }
+            });
+
+        return () => controller.abort();
+    }, [activeView, independentOptions, optionsAttempt]);
+
+    const availableOptions = analytics?.filterOptions ?? independentOptions;
 
     const visibleMostAccessed = useMemo(() => {
         const records = analytics?.mostAccessedResearch ?? [];
@@ -166,10 +192,12 @@ export function AgencyAnalyticsPage() {
             if (result.success) {
                 setFeedback(`${result.fileName} is ready for download.`);
             }
-        } catch {
+        } catch (error) {
             setIsExportOpen(false);
             setFeedback(
-                'Unable to export repository analytics. Please try again.',
+                error instanceof Error
+                    ? error.message
+                    : 'Unable to export repository analytics. Please try again.',
             );
             setFeedbackIsError(true);
         } finally {
@@ -210,34 +238,58 @@ export function AgencyAnalyticsPage() {
                 <main className="px-4 py-8 lg:px-[47px]">
                     <div className="mx-auto flex max-w-[1280px] flex-col gap-5">
                         <AnalyticsHeader
-                            onExport={
-                                activeView === 'repository'
-                                    ? () => setIsExportOpen(true)
-                                    : undefined
-                            }
+                            onExport={() => setIsExportOpen(true)}
                         />
 
                         <AnalyticsViewSwitch
                             activeView={activeView}
                             onViewChange={(view) => {
                                 setActiveView(view);
+                                setIsExportOpen(false);
                                 setFeedback('');
                                 setFeedbackIsError(false);
                             }}
                         />
 
                         {activeView === 'project-reports' ? (
-                            <ProjectReportAnalyticsSection />
+                            <ProjectReportAnalyticsSection
+                                isExportOpen={isExportOpen}
+                                onExportOpenChange={setIsExportOpen}
+                            />
                         ) : (
                             <>
                                 <AnalyticsFilters
                                     filters={filters}
-                                    options={filterOptions}
+                                    options={
+                                        availableOptions ??
+                                        getAnalyticsFilterOptions()
+                                    }
                                     onFiltersChange={updateFilters}
                                     onClearFilters={() =>
-                                        updateFilters(initialFilters)
+                                        updateFilters({ ...initialFilters })
                                     }
                                 />
+
+                                {optionsError && !availableOptions ? (
+                                    <div
+                                        role="alert"
+                                        className="flex flex-wrap items-center gap-3 text-sm text-[#b91c1c]"
+                                    >
+                                        Could not load the analytics filter
+                                        choices.
+                                        <button
+                                            type="button"
+                                            className="font-semibold underline"
+                                            onClick={() =>
+                                                setOptionsAttempt(
+                                                    (attempt) => attempt + 1,
+                                                )
+                                            }
+                                        >
+                                            Retry loading filters
+                                        </button>
+                                    </div>
+                                ) : null}
 
                                 {feedback ? (
                                     <div
@@ -301,6 +353,9 @@ export function AgencyAnalyticsPage() {
 
                                         <DownloadActivityChart
                                             data={analytics.downloadTrends}
+                                            year={
+                                                analytics.downloadActivityYear
+                                            }
                                             onSelect={openChartDrillDown}
                                         />
 
@@ -317,11 +372,15 @@ export function AgencyAnalyticsPage() {
             </AgencyAdminLayout>
 
             <ExportReportDialog
-                open={isExportOpen}
+                open={activeView === 'repository' && isExportOpen}
                 filters={filters}
                 isExporting={isExporting}
                 onOpenChange={setIsExportOpen}
-                onConfirm={handleExportConfirm}
+                onConfirm={(format) => {
+                    if (format !== 'xlsx') {
+                        void handleExportConfirm(format);
+                    }
+                }}
             />
 
             <AnalyticsDrillDownDialog

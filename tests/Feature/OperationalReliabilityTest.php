@@ -27,6 +27,7 @@ test('database queue reservation exceeds every configured job timeout', function
 
 test('retryable jobs and notifications have bounded attempts timeouts and backoff', function () {
     $retryable = [
+        new ParsePdfDocumentJob(1, 1, 1, 1),
         new ExtractResearchMetadataJob(1, 1, 1, 1),
         new ClassifyResearchSdgJob(1, 1, 1, 1),
         new AccessRequestApprovedNotification([]),
@@ -39,7 +40,9 @@ test('retryable jobs and notifications have bounded attempts timeouts and backof
             ->and($job->backoff)->toBe([10, 30, 60]);
     }
 
-    expect((new ParsePdfDocumentJob(1, 1, 1, 1))->tries)->toBe(1);
+    $parser = new ParsePdfDocumentJob(1, 1, 1, 1);
+    expect($parser->uniqueId())->toBe('pdf-parsing:1')
+        ->and($parser->middleware())->toHaveCount(1);
 });
 
 test('scheduler monitors queue depth every minute without overlap', function () {
@@ -99,7 +102,7 @@ test('ubuntu worker and scheduler examples preserve graceful operational boundar
     $schedulerTimer = file_get_contents(base_path('deploy/systemd/rikms-scheduler.timer'));
 
     expect($queueUnit)
-        ->toContain('queue:work --queue=health,default')
+        ->toContain('queue:work database --queue=health,ai-processing,default')
         ->toContain('EnvironmentFile=-/etc/rikms/rikms.env')
         ->toContain('--tries=3')
         ->toContain('--timeout=120')

@@ -4,9 +4,11 @@ import type { DownloadTrend } from '@/types/analytics';
 
 export function DownloadActivityChart({
     data,
+    year,
     onSelect,
 }: {
     data: DownloadTrend[];
+    year: number;
     onSelect: (title: string, description: string) => void;
 }) {
     const max = Math.max(...data.map((item) => item.downloads), 0);
@@ -35,8 +37,8 @@ export function DownloadActivityChart({
     return (
         <article className="rounded-[14px] border border-[#e5e7eb] bg-white p-6 shadow-[0px_1px_3px_0px_rgba(0,0,0,0.08),0px_1px_2px_0px_rgba(0,0,0,0.06)]">
             <ChartHeading
-                title="Research Download Activity"
-                description="Monthly download trend for the current filter set."
+                title={`Research Download Activity (${year})`}
+                description="Downloads recorded during this calendar year for research matching the filters."
             />
 
             {total === 0 ? (
@@ -82,8 +84,8 @@ export function DownloadActivityChart({
                                     className="cursor-pointer"
                                     onClick={() =>
                                         onSelect(
-                                            `${point.month} Downloads`,
-                                            `${point.downloads.toLocaleString()} downloads were recorded in ${point.month} for the current filter set.`,
+                                            `${point.month} ${year} Downloads`,
+                                            `${point.downloads.toLocaleString()} downloads were recorded in ${point.month} ${year} for research matching the filters.`,
                                         )
                                     }
                                 />

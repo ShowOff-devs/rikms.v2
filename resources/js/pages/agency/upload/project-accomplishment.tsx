@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import AgencyAdminLayout from '@/components/agency/AgencyAdminLayout';
 import UploadWizard from '@/components/upload/wizard/UploadWizard';
 import { projectAccomplishmentUploadConfig } from '@/config/upload/projectAccomplishmentUploadConfig';
+import { parWorkflow } from '@/features/reports/par/workflow';
 import { useAgencySession } from '@/lib/auth/agency-auth';
 import { browserRecoveryUserId } from '@/lib/upload/draft-recovery';
 
@@ -79,7 +80,7 @@ export default function ProjectAccomplishmentUploadPage({
                     recoveryScope={{
                         agencyId: session.agencyId,
                         userId: recoveryUserId,
-                        documentType: 'project-accomplishment',
+                        documentType: parWorkflow.recovery.documentType,
                     }}
                 />
             </AgencyAdminLayout>

@@ -278,6 +278,31 @@ describe('terminal report workflow', () => {
         );
     });
 
+    it('prefers explicit document classification over contradictory legacy evidence', () => {
+        const data = hydrateReportWorkflowFromRecord({
+            id: 10,
+            title: 'Explicit Terminal Report',
+            authors: [],
+            status: 'draft',
+            document_type: 'terminal-report',
+            category: 'Project Accomplishment Report',
+            files: [
+                {
+                    id: 11,
+                    research_id: 10,
+                    original_name: 'legacy-par.pdf',
+                    mime_type: 'application/pdf',
+                    size_bytes: 1024,
+                    file_type: 'project-accomplishment',
+                    status: 'active',
+                },
+            ],
+        });
+
+        expect(data.documentType).toBe('terminal-report');
+        expect(data.selectedWorkflow).toBe('terminal-report');
+    });
+
     it('serializes scoped non-file recovery state', () => {
         const data = createInitialReportWorkflowData('terminal-report');
         data.details.reportTitle = 'Recovered title';

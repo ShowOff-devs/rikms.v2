@@ -1,8 +1,11 @@
 <?php
 
+use App\Models\Research;
+use App\Models\ResearchFile;
 use App\Services\PlatformSettingsService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
 
 /*
@@ -68,4 +71,28 @@ function testPdfContent(int $bytes = 131072): string
 function testPdfUpload(string $name = 'document.pdf', int $kilobytes = 128): UploadedFile
 {
     return UploadedFile::fake()->createWithContent($name, testPdfContent($kilobytes * 1024));
+}
+
+function testRestrictedMainPdf(Research $research): ResearchFile
+{
+    $path = "research/{$research->id}/restricted.pdf";
+    $contents = testPdfContent(256);
+    Storage::fake('local')->put($path, $contents);
+
+    return $research->files()->create([
+        'agency_id' => $research->agency_id,
+        'uploaded_by' => $research->uploaded_by,
+        'original_name' => 'approved-research.pdf',
+        'stored_name' => 'restricted.pdf',
+        'disk' => 'local',
+        'path' => $path,
+        'mime_type' => 'application/pdf',
+        'extension' => 'pdf',
+        'size_bytes' => strlen($contents),
+        'checksum' => hash('sha256', $contents),
+        'file_type' => 'research_document',
+        'visibility' => 'private',
+        'access_level' => 'restricted',
+        'status' => 'active',
+    ]);
 }
