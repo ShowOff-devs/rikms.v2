@@ -22,7 +22,8 @@ export type ManagedAgency = {
     website?: string;
     contactEmail?: string;
     officeAddress?: string;
-    agencyAdmins: AgencyAdminAssignment[];
+    agencyAdmins: (AgencyAdminAssignment & { accessLabel?: string })[];
+    usableAgencyAdminsCount?: number;
     totalResearch: number;
     status: AgencyStatus;
     lastUpdated: string;

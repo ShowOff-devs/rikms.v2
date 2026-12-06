@@ -42,7 +42,7 @@ export function ResearchStudyView({ item }: RepositoryViewContentProps) {
                         <dt className="text-[#6a7282]">Agency</dt>
                         <dd>{item.agency || 'Not provided'}</dd>
                         <dt className="text-[#6a7282]">Year</dt>
-                        <dd>{item.year}</dd>
+                        <dd>{item.year ?? 'Unspecified'}</dd>
                         <dt className="text-[#6a7282]">Category</dt>
                         <dd>{item.category}</dd>
                     </dl>

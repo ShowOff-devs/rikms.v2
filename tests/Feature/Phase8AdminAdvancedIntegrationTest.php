@@ -13,10 +13,13 @@ use App\Models\ResearchFile;
 use App\Models\Role;
 use App\Models\SecurityEvent;
 use App\Models\User;
+use App\Services\PrivilegedCredentialSessions;
+use App\Services\RequiredAuditWriter;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Facades\Storage;
 
 function createPhase8Role(string $slug): Role
@@ -640,7 +643,86 @@ test('agency management adds an administrator without removing existing administ
     $this->getJson("/api/admin/agencies/{$agency->id}")
         ->assertOk()
         ->assertJsonCount(2, 'data.agency_admins')
+        ->assertJsonPath('data.usable_agency_admins_count', 2)
         ->assertJsonMissing(['email' => $ordinaryUser->email]);
+});
+
+test('an invite-only second agency admin can recover failed delivery, activate and sign in', function () {
+    $agency = createPhase8Agency('agency-invitation-retry');
+    $superAdmin = createPhase8User('super_admin');
+    createPhase8User('agency_admin', $agency);
+    config()->set('mail.default', 'smtp');
+    config()->set('mail.mailers.smtp.scheme', 'tls');
+
+    $id = $this->actingAs($superAdmin)->postJson('/api/admin/agency-admin-users', [
+        'full_name' => 'Backup Admin',
+        'email' => 'backup-invite@example.test',
+        'agency_id' => $agency->id,
+        'status' => 'active',
+        'send_invite' => true,
+    ])->assertCreated()->assertJsonPath('data.status', 'pending_activation')
+        ->assertJsonPath('meta.invite_sent', false)->json('data.id');
+
+    $this->getJson("/api/admin/agencies/{$agency->id}")->assertJsonPath('data.usable_agency_admins_count', 1);
+    $this->getJson("/api/admin/agency-admin-users?agency_id={$agency->id}&status=pending_activation")
+        ->assertJsonPath('data.0.agency.usable_agency_admins_count', 1);
+    $this->travel(2)->minutes();
+    Notification::fake();
+    $this->postJson("/api/admin/agency-admin-users/{$id}/password-reset")->assertOk();
+    $backup = User::findOrFail($id);
+    $token = Notification::sent($backup, ResetPassword::class)->sole()->token;
+
+    auth()->guard('web')->logout();
+    auth()->shouldUse('web');
+    auth()->forgetGuards();
+    $this->post(route('password.update'), [
+        'token' => $token,
+        'email' => $backup->email,
+        'password' => 'New-password-123!',
+        'password_confirmation' => 'New-password-123!',
+    ])->assertSessionHasNoErrors();
+
+    expect($backup->fresh()->isActive())->toBeTrue()
+        ->and($backup->fresh()->hasVerifiedEmail())->toBeTrue();
+
+    $this->postJson('/agency/login', [
+        'email' => $backup->email,
+        'password' => 'New-password-123!',
+        'agency' => $agency->slug,
+    ])->assertSuccessful();
+    $this->getJson('/api/agency/dashboard')->assertOk();
+    $this->actingAs($superAdmin)->getJson("/api/admin/agencies/{$agency->id}")
+        ->assertJsonPath('data.usable_agency_admins_count', 2);
+});
+
+test('agency admin email edits clear verification and agency transfers invalidate earlier sessions', function () {
+    $oldAgency = createPhase8Agency('agency-transfer-old');
+    $newAgency = createPhase8Agency('agency-transfer-new');
+    $superAdmin = createPhase8User('super_admin');
+    $target = createPhase8User('agency_admin', $oldAgency);
+    $payload = [
+        'full_name' => $target->name,
+        'email' => $target->email,
+        'agency_id' => $newAgency->id,
+        'status' => 'active',
+    ];
+    $originalSessionVersion = $target->credential_session_version;
+
+    $this->actingAs($superAdmin)->patchJson("/api/admin/agency-admin-users/{$target->id}", $payload)
+        ->assertOk()->assertJsonPath('data.agency_id', $newAgency->id);
+    $this->actingAs($target->fresh())->withSession([PrivilegedCredentialSessions::SESSION_KEY => $originalSessionVersion])
+        ->getJson('/agency/dashboard')->assertUnauthorized();
+
+    config()->set('sanctum.stateful', ['localhost']);
+    $this->actingAs($target->fresh())->withSession([PrivilegedCredentialSessions::SESSION_KEY => $originalSessionVersion])
+        ->getJson('/api/agency/dashboard', ['Origin' => 'http://localhost'])->assertUnauthorized();
+
+    Password::broker('users')->createToken($target);
+    $payload['email'] = 'changed-agency-admin@example.test';
+    $this->actingAs($superAdmin)->patchJson("/api/admin/agency-admin-users/{$target->id}", $payload)
+        ->assertOk()->assertJsonPath('data.email_verified_at', null);
+    $this->assertDatabaseMissing('password_reset_tokens', ['email' => $target->email]);
+    $this->getJson("/api/admin/agencies/{$newAgency->id}")->assertJsonPath('data.usable_agency_admins_count', 0);
 });
 
 test('admin initiated agency password resets are rate limited and logged', function () {
@@ -668,7 +750,7 @@ test('agency archival rolls back its status and administrator assignments if aud
     $agency = createPhase8Agency('archive-audit-failure');
     $admin = createPhase8User('agency_admin', $agency);
     $superAdmin = createPhase8User('super_admin');
-    $this->mock(\App\Services\RequiredAuditWriter::class, function ($audit): void {
+    $this->mock(RequiredAuditWriter::class, function ($audit): void {
         $audit->shouldReceive('record')->once()->andThrow(new RuntimeException('Audit unavailable'));
     });
 

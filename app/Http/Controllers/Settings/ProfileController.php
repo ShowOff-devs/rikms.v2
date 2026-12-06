@@ -38,6 +38,7 @@ class ProfileController extends Controller
     {
         return Inertia::render('settings/profile', [
             'mustVerifyEmail' => $request->user() instanceof MustVerifyEmail,
+            'requiresDeactivationReview' => $request->user()->isAgencyAdmin(),
             'status' => $request->session()->get('status'),
         ]);
     }
@@ -169,6 +170,7 @@ class ProfileController extends Controller
         DB::transaction(function () use ($request, $userId): void {
             $user = User::query()->lockForUpdate()->findOrFail($userId);
             abort_if($user->isSuperAdmin(), 403, 'Super Admin accounts cannot be deleted through profile settings.');
+            abort_if($user->isAgencyAdmin(), 403, 'Request account deactivation through Agency Settings.');
 
             $oldValues = $user->only(['agency_id', 'role', 'status', 'archived_at', 'archived_by', 'archive_reason', 'deleted_at']);
             $user->forceFill([

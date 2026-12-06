@@ -198,17 +198,19 @@ export function AccountInformationCard({
                     <Field
                         label="Current Password"
                         required
-                        error={errors.currentPassword}
+                        error={errors.profileCurrentPassword}
                     >
                         <input
-                            data-field="currentPassword"
+                            data-field="profileCurrentPassword"
                             value={currentPassword}
                             onChange={(event) =>
                                 onCurrentPasswordChange(event.target.value)
                             }
                             type="password"
                             autoComplete="current-password"
-                            aria-invalid={Boolean(errors.currentPassword)}
+                            aria-invalid={Boolean(
+                                errors.profileCurrentPassword,
+                            )}
                             className={inputClass}
                         />
                     </Field>

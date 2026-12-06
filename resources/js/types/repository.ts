@@ -6,9 +6,10 @@ export type RepositoryDocumentType =
 export type RepositoryStatus =
     | 'draft'
     | 'revision-required'
+    | 'approved'
     | 'published'
     | 'pending'
-    | 'restricted'
+    | 'unknown'
     | 'archived'
     | 'superseded';
 
@@ -52,11 +53,13 @@ export type RepositoryItem = {
     authors: RepositoryAuthor[];
     agency: string;
     documentType: RepositoryDocumentType;
-    year: number;
+    year: number | null;
     status: RepositoryStatus;
     capabilities: {
         canUpdate: boolean;
         canSubmit: boolean;
+        canArchive: boolean;
+        canCreateRevision: boolean;
     };
     moderationNote?: string;
     moderationConcernType?: string;
@@ -163,7 +166,6 @@ export type RepositoryAnalytics = {
 
 export type RepositorySearchResult = {
     items: RepositoryItem[];
-    filteredItems: RepositoryItem[];
     total: number;
     page: number;
     perPage: number;

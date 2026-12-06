@@ -93,9 +93,10 @@ const sortOptions: Array<{ label: string; value: RepositorySortKey }> = [
 const statusStyles: Record<RepositoryStatus, string> = {
     draft: 'border-[#fee685] bg-[#fffbeb] text-[#bb4d00]',
     'revision-required': 'border-[#fdba74] bg-[#fff7ed] text-[#c2410c]',
+    approved: 'border-[#bedbff] bg-[#eff6ff] text-[#1447e6]',
     published: 'border-[#b9f8cf] bg-[#dcfce7] text-[#008236]',
     pending: 'border-[#bedbff] bg-[#eff6ff] text-[#1447e6]',
-    restricted: 'border-[#ffc9c9] bg-[#fef2f2] text-[#e7000b]',
+    unknown: 'border-[#e5e7eb] bg-[#f8fafc] text-[#4a5565]',
     archived: 'border-[#e5e7eb] bg-[#f8fafc] text-[#4a5565]',
     superseded: 'border-[#e5e7eb] bg-[#f8fafc] text-[#4a5565]',
 };
@@ -121,6 +122,7 @@ function updateQueryPage(
 
 export default function AgencyResearchRepositoryPage() {
     const session = useAgencySession();
+    const hasSession = Boolean(session);
     const analyticsRef = useRef<HTMLElement | null>(null);
     const [query, setQuery] = useState<RepositoryQuery>(
         getInitialRepositoryQuery,
@@ -136,6 +138,8 @@ export default function AgencyResearchRepositoryPage() {
     const [isViewModalOpen, setIsViewModalOpen] = useState(false);
     const [isArchiveModalOpen, setIsArchiveModalOpen] = useState(false);
     const [isArchiving, setIsArchiving] = useState(false);
+    const [loadError, setLoadError] = useState<string | null>(null);
+    const [archiveError, setArchiveError] = useState<string | null>(null);
     const [toast, setToast] = useState<string | null>(null);
 
     useEffect(() => {
@@ -145,21 +149,30 @@ export default function AgencyResearchRepositoryPage() {
     }, [session]);
 
     useEffect(() => {
-        let isCurrent = true;
+        if (!hasSession) {
+            return;
+        }
 
-        searchRepository(query).then((nextResult) => {
-            if (!isCurrent) {
-                return;
-            }
+        const controller = new AbortController();
+        searchRepository(query, controller.signal)
+            .then((nextResult) => {
+                if (!controller.signal.aborted) {
+                    setResult(nextResult);
+                }
+            })
+            .catch(() => {
+                if (!controller.signal.aborted) {
+                    setLoadError('Unable to load repository documents.');
+                }
+            })
+            .finally(() => {
+                if (!controller.signal.aborted) {
+                    setIsLoading(false);
+                }
+            });
 
-            setResult(nextResult);
-            setIsLoading(false);
-        });
-
-        return () => {
-            isCurrent = false;
-        };
-    }, [query, refreshKey]);
+        return () => controller.abort();
+    }, [query, refreshKey, hasSession]);
 
     const hasActiveFilters = useMemo(
         () =>
@@ -194,12 +207,18 @@ export default function AgencyResearchRepositoryPage() {
 
     const updateQuery = (nextQuery: Partial<RepositoryQuery>) => {
         setIsLoading(true);
+        setLoadError(null);
         setQuery((current) => updateQueryPage(current, nextQuery));
     };
 
     const clearFilters = () => {
+        updateQuery(defaultQuery);
+    };
+
+    const refresh = () => {
         setIsLoading(true);
-        setQuery(defaultQuery);
+        setLoadError(null);
+        setRefreshKey((current) => current + 1);
     };
 
     const handleAnalyticsAction = () => {
@@ -218,26 +237,32 @@ export default function AgencyResearchRepositoryPage() {
     };
 
     const openArchiveModal = (item: RepositoryItem) => {
+        setArchiveError(null);
         setSelectedItem(item);
         setIsArchiveModalOpen(true);
     };
 
     const handleArchiveConfirm = async () => {
-        if (!selectedItem) {
+        if (!selectedItem?.capabilities.canArchive || isArchiving) {
             return;
         }
 
         setIsArchiving(true);
-        const archived = await archiveRepositoryItem(selectedItem.id);
+        setArchiveError(null);
 
-        if (archived) {
+        try {
+            await archiveRepositoryItem(selectedItem.id);
             setToast('Research moved to the Archive module.');
-            setRefreshKey((current) => current + 1);
+            setIsArchiveModalOpen(false);
+            setSelectedItem(null);
+            refresh();
+        } catch {
+            setArchiveError(
+                'Unable to archive this document. Refresh the repository if its status or permissions changed.',
+            );
+        } finally {
+            setIsArchiving(false);
         }
-
-        setIsArchiving(false);
-        setIsArchiveModalOpen(false);
-        setSelectedItem(null);
     };
 
     return (
@@ -293,9 +318,11 @@ export default function AgencyResearchRepositoryPage() {
                                     <p className="text-sm leading-5 font-medium text-[#4a5565]">
                                         {isLoading
                                             ? 'Loading documents...'
-                                            : total === 0
-                                              ? 'No documents found'
-                                              : `Showing ${start}-${end} of ${total} documents`}
+                                            : loadError
+                                              ? 'Documents unavailable'
+                                              : total === 0
+                                                ? 'No documents found'
+                                                : `Showing ${start}-${end} of ${total} documents`}
                                     </p>
                                 </div>
 
@@ -324,13 +351,32 @@ export default function AgencyResearchRepositoryPage() {
                                           )
                                         : null}
 
-                                    {!isLoading && items.length === 0 ? (
+                                    {loadError ? (
+                                        <div
+                                            role="alert"
+                                            className="col-span-full rounded-xl border bg-white p-4 text-sm"
+                                        >
+                                            <p>{loadError}</p>
+                                            <button
+                                                type="button"
+                                                className="mt-2 font-semibold text-[#1e3a8a]"
+                                                onClick={refresh}
+                                            >
+                                                Try again
+                                            </button>
+                                        </div>
+                                    ) : null}
+
+                                    {!isLoading &&
+                                    !loadError &&
+                                    items.length === 0 ? (
                                         <RepositoryEmptyState
                                             onClearFilters={clearFilters}
                                         />
                                     ) : null}
 
                                     {!isLoading &&
+                                        !loadError &&
                                         items.map((item) =>
                                             viewMode === 'grid' ? (
                                                 <RepositoryCard
@@ -360,7 +406,7 @@ export default function AgencyResearchRepositoryPage() {
                                         )}
                                 </div>
 
-                                {!isLoading && total > 0 ? (
+                                {!isLoading && !loadError && total > 0 ? (
                                     <Pagination
                                         page={page}
                                         totalPages={totalPages}
@@ -371,7 +417,7 @@ export default function AgencyResearchRepositoryPage() {
                                 ) : null}
                             </div>
 
-                            {showAnalytics && analytics ? (
+                            {showAnalytics && !loadError && analytics ? (
                                 <AnalyticsPanel
                                     ref={analyticsRef}
                                     analytics={analytics}
@@ -395,7 +441,12 @@ export default function AgencyResearchRepositoryPage() {
                     item={selectedItem}
                     open={isArchiveModalOpen}
                     isArchiving={isArchiving}
+                    error={archiveError}
                     onOpenChange={(open) => {
+                        if (isArchiving) {
+                            return;
+                        }
+
                         setIsArchiveModalOpen(open);
 
                         if (!open) {
@@ -731,7 +782,7 @@ function RepositoryCard({
                             {repositoryDocumentTypeLabels[item.documentType]}
                         </span>
                         <span className="inline-flex h-[19px] items-center rounded-full bg-[#f3f4f6] px-2 text-[10px] leading-[15px] font-semibold text-[#6a7282]">
-                            {item.year}
+                            {item.year ?? 'Year unspecified'}
                         </span>
                     </div>
                     <StatusBadge status={item.status} />
@@ -819,7 +870,7 @@ function RepositoryListItem({
                             {repositoryDocumentTypeLabels[item.documentType]}
                         </span>
                         <span className="inline-flex h-[21px] items-center rounded-full bg-[#f3f4f6] px-2.5 text-[10px] font-semibold text-[#6a7282]">
-                            {item.year}
+                            {item.year ?? 'Year unspecified'}
                         </span>
                         <StatusBadge status={item.status} />
                         <AccessBadge accessType={item.accessType} />
@@ -1329,8 +1380,9 @@ function Pagination({
                     Previous
                 </button>
                 {Array.from(
-                    { length: totalPages },
-                    (_, index) => index + 1,
+                    { length: Math.min(totalPages, 5) },
+                    (_, index) =>
+                        Math.max(1, Math.min(page - 2, totalPages - 4)) + index,
                 ).map((pageNumber) => (
                     <button
                         key={pageNumber}

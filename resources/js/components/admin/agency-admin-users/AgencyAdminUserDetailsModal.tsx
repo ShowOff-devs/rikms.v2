@@ -83,7 +83,12 @@ export function AgencyAdminUserDetailsModal({
                             <div className="flex justify-between gap-4 border-b border-[#f3f4f6] pb-3">
                                 <dt className="text-[#6a7282]">Status</dt>
                                 <dd className="font-medium text-[#1e2939] capitalize">
-                                    {user.status}
+                                    {user.status === 'pending_activation'
+                                        ? 'Awaiting invitation acceptance'
+                                        : user.status === 'active' &&
+                                            !user.emailVerified
+                                          ? 'Awaiting email verification'
+                                          : user.status}
                                 </dd>
                             </div>
                             {user.deactivationRequestedAt ? (

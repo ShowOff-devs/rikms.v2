@@ -8,6 +8,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import type { AgencyAdminUser } from '@/types/admin-users';
+import { AgencyAdminCoverageWarning } from './AgencyAdminCoverageWarning';
 
 type RemoveAgencyAdminModalProps = {
     user: AgencyAdminUser | null;
@@ -43,6 +44,8 @@ export function RemoveAgencyAdminModal({
                         {user.fullName} - {user.agencyShortName}
                     </p>
                 )}
+
+                {user && <AgencyAdminCoverageWarning user={user} />}
 
                 {serverError && (
                     <p

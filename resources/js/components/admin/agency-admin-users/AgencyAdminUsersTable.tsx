@@ -109,7 +109,16 @@ export function AgencyAdminUsersTable({
                 </thead>
                 <tbody>
                     {users.map((user, index) => {
-                        const isActive = user.status === 'active';
+                        const isActive =
+                            user.status === 'active' && user.emailVerified;
+                        const statusLabel =
+                            user.status === 'pending_activation'
+                                ? 'Awaiting invitation acceptance'
+                                : user.status === 'active'
+                                  ? user.emailVerified
+                                      ? 'Active'
+                                      : 'Awaiting email verification'
+                                  : 'Inactive';
 
                         return (
                             <tr
@@ -173,7 +182,7 @@ export function AgencyAdminUsersTable({
                                                         : 'bg-[#99a1af]'
                                                 }`}
                                             />
-                                            {isActive ? 'Active' : 'Inactive'}
+                                            {statusLabel}
                                         </span>
                                         {user.deactivationRequestedAt ? (
                                             <span className="rounded-full border border-[#fed7aa] bg-[#fff7ed] px-2 py-0.5 text-[10px] leading-3 font-semibold text-[#c2410c]">

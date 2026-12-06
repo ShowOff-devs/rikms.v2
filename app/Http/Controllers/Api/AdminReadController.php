@@ -91,7 +91,7 @@ class AdminReadController extends Controller
             ->whereNull('archived_at')
             ->when($request->user()->adminAccessScope() === 'agency', fn (Builder $query) => $query->whereKey($request->user()->agency_id))
             ->with('agencyAdmins.roles')
-            ->withCount('research')
+            ->withCount(['research', 'usableAgencyAdmins'])
             ->when($request->filled('status'), fn (Builder $query) => $query->where('status', $request->string('status')))
             ->when($request->filled('type'), function (Builder $query) use ($request): void {
                 $type = match ($request->string('type')->toString()) {
@@ -158,7 +158,7 @@ class AdminReadController extends Controller
 
         return ApiResponse::success(
             'Admin agency detail retrieved.',
-            (new AgencyResource($agency->load('agencyAdmins.roles')->loadCount('research')))->resolve($request),
+            (new AgencyResource($agency->load('agencyAdmins.roles')->loadCount(['research', 'usableAgencyAdmins'])))->resolve($request),
         );
     }
 

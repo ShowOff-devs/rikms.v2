@@ -10,6 +10,7 @@ export function EditDocumentActions({
     onSaveDraft,
     onPublish,
     onArchive,
+    canArchive,
     canCreateRevision = false,
     onCreateRevision,
 }: {
@@ -22,6 +23,7 @@ export function EditDocumentActions({
     onSaveDraft: () => void;
     onPublish: () => void;
     onArchive: () => void;
+    canArchive: boolean;
     canCreateRevision?: boolean;
     onCreateRevision?: () => void;
 }) {
@@ -49,7 +51,7 @@ export function EditDocumentActions({
                             </button>
                         ) : null}
                     </div>
-                ) : (
+                ) : canArchive ? (
                     <button
                         type="button"
                         onClick={onArchive}
@@ -59,7 +61,7 @@ export function EditDocumentActions({
                         <Archive className="size-4" />
                         Archive
                     </button>
-                )}
+                ) : null}
                 {canEdit ? (
                     <div className="flex flex-col gap-2 sm:flex-row">
                         <button

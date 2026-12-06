@@ -98,9 +98,26 @@ export function AgencyDetailsModal({
                                                   <span className="block text-xs font-normal text-[#99a1af]">
                                                       {admin.email}
                                                   </span>
+                                                  {admin.accessLabel && (
+                                                      <span className="block text-xs font-normal text-slate-600">
+                                                          {admin.accessLabel}
+                                                      </span>
+                                                  )}
                                               </span>
                                           ))
                                         : 'Unassigned'}
+                                    {agency.status === 'active' &&
+                                        agency.usableAgencyAdminsCount !==
+                                            undefined && (
+                                            <span className="mt-2 block text-xs text-slate-600">
+                                                {agency.usableAgencyAdminsCount}{' '}
+                                                active, verified{' '}
+                                                {agency.usableAgencyAdminsCount ===
+                                                1
+                                                    ? 'admin'
+                                                    : 'admins'}
+                                            </span>
+                                        )}
                                 </dd>
                             </div>
                             <div className="flex justify-between gap-4 border-b border-[#f3f4f6] pb-3">

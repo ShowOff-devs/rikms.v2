@@ -103,7 +103,9 @@ Route::middleware(['auth', 'verified', 'role:agency_admin', 'agency.scope'])->gr
     ]))->name('agency.analytics.project-reports.show');
     Route::inertia('/agency/notifications', 'agency/notifications')->name('agency.notifications');
     Route::inertia('/agency/profile', 'agency/profile')->name('agency.profile');
-    Route::inertia('/agency/settings', 'agency/settings')->name('agency.settings');
+    Route::get('/agency/settings', fn () => Inertia::render('agency/settings', [
+        'strongPasswordRequired' => app()->isProduction(),
+    ]))->name('agency.settings');
     Route::redirect('/agency/settings/two-factor', '/settings/two-factor')->name('agency.settings.two-factor');
     Route::inertia('/agency/upload', 'agency/upload')->name('agency.upload');
     Route::inertia('/agency/upload/research', 'agency/upload/research')->name('agency.upload.research');

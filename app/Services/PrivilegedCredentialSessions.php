@@ -25,12 +25,17 @@ class PrivilegedCredentialSessions
         }
     }
 
-    public function keepCurrent(Request $request, User $user): void
+    public function keepCurrent(Request $request, User $user, bool $regenerateCsrfToken = true): void
     {
         $guard = Auth::guard('web');
         $guard->setUser($user);
         $request->session()->put(self::SESSION_KEY, $user->credential_session_version);
         $request->session()->put('password_hash_web', $guard->hashPasswordForCookie($user->getAuthPassword()));
-        $request->session()->regenerate(true);
+        if ($regenerateCsrfToken) {
+            $request->session()->regenerate(true);
+        } else {
+            // The agency API client keeps using the CSRF token from the loaded page.
+            $request->session()->migrate(true);
+        }
     }
 }

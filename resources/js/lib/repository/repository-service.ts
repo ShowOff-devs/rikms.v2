@@ -18,7 +18,6 @@ import type {
     RepositoryAnalytics,
     RepositoryDistributionPoint,
     RepositoryDocumentType,
-    RepositoryFacetOption,
     RepositoryFacets,
     RepositoryFileReplacement,
     RepositoryItem,
@@ -39,6 +38,7 @@ type AgencyResearchApiRecord = {
     agency?: { short_name?: string | null; name?: string | null };
     publication_year?: number | null;
     document_type?: string | null;
+    repository_type?: RepositoryDocumentType;
     status: string;
     revision_required?: boolean;
     moderation_issue_type?: string | null;
@@ -48,6 +48,8 @@ type AgencyResearchApiRecord = {
     capabilities?: {
         can_update?: boolean;
         can_submit?: boolean;
+        can_archive?: boolean;
+        can_create_revision?: boolean;
     };
     access_level?: string | null;
     sdgs?: string[];
@@ -77,35 +79,43 @@ type AgencyResearchFileApiRecord = {
 
 const normalize = (value: string | number) => String(value).toLowerCase();
 
-const uniqueSorted = <T extends string | number>(values: T[]) =>
-    Array.from(new Set(values)).sort((first, second) =>
-        String(first).localeCompare(String(second)),
-    );
+type RepositoryCounts = Record<
+    | 'documentTypes'
+    | 'years'
+    | 'statuses'
+    | 'sdgs'
+    | 'accessTypes'
+    | 'categories',
+    Record<string, number>
+>;
 
-const countOption = <T extends string | number>(
-    value: T,
-    label: string,
-    count: number,
-): RepositoryFacetOption<T> => ({ label, value, count });
+type RepositoryMeta = {
+    pagination: {
+        current_page: number;
+        per_page: number;
+        total: number;
+        last_page: number;
+    };
+    facets: RepositoryCounts;
+    analytics: { counts: RepositoryCounts; total: number; aiTagged: number };
+};
 
-const countBy = <T extends string>(
-    values: T[],
-    colorMap: Record<string, string>,
-): RepositoryDistributionPoint[] => {
-    const counts = values.reduce<Record<string, number>>((items, value) => {
-        items[value] = (items[value] ?? 0) + 1;
-
-        return items;
-    }, {});
-
+function distribution(
+    counts: Record<string, number>,
+    colors: Record<string, string>,
+): RepositoryDistributionPoint[] {
     return Object.entries(counts)
         .map(([label, value]) => ({
             label,
             value,
-            color: colorMap[label] ?? '#1e3a8a',
+            color: colors[label] ?? '#1e3a8a',
         }))
-        .sort((first, second) => second.value - first.value);
-};
+        .sort(
+            (first, second) =>
+                second.value - first.value ||
+                first.label.localeCompare(second.label),
+        );
+}
 
 function formatBytes(bytes?: number | null) {
     if (!bytes || bytes <= 0) {
@@ -269,239 +279,111 @@ function calculateMetadataCompletion(
     return Math.round((completed / checks.length) * 100);
 }
 
-export function getRepositoryItemsSnapshot() {
-    return [];
-}
-
-export async function getRepositoryItems(): Promise<RepositoryItem[]> {
-    const records = await getApiRepositoryItems();
-
-    return records.filter((item) => item.status !== 'archived');
-}
-
-export async function getArchivedRepositoryItems(): Promise<RepositoryItem[]> {
-    const { data } = await fetchApi<AgencyResearchApiRecord[]>(
-        '/api/agency/archive/research?per_page=100',
-    );
-
-    return data.map(mapRepositoryItemFromApi);
-}
-
 export function getRepositoryFacets(
-    records: RepositoryItem[] = getRepositoryItemsSnapshot(),
+    counts?: RepositoryCounts,
 ): RepositoryFacets {
+    const options = <T extends string>(
+        labels: Record<T, string>,
+        values?: Record<string, number>,
+    ) =>
+        (Object.keys(labels) as T[]).map((value) => ({
+            value,
+            label: labels[value],
+            count: values?.[value] ?? 0,
+        }));
+
     return {
-        documentTypes: (
-            Object.keys(
-                repositoryDocumentTypeLabels,
-            ) as RepositoryDocumentType[]
-        ).map((documentType) =>
-            countOption(
-                documentType,
-                repositoryDocumentTypeLabels[documentType],
-                records.filter((record) => record.documentType === documentType)
-                    .length,
-            ),
+        documentTypes: options(
+            repositoryDocumentTypeLabels,
+            counts?.documentTypes,
         ),
-        years: uniqueSorted(records.map((record) => record.year))
-            .sort((first, second) => second - first)
-            .map((year) =>
-                countOption(
-                    year,
-                    String(year),
-                    records.filter((record) => record.year === year).length,
-                ),
-            ),
-        statuses: (
-            Object.keys(repositoryStatusLabels) as RepositoryStatus[]
-        ).map((status) =>
-            countOption(
-                status,
-                repositoryStatusLabels[status],
-                records.filter((record) => record.status === status).length,
-            ),
-        ),
-        sdgs: Array.from({ length: 17 }, (_, index) => `SDG ${index + 1}`).map(
-            (sdg) =>
-                countOption(
-                    sdg,
-                    sdg,
-                    records.filter((record) => record.sdgs.includes(sdg))
-                        .length,
-                ),
-        ),
-        accessTypes: (
-            Object.keys(repositoryAccessTypeLabels) as RepositoryAccessType[]
-        ).map((accessType) =>
-            countOption(
-                accessType,
-                repositoryAccessTypeLabels[accessType],
-                records.filter((record) => record.accessType === accessType)
-                    .length,
-            ),
-        ),
-        categories: uniqueSorted(records.map((record) => record.category)).map(
-            (category) =>
-                countOption(
-                    category,
-                    category,
-                    records.filter((record) => record.category === category)
-                        .length,
-                ),
-        ),
+        statuses: options(repositoryStatusLabels, counts?.statuses),
+        accessTypes: options(repositoryAccessTypeLabels, counts?.accessTypes),
+        years: Object.entries(counts?.years ?? {})
+            .map(([label, count]) => ({ value: Number(label), label, count }))
+            .sort((first, second) => second.value - first.value),
+        sdgs: Array.from({ length: 17 }, (_, index) => {
+            const sdg = `SDG ${index + 1}`;
+
+            return { value: sdg, label: sdg, count: counts?.sdgs[sdg] ?? 0 };
+        }),
+        categories: Object.entries(counts?.categories ?? {})
+            .map(([label, count]) => ({ value: label, label, count }))
+            .sort((first, second) => first.label.localeCompare(second.label)),
     };
 }
 
-function matchesSearch(record: RepositoryItem, search: string) {
-    if (!search.trim()) {
-        return true;
-    }
-
-    const haystack = [
-        record.title,
-        record.abstract,
-        record.authors
-            .map((author) => `${author.name} ${author.email}`)
-            .join(' '),
-        record.agency,
-        repositoryDocumentTypeLabels[record.documentType],
-        repositoryStatusLabels[record.status],
-        repositoryAccessTypeLabels[record.accessType],
-        record.category,
-        record.keywords.join(' '),
-        record.sdgs.join(' '),
-        String(record.year),
-    ]
-        .map(normalize)
-        .join(' ');
-
-    return haystack.includes(normalize(search.trim()));
-}
-
-export function filterRepositoryItems(
-    records: RepositoryItem[],
-    query: RepositoryQuery,
-) {
-    return records.filter((record) => {
-        const documentTypeMatch =
-            query.documentType === 'all' ||
-            record.documentType === query.documentType;
-        const yearMatch = query.year === 'all' || record.year === query.year;
-        const statusMatch =
-            query.status === 'all' || record.status === query.status;
-        const sdgMatch = query.sdg === 'all' || record.sdgs.includes(query.sdg);
-        const accessTypeMatch =
-            query.accessType === 'all' ||
-            record.accessType === query.accessType;
-        const categoryMatch =
-            query.category === 'all' || record.category === query.category;
-
-        return (
-            matchesSearch(record, query.search) &&
-            documentTypeMatch &&
-            yearMatch &&
-            statusMatch &&
-            sdgMatch &&
-            accessTypeMatch &&
-            categoryMatch
-        );
-    });
-}
-
-export function sortRepositoryItems(
-    records: RepositoryItem[],
-    query: Pick<RepositoryQuery, 'sort'>,
-) {
-    return [...records].sort((first, second) => {
-        if (query.sort === 'oldest') {
-            return (
-                new Date(first.updatedAt).getTime() -
-                new Date(second.updatedAt).getTime()
-            );
-        }
-
-        if (query.sort === 'title-asc') {
-            return first.title.localeCompare(second.title);
-        }
-
-        if (query.sort === 'title-desc') {
-            return second.title.localeCompare(first.title);
-        }
-
-        if (query.sort === 'status') {
-            return first.status.localeCompare(second.status);
-        }
-
-        if (query.sort === 'document-type') {
-            return first.documentType.localeCompare(second.documentType);
-        }
-
-        return (
-            new Date(second.updatedAt).getTime() -
-            new Date(first.updatedAt).getTime()
-        );
-    });
-}
-
-export function getRepositoryAnalytics(
-    records: RepositoryItem[],
-): RepositoryAnalytics {
-    const allSdgs = records.flatMap((record) => record.sdgs);
-    const sdgDistribution = countBy(allSdgs, repositorySdgColors);
-    const documentTypeDistribution = countBy(
-        records.map(
-            (record) => repositoryDocumentTypeLabels[record.documentType],
-        ),
-        {
-            'Research Study': repositoryDocumentTypeColors['research-study'],
-            'Terminal Report': repositoryDocumentTypeColors['terminal-report'],
-            'Project Accomplishment Report':
-                repositoryDocumentTypeColors['project-accomplishment'],
-        },
-    );
-    const categoryBreakdown = countBy(
-        records.map((record) => record.category),
-        repositoryCategoryColors,
-    );
+function getRepositoryAnalytics({
+    counts,
+    total,
+    aiTagged,
+}: RepositoryMeta['analytics']): RepositoryAnalytics {
+    const sdgDistribution = distribution(counts.sdgs, repositorySdgColors);
 
     return {
-        totalDocuments: records.length,
-        publishedDocuments: records.filter(
-            (record) => record.status === 'published',
-        ).length,
-        sdgCount: new Set(allSdgs).size,
-        aiTaggedCount: records.filter((record) => record.isAiTagged).length,
+        totalDocuments: total,
+        publishedDocuments: counts.statuses.published ?? 0,
+        sdgCount: sdgDistribution.length,
+        aiTaggedCount: aiTagged,
         sdgDistribution,
-        documentTypeDistribution,
+        documentTypeDistribution: distribution(
+            counts.documentTypes,
+            repositoryDocumentTypeColors,
+        ).map((point) => ({
+            ...point,
+            label: repositoryDocumentTypeLabels[
+                point.label as RepositoryDocumentType
+            ],
+        })),
         topSdgs: sdgDistribution.slice(0, 8),
-        categoryBreakdown,
+        categoryBreakdown: distribution(
+            counts.categories,
+            repositoryCategoryColors,
+        ),
     };
 }
 
 export async function searchRepository(
     query: RepositoryQuery,
+    signal?: AbortSignal,
 ): Promise<RepositorySearchResult> {
-    const records = await getRepositoryItems();
-    const filteredItems = sortRepositoryItems(
-        filterRepositoryItems(records, query),
-        query,
-    );
-    const totalPages = Math.max(
-        1,
-        Math.ceil(filteredItems.length / query.perPage),
-    );
-    const page = Math.min(Math.max(query.page, 1), totalPages);
-    const start = (page - 1) * query.perPage;
+    const params = new URLSearchParams({
+        page: String(query.page),
+        per_page: String(query.perPage),
+        sort: query.sort,
+    });
+    const filters = {
+        document_type: query.documentType,
+        year: query.year,
+        status: query.status,
+        sdg: query.sdg,
+        access_type: query.accessType,
+        category: query.category,
+    };
+
+    if (query.search.trim()) {
+        params.set('search', query.search.trim());
+    }
+
+    for (const [key, value] of Object.entries(filters)) {
+        if (value !== 'all') {
+            params.set(key, String(value));
+        }
+    }
+
+    const { data, meta } = await fetchApi<
+        AgencyResearchApiRecord[],
+        RepositoryMeta
+    >(`/api/agency/research/repository?${params}`, { signal });
 
     return {
-        items: filteredItems.slice(start, start + query.perPage),
-        filteredItems,
-        total: filteredItems.length,
-        page,
-        perPage: query.perPage,
-        totalPages,
-        facets: getRepositoryFacets(records),
-        analytics: getRepositoryAnalytics(filteredItems),
+        items: data.map(mapRepositoryItemFromApi),
+        total: meta.pagination.total,
+        page: meta.pagination.current_page,
+        perPage: meta.pagination.per_page,
+        totalPages: meta.pagination.last_page,
+        facets: getRepositoryFacets(meta.facets),
+        analytics: getRepositoryAnalytics(meta.analytics),
     };
 }
 
@@ -703,14 +585,6 @@ export async function previewRepositoryFile(
     window.setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
 }
 
-async function getApiRepositoryItems() {
-    const { data } = await fetchApi<AgencyResearchApiRecord[]>(
-        '/api/agency/research?per_page=100',
-    );
-
-    return data.map(mapRepositoryItemFromApi);
-}
-
 function mapRepositoryItemFromApi(
     record: AgencyResearchApiRecord,
 ): RepositoryItem {
@@ -739,12 +613,17 @@ function mapRepositoryItemFromApi(
         abstract: record.abstract ?? '',
         authors: authors.map((name) => ({ name, email: '' })),
         agency: record.agency?.short_name ?? record.agency?.name ?? '',
-        documentType: mapRepositoryDocumentType(record, file),
-        year: record.publication_year ?? new Date().getFullYear(),
+        documentType:
+            record.repository_type ?? mapRepositoryDocumentType(record, file),
+        year: record.publication_year ?? null,
         status: mapRepositoryStatus(record.status),
         capabilities: {
             canUpdate: Boolean(record.capabilities?.can_update),
             canSubmit: Boolean(record.capabilities?.can_submit),
+            canArchive: Boolean(record.capabilities?.can_archive),
+            canCreateRevision: Boolean(
+                record.capabilities?.can_create_revision,
+            ),
         },
         moderationNote: record.moderation_note?.trim() || undefined,
         moderationConcernType: record.moderation_issue_type
@@ -795,6 +674,7 @@ function mapRepositoryStatus(status: string): RepositoryStatus {
 
     if (
         status === 'draft' ||
+        status === 'approved' ||
         status === 'published' ||
         status === 'archived' ||
         status === 'superseded'
@@ -806,7 +686,7 @@ function mapRepositoryStatus(status: string): RepositoryStatus {
         return 'pending';
     }
 
-    return 'restricted';
+    return 'unknown';
 }
 
 function mapRepositoryAccessType(

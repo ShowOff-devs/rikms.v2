@@ -41,21 +41,30 @@ export function RepositoryCardActions({
                     <Eye className="size-4" />
                     View
                 </DropdownMenuItem>
-                <DropdownMenuItem
-                    onClick={() => onEdit(item)}
-                    className="h-9 cursor-pointer rounded-[8px] text-sm text-[#364153] focus:bg-[#eff6ff] focus:text-[#1e3a8a]"
-                >
-                    <Edit3 className="size-4" />
-                    Edit
-                </DropdownMenuItem>
-                <DropdownMenuSeparator className="bg-[#f3f4f6]" />
-                <DropdownMenuItem
-                    onClick={() => onArchive(item)}
-                    className="h-9 cursor-pointer rounded-[8px] text-sm text-[#ca3500] focus:bg-[#fff7ed] focus:text-[#ca3500]"
-                >
-                    <Archive className="size-4" />
-                    Archive
-                </DropdownMenuItem>
+                {item.capabilities.canUpdate ||
+                item.capabilities.canCreateRevision ? (
+                    <DropdownMenuItem
+                        onClick={() => onEdit(item)}
+                        className="h-9 cursor-pointer rounded-[8px] text-sm text-[#364153] focus:bg-[#eff6ff] focus:text-[#1e3a8a]"
+                    >
+                        <Edit3 className="size-4" />
+                        {item.capabilities.canUpdate
+                            ? 'Edit'
+                            : 'Revision options'}
+                    </DropdownMenuItem>
+                ) : null}
+                {item.capabilities.canArchive ? (
+                    <>
+                        <DropdownMenuSeparator className="bg-[#f3f4f6]" />
+                        <DropdownMenuItem
+                            onClick={() => onArchive(item)}
+                            className="h-9 cursor-pointer rounded-[8px] text-sm text-[#ca3500] focus:bg-[#fff7ed] focus:text-[#ca3500]"
+                        >
+                            <Archive className="size-4" />
+                            Archive
+                        </DropdownMenuItem>
+                    </>
+                ) : null}
             </DropdownMenuContent>
         </DropdownMenu>
     );

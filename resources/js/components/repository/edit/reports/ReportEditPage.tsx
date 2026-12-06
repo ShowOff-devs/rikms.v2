@@ -1086,7 +1086,10 @@ export function ReportEditPage({
                                 onSaveDraft={() => void save(false)}
                                 onPublish={() => void save(true)}
                                 onArchive={() => void archive()}
-                                canCreateRevision={item.status === 'published'}
+                                canArchive={item.capabilities.canArchive}
+                                canCreateRevision={
+                                    item.capabilities.canCreateRevision
+                                }
                                 onCreateRevision={() => void createRevision()}
                             />
                         </>

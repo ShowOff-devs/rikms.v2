@@ -14,12 +14,16 @@ use App\Models\AuditLog;
 use App\Models\Notification;
 use App\Models\Research;
 use App\Models\ResearchFile;
+use App\Services\AgencyRepositoryQuery;
 use App\Support\ApiResponse;
+use App\Support\DocumentTypes;
 use App\Support\Statuses;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Validation\Rule;
 
 class AgencyReadController extends Controller
 {
@@ -119,6 +123,54 @@ class AgencyReadController extends Controller
             ResearchResource::class,
             $request,
         );
+    }
+
+    public function repository(Request $request, AgencyRepositoryQuery $repository): JsonResponse
+    {
+        $filters = $request->validate([
+            'search' => ['nullable', 'string', 'max:255'],
+            'document_type' => ['sometimes', Rule::in(DocumentTypes::ALL)],
+            'status' => ['sometimes', Rule::in(['draft', 'revision-required', 'pending', 'approved', 'published', 'archived', 'superseded', 'unknown'])],
+            'year' => ['sometimes', 'integer'],
+            'sdg' => ['sometimes', 'string', 'max:50'],
+            'access_type' => ['sometimes', Rule::in(['public', 'restricted', 'request-access', 'embargo', 'external-link'])],
+            'category' => ['sometimes', 'string', 'max:120'],
+            'sort' => ['sometimes', Rule::in(['newest', 'oldest', 'title-asc', 'title-desc', 'status', 'document-type'])],
+            'page' => ['sometimes', 'integer', 'min:1', 'max:2147483647'],
+            'per_page' => ['sometimes', 'integer', 'min:1', 'max:100'],
+        ]);
+
+        $agencyId = (int) $request->user()->agency_id;
+        $scope = Research::query()->where('research.agency_id', $agencyId)
+            ->whereNull('research.archived_at')
+            ->whereNotIn('research.status', [Statuses::RESEARCH_ARCHIVED, Statuses::RESEARCH_SUPERSEDED]);
+        $rows = $repository->rows(clone $scope, $agencyId);
+        $filtered = $repository->filter(clone $rows, $filters);
+        $analytics = $repository->summary(clone $filtered, $agencyId);
+        $hasFilters = array_diff_key($filters, array_flip(['sort', 'page', 'per_page'])) !== [];
+        $perPage = $this->perPage($request);
+        $page = min($filters['page'] ?? 1, max(1, (int) ceil($analytics['total'] / $perPage)));
+        $pageRows = $repository->sort($filtered, $filters['sort'] ?? 'newest')
+            ->orderByDesc('id')->forPage($page, $perPage)->get(['id', 'repository_type']);
+        $records = $scope->whereKey($pageRows->pluck('id')->all())
+            ->with([
+                'agency',
+                'latestModerationDecision.reviewer',
+                'files' => fn ($query) => $query->where('agency_id', $agencyId),
+            ])->get()->keyBy('id');
+        $items = $pageRows->map(function ($row) use ($records) {
+            $record = $records->get($row->id);
+            $record?->setAttribute('repository_type', $row->repository_type);
+
+            return $record;
+        })->filter()->values();
+
+        return $this->paginatedResponse('Agency repository retrieved.',
+            new LengthAwarePaginator($items, $analytics['total'], $perPage, $page),
+            ResearchResource::class, $request, [
+                'facets' => $hasFilters ? $repository->summary($rows)['counts'] : $analytics['counts'],
+                'analytics' => $analytics,
+            ]);
     }
 
     public function researchShow(Request $request, Research $research): JsonResponse

@@ -8,8 +8,10 @@ use App\Http\Resources\UserResource;
 use App\Models\Agency;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\PrivilegedCredentialSessions;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
+use App\Support\Statuses;
 use App\Support\UserName;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
@@ -42,7 +44,7 @@ class AdminAgencyAdminUserController extends Controller
             'recently_created' => (clone $summaryQuery)->where('created_at', '>=', now()->subDays(30))->count(),
         ];
         $query = $agencyAdminScope(User::query()
-            ->with(['agency', 'roles'])
+            ->with(['agency' => fn ($agency) => $agency->withCount('usableAgencyAdmins'), 'roles'])
             ->withMax([
                 'securityEvents as last_login_at' => fn (Builder $query) => $query->where('event_type', 'login.success'),
             ], 'created_at'))
@@ -124,7 +126,10 @@ class AdminAgencyAdminUserController extends Controller
                 'email' => str($validated['email'])->lower()->toString(),
                 'password' => Hash::make($validated['temporary_password'] ?? Str::random(24)),
                 'role' => 'agency_admin',
-                'status' => $validated['status'],
+                'status' => $validated['status'] === Statuses::USER_ACTIVE
+                    && $request->boolean('send_invite') && empty($validated['temporary_password'])
+                        ? Statuses::USER_PENDING_ACTIVATION
+                        : $validated['status'],
             ]);
 
             $user->roles()->syncWithoutDetaching([
@@ -181,15 +186,32 @@ class AdminAgencyAdminUserController extends Controller
         $user = DB::transaction(function () use ($request, $validated, $user): User {
             Agency::query()->whereKey($validated['agency_id'])->whereNull('archived_at')->where('status', 'active')->lockForUpdate()->firstOrFail();
             $user = User::query()->lockForUpdate()->findOrFail($user->id);
-            $oldValues = $user->only(['agency_id', 'name', 'first_name', 'last_name', 'email', 'status']);
+            $this->abortUnlessAgencyAdmin($user);
+            $oldValues = $user->only(['agency_id', 'name', 'first_name', 'last_name', 'email', 'email_verified_at', 'status']);
+            $email = str($validated['email'])->lower()->toString();
+            $emailChanged = $user->email !== $email;
 
             $user->forceFill([
                 'agency_id' => $validated['agency_id'],
                 ...UserName::attributes($validated['full_name']),
-                'email' => str($validated['email'])->lower()->toString(),
+                'email' => $email,
+                'email_verified_at' => $emailChanged ? null : $user->email_verified_at,
                 'role' => 'agency_admin',
-                'status' => $validated['status'],
-            ])->save();
+                'status' => $validated['status'] === Statuses::USER_ACTIVE && $user->status === Statuses::USER_PENDING_ACTIVATION
+                    ? Statuses::USER_PENDING_ACTIVATION
+                    : $validated['status'],
+            ]);
+
+            if ($emailChanged) {
+                // Reset tokens are keyed by email. Discard tokens for both addresses.
+                DB::table(config('auth.passwords.users.table'))->whereIn('email', [$oldValues['email'], $email])->delete();
+            }
+
+            if ($user->isDirty(['agency_id', 'email', 'status'])) {
+                app(PrivilegedCredentialSessions::class)->revoke($user);
+            } else {
+                $user->save();
+            }
 
             $user->roles()->syncWithoutDetaching([
                 $this->agencyAdminRole()->id => [
@@ -222,7 +244,7 @@ class AdminAgencyAdminUserController extends Controller
     public function sendPasswordReset(Request $request, User $user): JsonResponse
     {
         $this->abortUnlessAgencyAdmin($user);
-        abort_unless($user->isActive(), 404);
+        abort_unless($user->isActive() || $user->status === Statuses::USER_PENDING_ACTIVATION, 404);
 
         try {
             $status = Password::broker('users')->sendResetLink(['email' => $user->email]);
@@ -268,7 +290,8 @@ class AdminAgencyAdminUserController extends Controller
                 'archived_at' => now(),
                 'archived_by' => $request->user()?->id,
                 'archive_reason' => 'Removed from Agency Admin Users by super admin.',
-            ])->save();
+            ]);
+            app(PrivilegedCredentialSessions::class)->revoke($user);
 
             AuditLogger::record(
                 $request,
@@ -296,9 +319,16 @@ class AdminAgencyAdminUserController extends Controller
             $this->abortUnlessAgencyAdmin($user);
             $oldValues = $user->only(['status', 'deactivation_requested_at']);
             $user->forceFill([
-                'status' => $status,
+                'status' => $status === Statuses::USER_ACTIVE && $user->status === Statuses::USER_PENDING_ACTIVATION
+                    ? Statuses::USER_PENDING_ACTIVATION
+                    : $status,
                 'deactivation_requested_at' => null,
-            ])->save();
+            ]);
+            if ($user->isDirty('status')) {
+                app(PrivilegedCredentialSessions::class)->revoke($user);
+            } else {
+                $user->save();
+            }
 
             AuditLogger::record(
                 $request,

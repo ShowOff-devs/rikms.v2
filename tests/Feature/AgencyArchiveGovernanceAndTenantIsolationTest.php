@@ -53,6 +53,51 @@ test('archive lists every authorized page with stable ties and archive year filt
     $this->getJson('/api/agency/archive/research?sort=id&per_page=101')->assertUnprocessable();
 });
 
+test('the active repository searches and counts across pages within the agency', function () {
+    $agency = governanceAgency('repository-pages');
+    $owner = governanceUser($agency, 'repository-pages@example.test');
+    $foreignAgency = governanceAgency('repository-foreign');
+    $foreign = governanceUser($foreignAgency, 'repository-foreign@example.test');
+    $approved = governanceResearch($agency, $owner, 'older-approved', 'approved');
+    $approved->update([
+        'publication_year' => null, 'authors' => ['Maria Cruz'], 'sdgs' => ['SDG 4'],
+        'category' => 'Terminal Report',
+    ]);
+    $base = governanceResearch($agency, $owner, 'repository-seed')->getAttributes();
+    unset($base['id']);
+    DB::table('research')->insert(collect(range(1, 100))->map(fn (int $i) => [
+        ...$base,
+        'slug' => 'repository-page-'.$i, 'title' => 'Repository page '.$i,
+    ])->all());
+    governanceResearch($foreignAgency, $foreign, 'foreign-approved', 'approved');
+    governanceResearch($agency, $owner, 'published-repository', 'published');
+    governanceArchivedResearch($agency, $owner, 'hidden-repository');
+
+    $this->actingAs($owner);
+    $url = '/api/agency/research/repository';
+    $first = $this->getJson($url.'?per_page=100')->assertOk()
+        ->assertJsonCount(100, 'data')
+        ->assertJsonPath('meta.pagination.total', 103)
+        ->assertJsonPath('meta.facets.years.2026', 102)
+        ->assertJsonPath('meta.analytics.counts.statuses.published', 1)->json('data');
+    $second = $this->getJson($url.'?page=2&per_page=100')->assertOk()
+        ->assertJsonCount(3, 'data')->json('data');
+    expect(array_column($first, 'id'))->not->toContain($approved->id)
+        ->and(array_column($second, 'id'))->toContain($approved->id);
+    $this->getJson($url.'?status=approved&search=Maria%20Cruz&document_type=terminal-report&sdg=SDG%204')
+        ->assertOk()->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.id', $approved->id)
+        ->assertJsonPath('data.0.publication_year', null)
+        ->assertJsonPath('data.0.capabilities.can_update', false)
+        ->assertJsonPath('data.0.capabilities.can_archive', false)
+        ->assertJsonPath('meta.analytics.total', 1)
+        ->assertJsonPath('meta.facets.statuses.draft', 101);
+    $this->getJson($url.'?status=draft&sort=title-asc')->assertOk()
+        ->assertJsonPath('data.0.capabilities.can_archive', true);
+    $this->getJson($url.'?status=published')->assertOk()
+        ->assertJsonPath('data.0.capabilities.can_create_revision', true);
+});
+
 test('archive activity persists across requests and suppresses foreign and system audit data', function () {
     $agency = governanceAgency('activity-owner');
     $owner = governanceUser($agency, 'activity-owner@example.test');
@@ -312,6 +357,26 @@ test('valid agency draft and rejected archives restore', function () {
         expect($archive->fresh()->restored_at)->not->toBeNull();
     }
 
+});
+
+test('remaining agency admin can recover archives after the original admin is removed', function () {
+    $agency = governanceAgency('handover');
+    $departing = governanceUser($agency, 'departing@example.test');
+    $remaining = governanceUser($agency, 'remaining@example.test');
+    $foreign = governanceUser(governanceAgency('handover-foreign'), 'foreign-handover@example.test');
+    $superAdmin = governanceSuperAdmin('handover-super@example.test');
+    $research = governanceResearch($agency, $departing, 'handover-current');
+    [$legacy] = governanceArchivedResearch($agency, $departing, 'handover-legacy');
+
+    $this->actingAs($departing)->postJson("/api/agency/research/{$research->id}/archive")->assertOk();
+    $this->actingAs($superAdmin)->deleteJson("/api/admin/agency-admin-users/{$departing->id}")->assertOk();
+
+    $this->actingAs($foreign)->postJson("/api/agency/research/{$research->id}/restore")->assertForbidden();
+
+    foreach ([$research, $legacy] as $record) {
+        $this->actingAs($remaining)->postJson("/api/agency/research/{$record->id}/restore")
+            ->assertOk()->assertJsonPath('data.status', 'draft');
+    }
 });
 
 test('mandatory audit failure rolls back an agency restore', function () {

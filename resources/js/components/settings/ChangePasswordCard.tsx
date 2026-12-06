@@ -125,7 +125,11 @@ function PasswordField({
                     onChange={(event) => onChange(event.target.value)}
                     type={visible ? 'text' : 'password'}
                     aria-invalid={Boolean(error)}
-                    autoComplete="new-password"
+                    autoComplete={
+                        field === 'currentPassword'
+                            ? 'current-password'
+                            : 'new-password'
+                    }
                     className={inputClass}
                 />
                 <button

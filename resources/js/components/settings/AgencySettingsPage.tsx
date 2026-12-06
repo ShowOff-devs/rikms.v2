@@ -9,6 +9,7 @@ import { NotificationSettingsPanel } from '@/components/settings/NotificationSet
 import { SecuritySettingsPanel } from '@/components/settings/SecuritySettingsPanel';
 import { SettingsSaveButton } from '@/components/settings/SettingsSaveButton';
 import { SettingsTabs } from '@/components/settings/SettingsTabs';
+import { ApiError } from '@/lib/api-client';
 import { useAgencySession } from '@/lib/auth/agency-auth';
 import {
     changePassword,
@@ -64,30 +65,40 @@ const emptyPassword: PasswordChangePayload = {
 };
 
 const accountSchema = z.object({
-    fullName: z.string().trim().min(1, 'Full Name is required.'),
+    fullName: z.string().trim().min(1, 'Full Name is required.').max(255),
     emailAddress: z
         .string()
         .trim()
         .min(1, 'Email Address is required.')
+        .max(255)
         .email('Enter a valid email address.'),
-    profilePhotoUrl: z.string().nullable().optional(),
 });
 
-const passwordSchema = z
-    .object({
-        currentPassword: z
-            .string()
-            .trim()
-            .min(1, 'Current password is required.'),
-        newPassword: z
-            .string()
-            .min(8, 'New password must be at least 8 characters.'),
-        confirmNewPassword: z.string(),
-    })
-    .refine((value) => value.newPassword === value.confirmNewPassword, {
-        path: ['confirmNewPassword'],
-        message: 'Confirm password must match the new password.',
-    });
+const passwordSchema = (strongPasswordRequired: boolean) =>
+    z
+        .object({
+            currentPassword: z
+                .string()
+                .trim()
+                .min(1, 'Current password is required.'),
+            newPassword: z
+                .string()
+                .min(strongPasswordRequired ? 12 : 8)
+                .refine(
+                    (value) =>
+                        !strongPasswordRequired ||
+                        (/\p{Ll}/u.test(value) &&
+                            /\p{Lu}/u.test(value) &&
+                            /\p{N}/u.test(value) &&
+                            /[\p{Z}\p{S}\p{P}]/u.test(value)),
+                    'Use uppercase and lowercase letters, a number, and a symbol.',
+                ),
+            confirmNewPassword: z.string(),
+        })
+        .refine((value) => value.newPassword === value.confirmNewPassword, {
+            path: ['confirmNewPassword'],
+            message: 'Confirm password must match the new password.',
+        });
 
 const securitySchema = z.object({
     twoFactorEnabled: z.boolean(),
@@ -115,7 +126,11 @@ const passwordFieldOrder: Array<keyof PasswordChangePayload> = [
     'confirmNewPassword',
 ];
 
-const accountFieldOrder = ['fullName', 'emailAddress', 'profilePhoto'];
+const accountFieldOrder = [
+    'fullName',
+    'emailAddress',
+    'profileCurrentPassword',
+];
 
 function errorLabelsFor(fields: string[]) {
     return fields.map((field) => fieldLabels[field] ?? field).join(', ');
@@ -138,10 +153,15 @@ function focusFirstError(errors: Record<string, string>, fieldOrder: string[]) {
     }, 0);
 }
 
-export function AgencySettingsPage() {
+export function AgencySettingsPage({
+    strongPasswordRequired,
+}: {
+    strongPasswordRequired: boolean;
+}) {
     const imageLimits = useAgencyImageLimits();
     const accountActionBusy = useRef(false);
     const session = useAgencySession();
+    const userId = session?.userId;
     const [search, setSearch] = useState('');
     const [activeTab, setActiveTab] = useState<SettingsTab>('account');
     const [settings, setSettings] = useState<AgencySettings | null>(null);
@@ -179,7 +199,7 @@ export function AgencySettingsPage() {
     }, [session]);
 
     useEffect(() => {
-        if (!session) {
+        if (userId == null) {
             return;
         }
 
@@ -222,7 +242,7 @@ export function AgencySettingsPage() {
         return () => {
             isCurrent = false;
         };
-    }, [session]);
+    }, [userId]);
 
     const hasPasswordChange = Object.values(password).some(Boolean);
     const dirtyTabs = useMemo(
@@ -256,7 +276,9 @@ export function AgencySettingsPage() {
         !isSaving &&
         !isLoading;
     const emailChanged = Boolean(
-        settings && account.emailAddress !== settings.account.emailAddress,
+        settings &&
+        account.emailAddress.trim().toLowerCase() !==
+            settings.account.emailAddress.toLowerCase(),
     );
 
     if (!session) {
@@ -353,9 +375,7 @@ export function AgencySettingsPage() {
         setSaveError('');
 
         try {
-            if (activeTab === 'account') {
-                await saveAccountSettings();
-            } else if (activeTab === 'notifications') {
+            if (activeTab === 'notifications') {
                 const updatedNotifications =
                     await updateNotificationSettings(notifications);
 
@@ -374,6 +394,7 @@ export function AgencySettingsPage() {
                 await saveSecuritySettings();
             }
         } catch (error) {
+            showServerFieldErrors(error, ['sessionTimeout']);
             setSaveError(
                 error instanceof Error
                     ? error.message
@@ -386,32 +407,25 @@ export function AgencySettingsPage() {
 
     const saveAccountSettings = async () => {
         const accountResult = accountSchema.safeParse(account);
-        const accountErrors: Record<string, string> = {};
 
         if (!accountResult.success) {
-            Object.assign(
-                accountErrors,
-                zodErrorsToRecord(accountResult.error),
-            );
-        }
-
-        if (Object.keys(accountErrors).length > 0) {
-            const nextErrors = { ...accountErrors };
+            const nextErrors = zodErrorsToRecord(accountResult.error);
             setErrors(nextErrors);
             focusFirstError(nextErrors, accountFieldOrder);
 
             throw new Error(
                 `Please fix the highlighted account fields: ${errorLabelsFor(
-                    Object.keys(accountErrors),
+                    Object.keys(nextErrors),
                 )}.`,
             );
         }
 
         if (emailChanged && !profileCurrentPassword) {
-            setErrors({ currentPassword: 'Current password is required.' });
-            focusFirstError({ currentPassword: 'required' }, [
-                'currentPassword',
-            ]);
+            const nextErrors = {
+                profileCurrentPassword: 'Current password is required.',
+            };
+            setErrors(nextErrors);
+            focusFirstError(nextErrors, accountFieldOrder);
 
             throw new Error(
                 'Enter your current password to change your email.',
@@ -420,6 +434,7 @@ export function AgencySettingsPage() {
 
         const updatedAccount = await updateAccountSettings({
             ...account,
+            ...accountResult.data,
             currentPassword: emailChanged ? profileCurrentPassword : undefined,
         });
 
@@ -457,6 +472,16 @@ export function AgencySettingsPage() {
         try {
             await callback();
         } catch (error) {
+            if (action === 'profile') {
+                showServerFieldErrors(error, accountFieldOrder, {
+                    currentPassword: 'profileCurrentPassword',
+                });
+            } else if (action === 'password') {
+                showServerFieldErrors(error, passwordFieldOrder, {
+                    newPassword_confirmation: 'confirmNewPassword',
+                });
+            }
+
             setSaveError(
                 error instanceof Error
                     ? error.message
@@ -513,7 +538,9 @@ export function AgencySettingsPage() {
 
     const savePassword = () =>
         runAccountAction('password', async () => {
-            const result = passwordSchema.safeParse(password);
+            const result = passwordSchema(strongPasswordRequired).safeParse(
+                password,
+            );
 
             if (!result.success) {
                 const nextErrors = zodErrorsToRecord(result.error);
@@ -674,11 +701,13 @@ export function AgencySettingsPage() {
                                     notifications, and security settings.
                                 </p>
                             </div>
-                            <SettingsSaveButton
-                                isSaving={isSaving}
-                                disabled={!canSave}
-                                onClick={handleSave}
-                            />
+                            {activeTab !== 'account' && (
+                                <SettingsSaveButton
+                                    isSaving={isSaving}
+                                    disabled={!canSave}
+                                    onClick={handleSave}
+                                />
+                            )}
                         </header>
 
                         {feedback ? (
@@ -753,9 +782,16 @@ export function AgencySettingsPage() {
                                             isSavingPassword={
                                                 accountAction === 'password'
                                             }
-                                            onCurrentPasswordChange={
-                                                setProfileCurrentPassword
-                                            }
+                                            onCurrentPasswordChange={(
+                                                value,
+                                            ) => {
+                                                clearFieldError(
+                                                    'profileCurrentPassword',
+                                                );
+                                                setProfileCurrentPassword(
+                                                    value,
+                                                );
+                                            }}
                                             onSaveProfile={() =>
                                                 runAccountAction(
                                                     'profile',
@@ -833,6 +869,30 @@ export function AgencySettingsPage() {
 
             return next;
         });
+    }
+
+    function showServerFieldErrors(
+        error: unknown,
+        fieldOrder: string[],
+        aliases: Record<string, string> = {},
+    ) {
+        if (!(error instanceof ApiError) || error.status !== 422) {
+            return;
+        }
+
+        const nextErrors: Record<string, string> = {};
+
+        for (const [key, value] of Object.entries(error.errors)) {
+            const field = aliases[key] ?? key;
+            const message = Array.isArray(value) ? value[0] : value;
+
+            if (message && fieldOrder.includes(field)) {
+                nextErrors[field] = message;
+            }
+        }
+
+        setErrors(nextErrors);
+        focusFirstError(nextErrors, fieldOrder);
     }
 }
 

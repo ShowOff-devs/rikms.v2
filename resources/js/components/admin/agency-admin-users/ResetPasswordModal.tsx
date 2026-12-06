@@ -24,22 +24,29 @@ export function ResetPasswordModal({
     onOpenChange,
     onConfirm,
 }: ResetPasswordModalProps) {
+    const isInvitation = user?.status === 'pending_activation';
+
     return (
         <Dialog open={Boolean(user)} onOpenChange={onOpenChange}>
             <DialogContent className="rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[440px]">
                 <DialogHeader>
                     <DialogTitle className="text-xl text-[#111827]">
-                        Reset Password?
+                        {isInvitation
+                            ? 'Resend Invitation?'
+                            : 'Reset Password?'}
                     </DialogTitle>
                     <DialogDescription className="text-[#6a7282]">
-                        A password reset instruction or temporary password will
-                        be sent to the user's registered email address.
+                        {isInvitation
+                            ? 'The user can set a password and activate their account using the link.'
+                            : 'A password reset link will be sent to the user’s registered email address.'}
                     </DialogDescription>
                 </DialogHeader>
 
                 {user && (
                     <p className="rounded-[8px] bg-[#f9fafb] px-3 py-2 text-sm text-[#4a5565]">
-                        Send reset instructions to {user.email}
+                        Send{' '}
+                        {isInvitation ? 'invitation' : 'reset instructions'} to{' '}
+                        {user.email}
                     </p>
                 )}
 
@@ -72,7 +79,7 @@ export function ResetPasswordModal({
                                 aria-hidden="true"
                             />
                         )}
-                        Send Reset
+                        {isInvitation ? 'Send Invitation' : 'Send Reset'}
                     </button>
                 </DialogFooter>
             </DialogContent>

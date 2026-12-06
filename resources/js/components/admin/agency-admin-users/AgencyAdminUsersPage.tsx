@@ -195,7 +195,20 @@ export function AgencyAdminUsersPage() {
             setCurrentPage(1);
             setReloadVersion((version) => version + 1);
             setIsCreateOpen(false);
-            setFeedback(created.message);
+
+            if (created.inviteMessage) {
+                if (created.user.status === 'inactive') {
+                    toast.warning(
+                        'Invitation could not be sent',
+                        'Activate the account before sending a new link.',
+                    );
+                } else {
+                    setResetError(created.message);
+                    setResetUser(created.user);
+                }
+            } else {
+                setFeedback(created.message);
+            }
         } catch (error) {
             setCreateError(apiMessage(error, 'Unable to create agency admin.'));
         } finally {
@@ -234,7 +247,7 @@ export function AgencyAdminUsersPage() {
 
         try {
             const updatedUser =
-                statusUser.status === 'active'
+                statusUser.status !== 'inactive'
                     ? await deactivateAgencyAdminUser(statusUser.id)
                     : await activateAgencyAdminUser(statusUser.id);
             setUsers((currentUsers) =>
@@ -268,7 +281,9 @@ export function AgencyAdminUsersPage() {
         try {
             await resetAgencyAdminPassword(resetUser.id);
             setFeedback(
-                `Password reset instructions were sent to ${resetUser.email}.`,
+                resetUser.status === 'pending_activation'
+                    ? `Invitation sent to ${resetUser.email}.`
+                    : `Password reset instructions were sent to ${resetUser.email}.`,
             );
             setResetUser(null);
         } catch (error) {

@@ -1,9 +1,5 @@
 import { router } from '@inertiajs/react';
-import {
-    AlertCircle,
-    ArrowLeft,
-    LoaderCircle,
-} from 'lucide-react';
+import { AlertCircle, ArrowLeft, LoaderCircle } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import AgencyAdminLayout from '@/components/agency/AgencyAdminLayout';
 import { BasicInformationSection } from '@/components/repository/edit/BasicInformationSection';
@@ -102,7 +98,10 @@ const validatePayload = (payload: RepositoryUpdatePayload) => {
         errors.sdgs = 'Select at least one SDG tag.';
     }
 
-    if (!Number.isInteger(payload.year) || payload.year < 1900) {
+    if (
+        payload.year !== null &&
+        (!Number.isInteger(payload.year) || payload.year < 1900)
+    ) {
         errors.year = 'Enter a valid publication year.';
     }
 
@@ -277,6 +276,11 @@ export function LegacyDocumentEditPage({
 
         const nextPayload = { ...form, ...payloadOverride };
         const nextErrors = validatePayload(nextPayload);
+
+        if (action === 'publish' && nextPayload.year === null) {
+            nextErrors.year = 'Enter a valid publication year.';
+        }
+
         setErrors(nextErrors);
 
         if (hasErrors(nextErrors)) {
@@ -475,10 +479,7 @@ export function LegacyDocumentEditPage({
 
         try {
             await downloadRepositoryFile(repositoryId, file.id, file.name);
-            toast.info(
-                'Download started',
-                `${file.name} is being downloaded.`,
-            );
+            toast.info('Download started', `${file.name} is being downloaded.`);
         } catch (error) {
             setMessage(
                 error instanceof Error
@@ -491,7 +492,7 @@ export function LegacyDocumentEditPage({
     const canEdit = canEditRepositoryItem(item);
     const canSubmit = canEdit && item?.capabilities.canSubmit === true;
     const lockedMessage = editLockMessage(item);
-    const canCreateRevision = item?.status === 'published';
+    const canCreateRevision = item?.capabilities.canCreateRevision;
 
     return (
         <AgencyAdminLayout
@@ -633,6 +634,7 @@ export function LegacyDocumentEditPage({
                                 onSaveDraft={() => commit('draft')}
                                 onPublish={() => commit('publish')}
                                 onArchive={() => setShowArchiveConfirm(true)}
+                                canArchive={item.capabilities.canArchive}
                                 canCreateRevision={canCreateRevision}
                                 onCreateRevision={handleCreateRevision}
                             />

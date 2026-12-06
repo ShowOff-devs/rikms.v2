@@ -24,6 +24,7 @@ import type {
 const statusOptions: RepositoryStatus[] = [
     'draft',
     'revision-required',
+    'approved',
     'published',
     'archived',
 ];

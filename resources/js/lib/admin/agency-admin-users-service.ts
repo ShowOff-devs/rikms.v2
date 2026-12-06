@@ -10,6 +10,7 @@ type AdminAgencyApiRecord = {
     id: number;
     name: string;
     short_name?: string | null;
+    usable_agency_admins_count?: number;
 };
 
 type AdminAgencyAdminUserApiRecord = {
@@ -22,6 +23,7 @@ type AdminAgencyAdminUserApiRecord = {
     role: string;
     roles?: string[];
     status: string;
+    email_verified_at?: string | null;
     deactivation_requested_at?: string | null;
     last_login_at?: string | null;
     agency?: AdminAgencyApiRecord | null;
@@ -260,7 +262,12 @@ function mapAgencyAdminUserFromApi(
         agencyName,
         agencyShortName,
         role: 'Agency Admin',
-        status: user.status === 'active' ? 'active' : 'inactive',
+        status:
+            user.status === 'active' || user.status === 'pending_activation'
+                ? user.status
+                : 'inactive',
+        emailVerified: Boolean(user.email_verified_at),
+        usableAgencyAdminsCount: user.agency?.usable_agency_admins_count,
         deactivationRequestedAt: user.deactivation_requested_at ?? null,
         lastLogin: user.last_login_at ?? undefined,
         avatarInitials: getInitials(fullName),

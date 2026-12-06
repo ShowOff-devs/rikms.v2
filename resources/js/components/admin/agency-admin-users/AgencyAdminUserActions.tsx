@@ -37,7 +37,7 @@ export function AgencyAdminUserActions({
     onResetPassword,
     onRemove,
 }: AgencyAdminUserActionsProps) {
-    const isActive = user.status === 'active';
+    const isActive = user.status !== 'inactive';
 
     return (
         <DropdownMenu>
@@ -76,9 +76,12 @@ export function AgencyAdminUserActions({
                         </DropdownMenuItem>
                         <DropdownMenuItem
                             onSelect={() => onResetPassword(user)}
+                            disabled={!isActive}
                         >
                             <KeyRound className="size-4" aria-hidden="true" />
-                            Reset Password
+                            {user.status === 'pending_activation'
+                                ? 'Resend Invitation'
+                                : 'Reset Password'}
                         </DropdownMenuItem>
                         <DropdownMenuSeparator />
                         <DropdownMenuItem

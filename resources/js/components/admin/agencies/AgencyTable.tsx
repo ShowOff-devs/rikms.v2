@@ -139,6 +139,20 @@ export function AgencyTable({
                                             Unassigned
                                         </span>
                                     )}
+                                    {agency.status === 'active' &&
+                                        agency.usableAgencyAdminsCount !==
+                                            undefined && (
+                                            <span
+                                                className={`block text-xs ${agency.usableAgencyAdminsCount < 2 ? 'text-amber-700' : 'text-slate-600'}`}
+                                            >
+                                                {agency.usableAgencyAdminsCount}{' '}
+                                                active, verified{' '}
+                                                {agency.usableAgencyAdminsCount ===
+                                                1
+                                                    ? 'admin'
+                                                    : 'admins'}
+                                            </span>
+                                        )}
                                 </td>
                                 <td className="px-4 text-center">
                                     <span className="inline-flex items-center gap-1.5 text-sm leading-5 text-[#364153]">

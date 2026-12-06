@@ -22,6 +22,7 @@ import type {
     AgencyAdminUserStatus,
     UpdateAgencyAdminUserPayload,
 } from '@/types/admin-users';
+import { AgencyAdminCoverageWarning } from './AgencyAdminCoverageWarning';
 
 type EditAgencyAdminModalProps = {
     user: AgencyAdminUser | null;
@@ -87,7 +88,9 @@ function EditAgencyAdminForm({
     const [fullName, setFullName] = useState(user.fullName);
     const [email, setEmail] = useState(user.email);
     const [agencyId, setAgencyId] = useState(user.agencyId);
-    const [status, setStatus] = useState<AgencyAdminUserStatus>(user.status);
+    const [status, setStatus] = useState<AgencyAdminUserStatus>(
+        user.status === 'inactive' ? 'inactive' : 'active',
+    );
     const [error, setError] = useState<string | null>(null);
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
@@ -198,6 +201,12 @@ function EditAgencyAdminForm({
                     className="h-10 w-full rounded-[8px] border border-[#e5e7eb] bg-[#f9fafb] px-3 text-sm text-[#6a7282]"
                 />
             </label>
+
+            {(status === 'inactive' ||
+                agencyId !== user.agencyId ||
+                email.trim().toLowerCase() !== user.email.toLowerCase()) && (
+                <AgencyAdminCoverageWarning user={user} />
+            )}
 
             <DialogFooter>
                 <button

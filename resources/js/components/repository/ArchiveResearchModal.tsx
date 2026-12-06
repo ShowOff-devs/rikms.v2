@@ -13,12 +13,14 @@ export function ArchiveResearchModal({
     item,
     open,
     isArchiving,
+    error,
     onOpenChange,
     onConfirm,
 }: {
     item: RepositoryItem | null;
     open: boolean;
     isArchiving: boolean;
+    error?: string | null;
     onOpenChange: (open: boolean) => void;
     onConfirm: () => void;
 }) {
@@ -43,6 +45,12 @@ export function ArchiveResearchModal({
                     <div className="rounded-[12px] border border-[#fee685] bg-[#fffbeb] px-4 py-3 text-sm font-semibold text-[#92400e]">
                         {item.title}
                     </div>
+                ) : null}
+
+                {error ? (
+                    <p role="alert" className="text-sm text-red-700">
+                        {error}
+                    </p>
                 ) : null}
 
                 <DialogFooter>

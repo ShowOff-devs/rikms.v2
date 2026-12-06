@@ -8,6 +8,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import type { AgencyAdminUser } from '@/types/admin-users';
+import { AgencyAdminCoverageWarning } from './AgencyAdminCoverageWarning';
 
 type UserStatusConfirmModalProps = {
     user: AgencyAdminUser | null;
@@ -24,7 +25,7 @@ export function UserStatusConfirmModal({
     onOpenChange,
     onConfirm,
 }: UserStatusConfirmModalProps) {
-    const isActive = user?.status === 'active';
+    const isActive = Boolean(user && user.status !== 'inactive');
     const actionLabel = isActive ? 'Deactivate' : 'Activate';
 
     return (
@@ -46,6 +47,8 @@ export function UserStatusConfirmModal({
                         {user.fullName} - {user.agencyShortName}
                     </p>
                 )}
+
+                {isActive && user && <AgencyAdminCoverageWarning user={user} />}
 
                 {serverError && (
                     <p

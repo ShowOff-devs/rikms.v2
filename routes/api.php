@@ -98,6 +98,7 @@ Route::prefix('agency')
         Route::post('/settings/deactivation-request', [AgencyProfileSettingsController::class, 'requestDeactivation'])->name('settings.deactivation-request');
         Route::delete('/settings/sessions/{sessionId}', [AgencyProfileSettingsController::class, 'revokeSession'])->name('settings.sessions.revoke');
         Route::get('/research', [AgencyReadController::class, 'research'])->name('research.index');
+        Route::get('/research/repository', [AgencyReadController::class, 'repository'])->name('research.repository');
         Route::post('/research', [AgencyResearchWriteController::class, 'store'])->name('research.store');
         Route::post('/research/reports/terminal-report', [AgencyResearchWriteController::class, 'storeTerminalReport'])->name('research.reports.terminal-report.store');
         Route::post('/research/reports/project-accomplishment', [AgencyResearchWriteController::class, 'storeProjectAccomplishment'])->name('research.reports.project-accomplishment.store');

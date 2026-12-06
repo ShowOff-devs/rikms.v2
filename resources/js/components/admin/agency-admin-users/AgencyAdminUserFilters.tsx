@@ -73,6 +73,9 @@ export function AgencyAdminUserFilters({
                     <SelectItem value="all">All status</SelectItem>
                     <SelectItem value="active">Active</SelectItem>
                     <SelectItem value="inactive">Inactive</SelectItem>
+                    <SelectItem value="pending_activation">
+                        Awaiting invitation acceptance
+                    </SelectItem>
                 </SelectContent>
             </Select>
 

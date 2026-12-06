@@ -47,11 +47,32 @@ class ResetUserPassword implements ResetsUserPasswords
             return;
         }
 
+        if ($user->isAgencyAdmin()) {
+            DB::transaction(function () use ($user, $input): void {
+                $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+                if ($locked->email !== $user->email || $locked->password !== $user->password
+                    || $locked->status !== $user->status || ! $locked->isAgencyAdmin() || $locked->archived_at !== null) {
+                    throw ValidationException::withMessages(['email' => [__('passwords.token')]]);
+                }
+
+                $this->saveResetPassword($locked, $input['password']);
+                app(PrivilegedCredentialSessions::class)->revoke($locked);
+                $user->setRawAttributes($locked->getAttributes(), true);
+            });
+
+            return;
+        }
+
+        $this->saveResetPassword($user, $input['password']);
+    }
+
+    private function saveResetPassword(User $user, string $password): void
+    {
         $wasPendingActivation = $user->status === Statuses::USER_PENDING_ACTIVATION;
         $oldValues = $wasPendingActivation ? $user->only(['status', 'email_verified_at']) : null;
 
         $user->forceFill([
-            'password' => $input['password'],
+            'password' => $password,
             'status' => $wasPendingActivation ? Statuses::USER_ACTIVE : $user->status,
             'email_verified_at' => $wasPendingActivation ? now() : $user->email_verified_at,
         ])->save();

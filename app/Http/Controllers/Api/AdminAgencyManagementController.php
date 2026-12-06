@@ -7,6 +7,7 @@ use App\Http\Resources\AgencyResource;
 use App\Models\Agency;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\PrivilegedCredentialSessions;
 use App\Services\RequiredAuditWriter;
 use App\Support\ApiResponse;
 use Illuminate\Http\JsonResponse;
@@ -207,6 +208,10 @@ class AdminAgencyManagementController extends Controller
             'role' => 'agency_admin',
         ])->save();
 
+        if ($admin->wasChanged('agency_id')) {
+            app(PrivilegedCredentialSessions::class)->revoke($admin);
+        }
+
         $role = Role::query()->where('slug', 'agency_admin')->first();
 
         if ($role) {
@@ -270,7 +275,7 @@ class AdminAgencyManagementController extends Controller
 
     private function agencyResource(Request $request, Agency $agency): array
     {
-        return (new AgencyResource($agency->fresh()->load('agencyAdmins.roles')->loadCount('research')))->resolve($request);
+        return (new AgencyResource($agency->fresh()->load('agencyAdmins.roles')->loadCount(['research', 'usableAgencyAdmins'])))->resolve($request);
     }
 
     private function uniqueSlug(string $value): string

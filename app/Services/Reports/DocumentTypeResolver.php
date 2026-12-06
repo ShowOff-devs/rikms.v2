@@ -11,7 +11,7 @@ class DocumentTypeResolver
     /**
      * Filter against the same explicit and legacy evidence used by inspect().
      */
-    public function constrain(Builder $query, ?string $type, ?callable $legacyStudy = null): void
+    public function constrain(Builder $query, ?string $type, ?callable $legacyStudy = null, ?int $fileAgencyId = null): void
     {
         $terminal = DocumentTypes::TERMINAL_REPORT;
         $par = DocumentTypes::PROJECT_ACCOMPLISHMENT;
@@ -20,10 +20,11 @@ class DocumentTypeResolver
         $fileType = $mysql ? 'BINARY research_files.file_type' : 'research_files.file_type';
         $category = $mysql ? "BINARY LOWER(COALESCE(research.category, ''))" : "LOWER(COALESCE(research.category, ''))";
 
-        $evidence = function (Builder $legacy, string $report, bool $present) use ($category, $fileType, $terminal): void {
+        $evidence = function (Builder $legacy, string $report, bool $present) use ($category, $fileType, $terminal, $fileAgencyId): void {
             $phrase = $report === $terminal ? '%terminal report%' : '%project accomplishment%';
             $files = fn (Builder $files) => $files->whereRaw("$fileType = ?", [$report])
-                ->where('status', 'active')->whereNull('archived_at');
+                ->where('status', 'active')->whereNull('archived_at')
+                ->when($fileAgencyId !== null, fn (Builder $files) => $files->where('agency_id', $fileAgencyId));
             if ($present) {
                 $legacy->where(fn (Builder $match) => $match->whereRaw("$category LIKE ?", [$phrase])
                     ->orWhereHas('files', $files));

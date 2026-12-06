@@ -139,7 +139,11 @@ export function ResearchViewModal({
                                 ]
                             }
                         </span>
-                        <DetailBadge label={String(displayItem.year)} />
+                        <DetailBadge
+                            label={String(
+                                displayItem.year ?? 'Year unspecified',
+                            )}
+                        />
                         <DetailBadge
                             label={repositoryStatusLabels[displayItem.status]}
                         />

@@ -90,6 +90,15 @@ class Agency extends Model
         return $this->hasMany(Project::class);
     }
 
+    public function usableAgencyAdmins()
+    {
+        return $this->users()
+            ->whereNull('archived_at')
+            ->where('status', 'active')
+            ->whereNotNull('email_verified_at')
+            ->whereHas('roles', fn ($roles) => $roles->where('slug', 'agency_admin')->where('is_active', true));
+    }
+
     public function researchFiles()
     {
         return $this->hasMany(ResearchFile::class);

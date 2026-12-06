@@ -58,6 +58,8 @@ class ResearchResource extends JsonResource
             'capabilities' => [
                 'can_update' => $request->user()?->can('updateAgencyDraft', $this->resource) ?? false,
                 'can_submit' => $request->user()?->can('submit', $this->resource) ?? false,
+                'can_archive' => $request->user()?->can('archiveAgencyResearch', $this->resource) ?? false,
+                'can_create_revision' => $request->user()?->can('createRevision', $this->resource) ?? false,
             ],
             'archive_capabilities' => $this->whenLoaded('openArchiveRecords', function () use ($request): array {
                 $archiveRecord = $this->openArchiveRecords->count() === 1
@@ -75,6 +77,7 @@ class ResearchResource extends JsonResource
             'downloads' => (int) $this->downloads,
             'views' => (int) ($this->views_count ?? 0),
             'document_type' => $documentType,
+            'repository_type' => $this->whenHas('repository_type'),
             'embargo_until' => $this->embargo_until?->toDateString(),
             'external_url' => $this->external_url,
             'research_owner_name' => $this->research_owner_name,

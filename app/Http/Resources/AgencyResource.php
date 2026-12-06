@@ -29,6 +29,7 @@ class AgencyResource extends JsonResource
             'status' => $this->status,
             'total_research' => (int) ($this->research_count ?? 0),
             'agency_admins' => UserResource::collection($this->whenLoaded('agencyAdmins')),
+            'usable_agency_admins_count' => $this->whenCounted('usableAgencyAdmins'),
             'archived_at' => $this->archived_at?->toISOString(),
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),

@@ -181,7 +181,7 @@ test('correct password must be provided to delete account', function () {
     expect($user->fresh())->not->toBeNull();
 });
 
-test('account deletion preserves related research and audit history', function () {
+test('agency admins must request deactivation and keep their records while awaiting review', function () {
     $agency = Agency::create([
         'slug' => 'profile-delete-history-'.str()->random(6),
         'name' => 'Profile Delete History Agency',
@@ -218,14 +218,20 @@ test('account deletion preserves related research and audit history', function (
         'created_at' => now(),
     ]);
 
-    $this
-        ->actingAs($user)
-        ->delete(route('profile.destroy'), [
-            'password' => 'password',
-        ])
-        ->assertSessionHasNoErrors();
+    $this->actingAs($user)->get(route('profile.edit'))->assertInertia(
+        fn ($page) => $page->component('settings/profile')->where('requiresDeactivationReview', true),
+    );
 
-    expect(Research::withTrashed()->whereKey($research->id)->exists())->toBeTrue()
+    $this->delete(route('profile.destroy'), [
+        'password' => 'password',
+    ])->assertForbidden();
+    $this->postJson('/api/agency/settings/deactivation-request')
+        ->assertOk()->assertJsonPath('data.status', 'submitted');
+
+    $this->assertAuthenticatedAs($user);
+    expect($user->fresh()->status)->toBe('active')
+        ->and($user->fresh()->deactivation_requested_at)->not->toBeNull()
+        ->and(Research::withTrashed()->whereKey($research->id)->exists())->toBeTrue()
         ->and(AuditLog::query()->whereKey($auditLog->id)->exists())->toBeTrue()
-        ->and(User::withTrashed()->findOrFail($user->id)->researchUploads()->withTrashed()->whereKey($research->id)->exists())->toBeTrue();
+        ->and($user->researchUploads()->withTrashed()->whereKey($research->id)->exists())->toBeTrue();
 });

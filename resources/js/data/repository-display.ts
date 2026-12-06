@@ -16,9 +16,10 @@ export const repositoryDocumentTypeLabels: Record<
 export const repositoryStatusLabels: Record<RepositoryStatus, string> = {
     draft: 'Draft',
     'revision-required': 'Revision Requested',
+    approved: 'Approved',
     published: 'Published',
     pending: 'Pending',
-    restricted: 'Restricted',
+    unknown: 'Unknown status',
     archived: 'Archived',
     superseded: 'Superseded',
 };

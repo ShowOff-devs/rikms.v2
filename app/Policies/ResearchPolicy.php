@@ -105,14 +105,8 @@ class ResearchPolicy
             return false;
         }
 
-        $archiver = $archiveRecord->relationLoaded('archivedBy')
-            ? $archiveRecord->archivedBy
-            : $archiveRecord->archivedBy()->first();
-
-        return $archiver instanceof User
-            && ! $archiver->isSuperAdmin()
-            && $archiver->isAgencyAdmin()
-            && $archiver->agency_id !== null
-            && (int) $archiver->agency_id === (int) $research->agency_id;
+        // The server records agency scope when archiving, before the actor can change agencies or roles.
+        return ! array_key_exists('agency_id', $metadata)
+            || (int) $metadata['agency_id'] === (int) $research->agency_id;
     }
 }

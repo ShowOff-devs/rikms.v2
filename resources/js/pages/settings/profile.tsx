@@ -24,9 +24,11 @@ const breadcrumbs: BreadcrumbItem[] = [
 
 export default function Profile({
     mustVerifyEmail,
+    requiresDeactivationReview,
     status,
 }: {
     mustVerifyEmail: boolean;
+    requiresDeactivationReview: boolean;
     status?: string;
 }) {
     const { auth } = usePage().props;
@@ -160,7 +162,13 @@ export default function Profile({
                     </Form>
                 </SettingsSection>
 
-                <DeleteUser />
+                {requiresDeactivationReview ? (
+                    <Link href="/agency/settings" className="underline">
+                        Manage account deactivation in Agency Settings
+                    </Link>
+                ) : (
+                    <DeleteUser />
+                )}
             </SettingsLayout>
         </AppLayout>
     );

@@ -17,10 +17,13 @@ type AdminAgencyApiRecord = {
     address?: string | null;
     total_research: number;
     status: string;
+    usable_agency_admins_count?: number;
     agency_admins?: Array<{
         id: number;
         name: string;
         email: string;
+        status?: string;
+        email_verified_at?: string | null;
     }>;
     created_at?: string | null;
     updated_at?: string | null;
@@ -238,7 +241,9 @@ function mapAgencyFromApi(agency: AdminAgencyApiRecord): ManagedAgency {
             id: String(admin.id),
             fullName: admin.name,
             email: admin.email,
+            accessLabel: agencyAdminAccessLabel(admin),
         })),
+        usableAgencyAdminsCount: agency.usable_agency_admins_count,
         totalResearch: agency.total_research,
         status: agency.status === 'active' ? 'active' : 'inactive',
         lastUpdated:
@@ -246,6 +251,21 @@ function mapAgencyFromApi(agency: AdminAgencyApiRecord): ManagedAgency {
         createdAt: agency.created_at ?? new Date().toISOString(),
         updatedAt: agency.updated_at ?? undefined,
     };
+}
+
+function agencyAdminAccessLabel(
+    admin: NonNullable<AdminAgencyApiRecord['agency_admins']>[number],
+) {
+    switch (admin.status) {
+        case 'active':
+            return admin.email_verified_at
+                ? 'Active, verified'
+                : 'Awaiting email verification';
+        case 'pending_activation':
+            return 'Awaiting invitation acceptance';
+        case 'inactive':
+            return 'Inactive';
+    }
 }
 
 function mapAgencyType(type?: string | null): ManagedAgency['type'] {

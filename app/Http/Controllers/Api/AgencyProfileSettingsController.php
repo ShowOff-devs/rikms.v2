@@ -7,7 +7,9 @@ use App\Http\Controllers\Controller;
 use App\Models\Agency;
 use App\Models\Notification;
 use App\Models\Research;
+use App\Models\User;
 use App\Services\AgencyUploadPermit;
+use App\Services\PrivilegedCredentialSessions;
 use App\Services\RequiredAuditWriter;
 use App\Services\SafeAgencyImageUpload;
 use App\Services\SessionTimeoutResolver;
@@ -24,6 +26,7 @@ use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rules\Password;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class AgencyProfileSettingsController extends Controller
@@ -329,44 +332,44 @@ class AgencyProfileSettingsController extends Controller
         return ApiResponse::error($exception->getMessage(), [$field => [$exception->getMessage()]], $exception->statusCode);
     }
 
-    public function changePassword(Request $request): JsonResponse
+    public function changePassword(Request $request, PrivilegedCredentialSessions $sessions): JsonResponse
     {
         $validated = $request->validate([
-            'currentPassword' => ['required', 'current_password:web'],
+            'currentPassword' => ['required', 'string'],
             'newPassword' => ['required', Password::defaults(), 'confirmed'],
         ]);
 
-        $request->user()->update([
-            'password' => Hash::make($validated['newPassword']),
-        ]);
-
-        $user = $request->user();
         $currentSessionId = $request->hasSession() ? $request->session()->getId() : null;
+        $user = DB::transaction(function () use ($request, $sessions, $currentSessionId, $validated): User {
+            $user = User::query()->lockForUpdate()->findOrFail($request->user()->id);
 
-        if (config('session.driver') === 'database') {
-            DB::table(config('session.table', 'sessions'))
-                ->where('user_id', $user->id)
-                ->when($currentSessionId, fn ($query) => $query->where('id', '!=', $currentSessionId))
-                ->delete();
-        }
+            if (! Hash::check($validated['currentPassword'], $user->password)) {
+                throw ValidationException::withMessages(['currentPassword' => [__('validation.current_password')]]);
+            }
+
+            $user->password = Hash::make($validated['newPassword']);
+            $sessions->revoke($user, $currentSessionId);
+            $this->audit->record($request, 'agency.account.password_changed', $user);
+            Notification::create([
+                'user_id' => $user->id,
+                'agency_id' => $user->agency_id,
+                'type' => 'security.password_changed',
+                'title' => 'Password updated',
+                'message' => 'Your password was updated. Other active sessions have been signed out.',
+                'data' => ['changed_at' => now()->toISOString()],
+                'priority' => 'high',
+                'status' => 'unread',
+                'action_url' => '/agency/settings',
+            ]);
+
+            return $user;
+        });
 
         if ($request->hasSession()) {
-            $request->session()->regenerate();
+            $sessions->keepCurrent($request, $user, regenerateCsrfToken: false);
         }
 
-        AuditLogger::record($request, 'agency.account.password_changed', $user);
-        SecurityEventLogger::record($request, 'password.changed', $user, 'medium', ['other_sessions_revoked' => config('session.driver') === 'database']);
-        Notification::create([
-            'user_id' => $user->id,
-            'agency_id' => $user->agency_id,
-            'type' => 'security.password_changed',
-            'title' => 'Password updated',
-            'message' => 'Your password was updated. Other active sessions have been signed out.',
-            'data' => ['changed_at' => now()->toISOString()],
-            'priority' => 'high',
-            'status' => 'unread',
-            'action_url' => '/agency/settings',
-        ]);
+        SecurityEventLogger::record($request, 'password.changed', $user, 'medium', ['other_sessions_revoked' => true]);
 
         return ApiResponse::success('Password updated successfully. Other active sessions have been signed out.', [
             'success' => true,
@@ -534,11 +537,16 @@ class AgencyProfileSettingsController extends Controller
 
     private function operatingSystemFromUserAgent(string $userAgent): string
     {
-        return str($userAgent)->contains('Windows') ? 'Windows'
-            : (str($userAgent)->contains('Mac OS') ? 'macOS'
-            : (str($userAgent)->contains('Linux') ? 'Linux'
-            : (str($userAgent)->contains('Android') ? 'Android'
-            : (str($userAgent)->contains('iPhone') || str($userAgent)->contains('iPad') ? 'iOS' : 'Unknown OS'))));
+        $agent = str($userAgent);
+
+        return match (true) {
+            $agent->contains(['iPhone', 'iPad', 'iPod']) => 'iOS',
+            $agent->contains('Android') => 'Android',
+            $agent->contains('Windows') => 'Windows',
+            $agent->contains('Mac OS') => 'macOS',
+            $agent->contains('Linux') => 'Linux',
+            default => 'Unknown OS',
+        };
     }
 
     /**

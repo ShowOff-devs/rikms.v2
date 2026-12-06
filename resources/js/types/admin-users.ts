@@ -16,7 +16,9 @@ export type AgencyAdminUser = {
     agencyName: string;
     agencyShortName: string;
     role: AgencyAdminUserRole;
-    status: AgencyAdminUserStatus;
+    status: AgencyAdminUserStatus | 'pending_activation';
+    emailVerified?: boolean;
+    usableAgencyAdminsCount?: number;
     deactivationRequestedAt?: string | null;
     lastLogin?: string;
     avatarInitials: string;

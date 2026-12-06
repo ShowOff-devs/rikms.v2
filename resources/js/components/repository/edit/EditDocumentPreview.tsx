@@ -79,7 +79,10 @@ export function EditDocumentPreview({
                         label="Access"
                         value={repositoryAccessTypeLabels[form.accessType]}
                     />
-                    <PreviewMetric label="Year" value={String(form.year)} />
+                    <PreviewMetric
+                        label="Year"
+                        value={String(form.year ?? 'Unspecified')}
+                    />
                     <PreviewMetric label="Category" value={form.category} />
                     <PreviewMetric
                         label="AI"

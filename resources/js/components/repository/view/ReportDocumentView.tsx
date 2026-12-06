@@ -32,7 +32,10 @@ export function ReportDocumentView({
                     label="Reporting Period"
                     value={detail?.reporting_period}
                 />
-                <MetricCard label="Reporting Year" value={String(item.year)} />
+                <MetricCard
+                    label="Reporting Year"
+                    value={String(item.year ?? 'Unspecified')}
+                />
                 <MetricCard
                     label="Physical Accomplishment"
                     value={percentage(detail?.physical_accomplishment_percent)}

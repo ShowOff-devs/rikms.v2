@@ -7,6 +7,7 @@ use App\Models\Notification;
 use App\Models\Research;
 use App\Models\SecurityEvent;
 use App\Models\User;
+use App\Services\PrivilegedCredentialSessions;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
@@ -427,25 +428,43 @@ test('agency profile photos reject svg and can be removed safely', function () {
 });
 
 test('password change revokes other sessions and records security activity', function () {
-    config(['session.driver' => 'database']);
+    config(['session.driver' => 'database', 'sanctum.stateful' => ['localhost']]);
     $user = agencyPortalApiUser(agencyPortalApiAgency());
     DB::table('sessions')->insert([
         'id' => 'other-password-session', 'user_id' => $user->id, 'ip_address' => '127.0.0.1',
         'user_agent' => 'Test', 'payload' => '', 'last_activity' => now()->timestamp,
     ]);
 
-    $this->actingAs($user)->postJson('/api/agency/settings/password', [
+    $this->actingAs($user)
+        ->withHeader('Origin', 'http://localhost')
+        ->withSession([
+            '_token' => 'agency-settings-csrf',
+            auth()->guard('web')->getName() => $user->id,
+        ]);
+    $sessionId = session()->getId();
+
+    $response = $this->postJson('/api/agency/settings/password', [
         'currentPassword' => 'password',
         'newPassword' => 'NewSecurePassword123!',
         'newPassword_confirmation' => 'NewSecurePassword123!',
     ])->assertOk()->assertJsonMissingPath('data.password');
+
+    expect(session()->getId())->not->toBe($sessionId)
+        ->and(session()->token())->toBe('agency-settings-csrf')
+        ->and(session()->get(PrivilegedCredentialSessions::SESSION_KEY))
+        ->toBe($user->fresh()->credential_session_version);
 
     expect(DB::table('sessions')->where('id', 'other-password-session')->exists())->toBeFalse()
         ->and(AuditLog::where('event', 'agency.account.password_changed')->exists())->toBeTrue()
         ->and(SecurityEvent::where('event_type', 'password.changed')->exists())->toBeTrue()
         ->and(Notification::where('type', 'security.password_changed')->exists())->toBeTrue();
 
-    $this->getJson('/api/agency/notifications?category=settings')
+    $sessionCookie = config('session.cookie');
+    auth()->forgetGuards();
+    auth()->shouldUse('web');
+    $this->withUnencryptedCookie($sessionCookie, $response->getCookie($sessionCookie, false)->getValue())
+        ->withCredentials()
+        ->getJson('/api/agency/notifications?category=settings')
         ->assertOk()
         ->assertJsonCount(1, 'data')
         ->assertJsonPath('data.0.type', 'security.password_changed');
@@ -466,6 +485,28 @@ test('agency settings reports confirmed two factor state from fortify fields', f
         ->assertJsonPath('data.security.twoFactorEnabled', true);
 });
 
+test('failed password change notification rolls back credentials and session revocation', function () {
+    config(['session.driver' => 'database']);
+    $user = agencyPortalApiUser(agencyPortalApiAgency());
+    DB::table('sessions')->insert([
+        'id' => 'rollback-password-session', 'user_id' => $user->id,
+        'payload' => '', 'last_activity' => now()->timestamp,
+    ]);
+    Event::listen('eloquent.creating: '.Notification::class, function (): void {
+        throw new RuntimeException('Notification write failed.');
+    });
+
+    $this->actingAs($user)->postJson('/api/agency/settings/password', [
+        'currentPassword' => 'password',
+        'newPassword' => 'NewSecurePassword123!',
+        'newPassword_confirmation' => 'NewSecurePassword123!',
+    ])->assertServerError();
+
+    expect(Hash::check('password', $user->fresh()->password))->toBeTrue();
+    $this->assertDatabaseHas('sessions', ['id' => 'rollback-password-session']);
+    $this->assertDatabaseMissing('audit_logs', ['event' => 'agency.account.password_changed']);
+});
+
 test('agency admin can revoke only their own non-current settings sessions', function () {
     config(['session.driver' => 'database']);
 
@@ -478,7 +519,7 @@ test('agency admin can revoke only their own non-current settings sessions', fun
             'id' => 'owned-session',
             'user_id' => $user->id,
             'ip_address' => '127.0.0.1',
-            'user_agent' => 'Mozilla/5.0 Chrome Windows',
+            'user_agent' => 'Mozilla/5.0 (Linux; Android 14) Chrome',
             'payload' => '',
             'last_activity' => now()->timestamp,
         ],
@@ -491,6 +532,11 @@ test('agency admin can revoke only their own non-current settings sessions', fun
             'last_activity' => now()->timestamp,
         ],
     ]);
+
+    $this->actingAs($user)
+        ->getJson('/api/agency/settings')
+        ->assertOk()
+        ->assertJsonPath('data.security.activeSessions.0.operatingSystem', 'Android');
 
     $this->actingAs($user)
         ->deleteJson('/api/agency/settings/sessions/other-session')

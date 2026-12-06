@@ -171,6 +171,7 @@ class AgencyArchiveController extends Controller
                 'metadata' => [
                     'previous_status' => $lockedResearch->status,
                     'scope' => 'agency',
+                    'agency_id' => (int) $lockedResearch->agency_id,
                 ],
                 'archived_at' => now(),
             ]);
@@ -302,7 +303,7 @@ class AgencyArchiveController extends Controller
             'Archive authority is missing or ambiguous.',
         );
 
-        return $records->first()->loadMissing('archivedBy');
+        return $records->first();
     }
 
     private function openArchiveRecords(Research $research)

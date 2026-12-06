@@ -67,9 +67,14 @@ export function BasicInformationSection({
                     <FieldLabel label="Publication Year" error={errors.year}>
                         <input
                             type="number"
-                            value={form.year}
+                            value={form.year ?? ''}
                             onChange={(event) =>
-                                onChange({ year: Number(event.target.value) })
+                                onChange({
+                                    year:
+                                        event.target.value === ''
+                                            ? null
+                                            : Number(event.target.value),
+                                })
                             }
                             className={inputClass}
                             min={1900}
