@@ -8,6 +8,7 @@ import type {
 
 type AdminAgencyApiRecord = {
     id: number;
+    edit_version: string;
     name: string;
     short_name?: string | null;
     type?: string | null;
@@ -33,8 +34,6 @@ type AdminUserApiRecord = {
     id: number;
     name: string;
     email: string;
-    agency_id?: number | null;
-    status: string;
 };
 
 type ArchiveAgencyApiRecord = {
@@ -114,27 +113,14 @@ export async function getAgencyById(id: string) {
 }
 
 export async function getAgencyAdminOptions(): Promise<AgencyAdminOption[]> {
-    const admins: AdminUserApiRecord[] = [];
-    let page = 1;
-    let lastPage = 1;
+    const { data } = await fetchApi<AdminUserApiRecord[]>(
+        '/api/admin/agencies/admin-options',
+    );
 
-    do {
-        const response = await fetchApi<
-            AdminUserApiRecord[],
-            { pagination?: { last_page?: number } }
-        >(`/api/admin/agency-admin-users?per_page=100&page=${page}`);
-
-        admins.push(...response.data);
-        lastPage = response.meta.pagination?.last_page ?? page;
-        page += 1;
-    } while (page <= lastPage);
-
-    return admins.map((admin) => ({
+    return data.map((admin) => ({
         id: String(admin.id),
         fullName: admin.name,
         email: admin.email,
-        status: admin.status === 'active' ? 'active' : 'inactive',
-        assignedAgencyId: admin.agency_id ? String(admin.agency_id) : undefined,
     }));
 }
 
@@ -160,7 +146,10 @@ export async function updateAgency(
         `/api/admin/agencies/${id}`,
         {
             method: 'PATCH',
-            body: JSON.stringify(toAgencyPayload(payload)),
+            body: JSON.stringify({
+                ...toAgencyPayload(payload),
+                edit_version: payload.editVersion,
+            }),
         },
     );
 
@@ -199,10 +188,13 @@ export async function assignAgencyAdmin(agencyId: string, adminUserId: string) {
     return mapAgencyFromApi(data);
 }
 
-export async function archiveAgency(id: string) {
+export async function archiveAgency(id: string, reason: string) {
     const { data } = await fetchApi<ArchiveAgencyApiRecord>(
         `/api/admin/agencies/${id}/archive`,
-        { method: 'POST' },
+        {
+            method: 'POST',
+            body: JSON.stringify({ reason: reason.trim() || null }),
+        },
     );
 
     return {
@@ -230,6 +222,7 @@ function toAgencyPayload(payload: CreateAgencyPayload | UpdateAgencyPayload) {
 function mapAgencyFromApi(agency: AdminAgencyApiRecord): ManagedAgency {
     return {
         id: String(agency.id),
+        editVersion: agency.edit_version,
         name: agency.name,
         shortName: agency.short_name ?? agency.name,
         type: mapAgencyType(agency.type),

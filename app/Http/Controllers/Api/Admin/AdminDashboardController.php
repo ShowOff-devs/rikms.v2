@@ -67,7 +67,7 @@ class AdminDashboardController extends Controller
      */
     private function dashboardData(Request $request): array
     {
-        $agencies = $this->query(Agency::class);
+        $agencies = $this->query(Agency::class)?->current();
         $users = $this->query(User::class);
         $research = $this->query(Research::class);
         $researchApprovals = $this->query(ResearchApproval::class);
@@ -350,6 +350,7 @@ class AdminDashboardController extends Controller
         }
 
         return $query
+            ->current()
             ->withCount('research')
             ->orderByDesc('research_count')
             ->limit(8)

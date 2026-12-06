@@ -21,7 +21,10 @@ import type { AgencyAdminOption, ManagedAgency } from '@/types/admin-agencies';
 type AssignAgencyAdminModalProps = {
     agency: ManagedAgency | null;
     adminOptions: AgencyAdminOption[];
+    optionsLoading: boolean;
+    optionsError: string | null;
     isSaving: boolean;
+    serverError: string | null;
     onOpenChange: (open: boolean) => void;
     onSubmit: (agencyId: string, adminUserId: string) => void;
 };
@@ -29,13 +32,19 @@ type AssignAgencyAdminModalProps = {
 export function AssignAgencyAdminModal({
     agency,
     adminOptions,
+    optionsLoading,
+    optionsError,
     isSaving,
+    serverError,
     onOpenChange,
     onSubmit,
 }: AssignAgencyAdminModalProps) {
     return (
         <Dialog open={Boolean(agency)} onOpenChange={onOpenChange}>
-            <DialogContent className="rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[520px]">
+            <DialogContent
+                busy={isSaving}
+                className="rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[520px]"
+            >
                 <DialogHeader>
                     <DialogTitle className="text-xl text-[#111827]">
                         Assign Agency Admin
@@ -51,7 +60,10 @@ export function AssignAgencyAdminModal({
                         key={agency.id}
                         agency={agency}
                         adminOptions={adminOptions}
+                        optionsLoading={optionsLoading}
+                        optionsError={optionsError}
                         isSaving={isSaving}
+                        serverError={serverError}
                         onOpenChange={onOpenChange}
                         onSubmit={onSubmit}
                     />
@@ -64,26 +76,26 @@ export function AssignAgencyAdminModal({
 function AssignAgencyAdminForm({
     agency,
     adminOptions,
+    optionsLoading,
+    optionsError,
     isSaving,
+    serverError,
     onOpenChange,
     onSubmit,
 }: { agency: ManagedAgency } & Omit<AssignAgencyAdminModalProps, 'agency'>) {
     const [adminUserId, setAdminUserId] = useState('');
-    const [error, setError] = useState<string | null>(null);
-    const availableAdmins = adminOptions.filter(
-        (admin) => admin.status === 'active' && !admin.assignedAgencyId,
-    );
+    const canSelect =
+        !isSaving &&
+        !optionsLoading &&
+        !optionsError &&
+        adminOptions.length > 0;
+    const canSubmit =
+        canSelect && adminOptions.some((admin) => admin.id === adminUserId);
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
 
-        const selectedAdmin = availableAdmins.find(
-            (admin) => admin.id === adminUserId,
-        );
-
-        if (!selectedAdmin) {
-            setError('Select an available Agency Admin user.');
-
+        if (!canSubmit) {
             return;
         }
 
@@ -92,9 +104,12 @@ function AssignAgencyAdminForm({
 
     return (
         <form onSubmit={handleSubmit} className="space-y-4">
-            {error && (
-                <div className="rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-sm text-[#b91c1c]">
-                    {error}
+            {(serverError || (!optionsLoading && optionsError)) && (
+                <div
+                    role="alert"
+                    className="rounded-[8px] border border-[#fecaca] bg-[#fef2f2] px-3 py-2 text-sm text-[#b91c1c]"
+                >
+                    {serverError || optionsError}
                 </div>
             )}
 
@@ -104,12 +119,16 @@ function AssignAgencyAdminForm({
 
             <label className="space-y-1.5 text-sm font-medium text-[#1e2939]">
                 <span>Agency Admin User</span>
-                <Select value={adminUserId} onValueChange={setAdminUserId}>
+                <Select
+                    value={adminUserId}
+                    onValueChange={setAdminUserId}
+                    disabled={!canSelect}
+                >
                     <SelectTrigger className="h-10 w-full rounded-[8px] border-[#e5e7eb] shadow-none">
                         <SelectValue placeholder="Select agency admin" />
                     </SelectTrigger>
                     <SelectContent>
-                        {availableAdmins.map((admin) => (
+                        {adminOptions.map((admin) => (
                             <SelectItem key={admin.id} value={admin.id}>
                                 {admin.fullName} - {admin.email}
                             </SelectItem>
@@ -118,9 +137,20 @@ function AssignAgencyAdminForm({
                 </Select>
             </label>
 
+            {optionsLoading ? (
+                <p role="status" className="text-sm text-[#6a7282]">
+                    Loading agency administrators…
+                </p>
+            ) : !optionsError && adminOptions.length === 0 ? (
+                <p role="status" className="text-sm text-[#6a7282]">
+                    No active, unassigned agency administrators are available.
+                </p>
+            ) : null}
+
             <DialogFooter>
                 <button
                     type="button"
+                    disabled={isSaving}
                     onClick={() => onOpenChange(false)}
                     className="h-10 rounded-[8px] border border-[#e5e7eb] px-4 text-sm font-medium text-[#4a5565] transition hover:bg-[#f9fafb]"
                 >
@@ -128,7 +158,7 @@ function AssignAgencyAdminForm({
                 </button>
                 <button
                     type="submit"
-                    disabled={isSaving}
+                    disabled={!canSubmit}
                     className="inline-flex h-10 items-center justify-center gap-2 rounded-[8px] bg-[#1e3a8a] px-4 text-sm font-semibold text-white transition hover:bg-[#1d3478] disabled:cursor-wait disabled:opacity-70"
                 >
                     {isSaving && (

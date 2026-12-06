@@ -21,6 +21,7 @@ use App\Support\CsvExport;
 use App\Support\DocumentTypes;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -282,18 +283,22 @@ class AdminArchiveController extends Controller
             abort_unless($agency->archived_at || $agency->trashed(), 422, 'This agency is not archived.');
             $fields = ['status', 'archived_at', 'archived_by', 'archive_reason', 'restored_at', 'restored_by', 'deleted_at'];
             $oldValues = $agency->only($fields);
-            if ($agency->trashed()) {
-                $agency->restore();
-            }
+            try {
+                if ($agency->trashed()) {
+                    $agency->restore();
+                }
 
-            $agency->forceFill([
-                'status' => 'active',
-                'archived_at' => null,
-                'archived_by' => null,
-                'archive_reason' => null,
-                'restored_at' => now(),
-                'restored_by' => $request->user()->id,
-            ])->save();
+                $agency->forceFill([
+                    'status' => 'active',
+                    'archived_at' => null,
+                    'archived_by' => null,
+                    'archive_reason' => null,
+                    'restored_at' => now(),
+                    'restored_by' => $request->user()->id,
+                ])->save();
+            } catch (UniqueConstraintViolationException) {
+                abort(409, 'A current agency already uses this name or short name. Rename or archive that agency before restoring this one.');
+            }
 
             app(RequiredAuditWriter::class)->record(
                 $request,

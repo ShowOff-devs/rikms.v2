@@ -17,6 +17,7 @@ import {
     updateAgencyProfile,
     uploadAgencyLogo,
 } from '@/lib/agency-profile/agency-profile-service';
+import { ApiError, apiMessage } from '@/lib/api-client';
 import { useAgencySession } from '@/lib/auth/agency-auth';
 import {
     agencyImageSelectionError,
@@ -83,6 +84,7 @@ export function AgencyProfilePage() {
         register,
         handleSubmit,
         reset,
+        setError,
         watch,
         formState: { errors, isDirty },
     } = useForm<AgencyProfileFormValues>({
@@ -263,15 +265,30 @@ export function AgencyProfilePage() {
                 return;
             }
 
+            if (error instanceof ApiError && error.status === 422) {
+                const fields = ['agencyName', 'agencyShortName'] as const;
+                let hasNameError = false;
+
+                for (const field of fields) {
+                    const messages = error.errors[field];
+                    const message = Array.isArray(messages)
+                        ? messages[0]
+                        : messages;
+
+                    if (message) {
+                        setError(field, { type: 'server', message });
+                        hasNameError = true;
+                    }
+                }
+
+                if (hasNameError) {
+                    return;
+                }
+            }
+
             setSaveError(
-                error instanceof Error
-                    ? error.message
-                    : 'Unable to save agency profile changes.',
+                apiMessage(error, 'Unable to save agency profile changes.'),
             );
-            setLogoState((current) => ({
-                ...current,
-                logoUploadStatus: 'error',
-            }));
         } finally {
             saving.current = false;
             setIsSaving(false);

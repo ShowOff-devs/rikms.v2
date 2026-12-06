@@ -19,6 +19,8 @@ import {
 import type { ManagedAgency } from '@/types/admin-agencies';
 
 type AgencyActionsProps = {
+    canManage: boolean;
+    canViewResearch: boolean;
     agency: ManagedAgency;
     onView: (agency: ManagedAgency) => void;
     onEdit: (agency: ManagedAgency) => void;
@@ -28,6 +30,8 @@ type AgencyActionsProps = {
 };
 
 export function AgencyActions({
+    canManage,
+    canViewResearch,
     agency,
     onView,
     onEdit,
@@ -53,40 +57,57 @@ export function AgencyActions({
                     <Eye className="size-4" aria-hidden="true" />
                     View Details
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onEdit(agency)}>
-                    <Edit3 className="size-4" aria-hidden="true" />
-                    Edit Agency
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onToggleStatus(agency)}>
-                    {isActive ? (
-                        <UserX className="size-4" aria-hidden="true" />
-                    ) : (
-                        <UserCheck className="size-4" aria-hidden="true" />
-                    )}
-                    {isActive ? 'Deactivate' : 'Activate'}
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onAssignAdmin(agency)}>
-                    <UserCog className="size-4" aria-hidden="true" />
-                    Add Agency Admin
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                    onSelect={() =>
-                        router.visit(
-                            `/admin/research?agency=${encodeURIComponent(agency.shortName)}&agency_id=${agency.id}`,
-                        )
-                    }
-                >
-                    <FileText className="size-4" aria-hidden="true" />
-                    View Research Records
-                </DropdownMenuItem>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                    variant="destructive"
-                    onSelect={() => onArchive(agency)}
-                >
-                    <Archive className="size-4" aria-hidden="true" />
-                    Archive Agency
-                </DropdownMenuItem>
+                {canManage && (
+                    <>
+                        <DropdownMenuItem onSelect={() => onEdit(agency)}>
+                            <Edit3 className="size-4" aria-hidden="true" />
+                            Edit Agency
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                            onSelect={() => onToggleStatus(agency)}
+                        >
+                            {isActive ? (
+                                <UserX className="size-4" aria-hidden="true" />
+                            ) : (
+                                <UserCheck
+                                    className="size-4"
+                                    aria-hidden="true"
+                                />
+                            )}
+                            {isActive ? 'Deactivate' : 'Activate'}
+                        </DropdownMenuItem>
+                        <DropdownMenuItem
+                            onSelect={() => onAssignAdmin(agency)}
+                        >
+                            <UserCog className="size-4" aria-hidden="true" />
+                            Add Agency Admin
+                        </DropdownMenuItem>
+                    </>
+                )}
+                {canViewResearch && (
+                    <DropdownMenuItem
+                        onSelect={() =>
+                            router.visit(
+                                `/admin/research?agency=${encodeURIComponent(agency.shortName)}&agency_id=${agency.id}`,
+                            )
+                        }
+                    >
+                        <FileText className="size-4" aria-hidden="true" />
+                        View Research Records
+                    </DropdownMenuItem>
+                )}
+                {canManage && (
+                    <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem
+                            variant="destructive"
+                            onSelect={() => onArchive(agency)}
+                        >
+                            <Archive className="size-4" aria-hidden="true" />
+                            Archive Agency
+                        </DropdownMenuItem>
+                    </>
+                )}
             </DropdownMenuContent>
         </DropdownMenu>
     );

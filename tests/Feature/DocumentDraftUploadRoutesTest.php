@@ -11,7 +11,7 @@ function documentDraftRouteAgency(string $slug): Agency
     return Agency::create([
         'slug' => $slug.'-'.str()->random(6),
         'name' => str($slug)->headline()->toString(),
-        'short_name' => str($slug)->upper()->limit(12, '')->toString(),
+        'short_name' => str($slug)->upper()->toString(),
         'type' => 'Government Agency',
         'status' => 'active',
     ]);

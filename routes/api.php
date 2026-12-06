@@ -155,6 +155,7 @@ Route::prefix('admin')
         Route::delete('/agency-admin-users/{user}', [AdminAgencyAdminUserController::class, 'destroy'])->name('agency-admin-users.destroy');
         Route::get('/agencies', [AdminReadController::class, 'agencies'])->middleware('permission:agencies.view')->name('agencies.index');
         Route::post('/agencies', [AdminAgencyManagementController::class, 'store'])->middleware('permission:agencies.manage')->name('agencies.store');
+        Route::get('/agencies/admin-options', [AdminAgencyManagementController::class, 'adminOptions'])->name('agencies.admin-options');
         Route::get('/agencies/{agency}', [AdminReadController::class, 'agencyShow'])->middleware('permission:agencies.view')->name('agencies.show');
         Route::patch('/agencies/{agency}', [AdminAgencyManagementController::class, 'update'])->middleware('permission:agencies.manage')->name('agencies.update');
         Route::post('/agencies/{agency}/activate', [AdminAgencyManagementController::class, 'activate'])->name('agencies.activate');

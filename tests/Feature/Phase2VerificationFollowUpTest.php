@@ -23,7 +23,7 @@ function phase2FollowUpAgency(string $suffix): Agency
     return Agency::create([
         'slug' => "phase2-follow-up-{$suffix}",
         'name' => "Phase 2 Follow Up {$suffix}",
-        'short_name' => 'P2F'.mb_strtoupper(mb_substr($suffix, 0, 5)),
+        'short_name' => 'P2F-'.mb_strtoupper($suffix),
         'type' => 'Government Agency',
         'status' => 'active',
     ]);

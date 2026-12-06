@@ -7,6 +7,8 @@ import { AgencyActions } from '@/components/admin/agencies/AgencyActions';
 import type { ManagedAgency } from '@/types/admin-agencies';
 
 type AgencyTableProps = {
+    canManage: boolean;
+    canViewResearch: boolean;
     agencies: ManagedAgency[];
     isLoading: boolean;
     onView: (agency: ManagedAgency) => void;
@@ -17,6 +19,8 @@ type AgencyTableProps = {
 };
 
 export function AgencyTable({
+    canManage,
+    canViewResearch,
     agencies,
     isLoading,
     onView,
@@ -189,6 +193,8 @@ export function AgencyTable({
                                 <td className="px-5">
                                     <div className="flex justify-end">
                                         <AgencyActions
+                                            canManage={canManage}
+                                            canViewResearch={canViewResearch}
                                             agency={agency}
                                             onView={onView}
                                             onEdit={onEdit}

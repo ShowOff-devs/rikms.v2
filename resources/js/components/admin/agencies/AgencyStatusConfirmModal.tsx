@@ -12,6 +12,7 @@ import type { ManagedAgency } from '@/types/admin-agencies';
 type AgencyStatusConfirmModalProps = {
     agency: ManagedAgency | null;
     isSaving: boolean;
+    serverError: string | null;
     onOpenChange: (open: boolean) => void;
     onConfirm: () => void;
 };
@@ -19,6 +20,7 @@ type AgencyStatusConfirmModalProps = {
 export function AgencyStatusConfirmModal({
     agency,
     isSaving,
+    serverError,
     onOpenChange,
     onConfirm,
 }: AgencyStatusConfirmModalProps) {
@@ -27,15 +29,18 @@ export function AgencyStatusConfirmModal({
 
     return (
         <Dialog open={Boolean(agency)} onOpenChange={onOpenChange}>
-            <DialogContent className="rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[440px]">
+            <DialogContent
+                busy={isSaving}
+                className="rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[440px]"
+            >
                 <DialogHeader>
                     <DialogTitle className="text-xl text-[#111827]">
                         {actionLabel} Agency?
                     </DialogTitle>
                     <DialogDescription className="text-[#6a7282]">
                         {isActive
-                            ? 'This disables agency access and upload permissions, but existing research records remain visible in the system.'
-                            : 'This restores agency access and makes the agency available for active governance workflows.'}
+                            ? 'Agency admins will lose portal access, and this agency’s published research will be hidden from the public portal. Research records are retained.'
+                            : 'Agency admins will regain portal access, and eligible published research will reappear on the public portal.'}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -45,9 +50,16 @@ export function AgencyStatusConfirmModal({
                     </p>
                 )}
 
+                {serverError && (
+                    <p role="alert" className="text-sm text-[#b91c1c]">
+                        {serverError}
+                    </p>
+                )}
+
                 <DialogFooter>
                     <button
                         type="button"
+                        disabled={isSaving}
                         onClick={() => onOpenChange(false)}
                         className="h-10 rounded-[8px] border border-[#e5e7eb] px-4 text-sm font-medium text-[#4a5565] transition hover:bg-[#f9fafb]"
                     >

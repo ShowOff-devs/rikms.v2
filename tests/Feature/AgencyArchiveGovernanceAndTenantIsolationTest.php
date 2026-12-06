@@ -20,7 +20,7 @@ function governanceAgency(string $suffix): Agency
     return Agency::create([
         'slug' => 'governance-'.$suffix,
         'name' => 'Governance '.str($suffix)->headline(),
-        'short_name' => str($suffix)->upper()->limit(12, '')->toString(),
+        'short_name' => str($suffix)->upper()->toString(),
         'type' => 'Government Agency',
         'status' => 'active',
     ]);

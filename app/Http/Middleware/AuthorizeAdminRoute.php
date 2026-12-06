@@ -68,6 +68,7 @@ class AuthorizeAdminRoute
             Str::is('api.admin.platform-settings.*', $name) => $write ? 'platform_settings.manage' : 'platform_settings.view',
             Str::is('api.admin.agency-admin-users.*', $name),
             Str::is('api.admin.users.*', $name) => $write ? 'users.manage' : 'users.view',
+            Str::is('api.admin.agencies.admin-options', $name) => 'agencies.manage',
             Str::is('api.admin.agencies.*', $name) => $write ? 'agencies.manage' : 'agencies.view',
             Str::is('api.admin.research-moderation.*', $name),
             Str::is('api.admin.research.*', $name) => $write ? 'research_moderation.manage' : 'research_moderation.view',

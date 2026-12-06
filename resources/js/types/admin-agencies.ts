@@ -15,6 +15,7 @@ export type AgencyAdminAssignment = {
 
 export type ManagedAgency = {
     id: string;
+    editVersion: string;
     name: string;
     shortName: string;
     type: AgencyType;
@@ -31,10 +32,7 @@ export type ManagedAgency = {
     updatedAt?: string;
 };
 
-export type AgencyAdminOption = AgencyAdminAssignment & {
-    status: AgencyStatus;
-    assignedAgencyId?: string;
-};
+export type AgencyAdminOption = AgencyAdminAssignment;
 
 export type CreateAgencyPayload = {
     name: string;
@@ -48,4 +46,4 @@ export type CreateAgencyPayload = {
     status: AgencyStatus;
 };
 
-export type UpdateAgencyPayload = CreateAgencyPayload;
+export type UpdateAgencyPayload = CreateAgencyPayload & { editVersion: string };

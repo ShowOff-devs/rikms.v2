@@ -1,3 +1,4 @@
+import { usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { AgencyDetailsModal } from '@/components/admin/agencies/AgencyDetailsModal';
 import { AgencyFilters } from '@/components/admin/agencies/AgencyFilters';
@@ -21,7 +22,7 @@ import {
     getAgencyAdminOptions,
     updateAgency,
 } from '@/lib/admin/agencies-service';
-import { apiMessage } from '@/lib/api-client';
+import { ApiError, apiMessage } from '@/lib/api-client';
 import { toast } from '@/lib/toast';
 import type {
     AgencyAdminOption,
@@ -33,12 +34,25 @@ import type {
 const rowsPerPage = 9;
 
 export function AgencyManagementPage() {
+    const permissions = usePage().props.auth.adminPermissions ?? [];
+    const isSuperAdmin = permissions.includes('*');
+    const canManage = isSuperAdmin || permissions.includes('agencies.manage');
+    const canViewResearch =
+        isSuperAdmin || permissions.includes('research_moderation.view');
     const [topbarSearch, setTopbarSearch] = useState('');
     const [agencies, setAgencies] = useState<ManagedAgency[]>([]);
     const [adminOptions, setAdminOptions] = useState<AgencyAdminOption[]>([]);
     const [isLoading, setIsLoading] = useState(true);
     const [isSaving, setIsSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [adminOptionsError, setAdminOptionsError] = useState<string | null>(
+        null,
+    );
+    const [archiveError, setArchiveError] = useState<string | null>(null);
+    const [statusError, setStatusError] = useState<string | null>(null);
+    const [assignmentError, setAssignmentError] = useState<string | null>(null);
+    const [loadedAdminOptionsVersion, setLoadedAdminOptionsVersion] =
+        useState(-1);
     const setFeedback = (message: string) =>
         toast.success('Agency updated', message);
     const [createError, setCreateError] = useState<string | null>(null);
@@ -72,24 +86,26 @@ export function AgencyManagementPage() {
         null,
     );
 
-    const refreshAdminOptions = async () => {
-        const loadedAdminOptions = await getAgencyAdminOptions();
-
-        setAdminOptions(loadedAdminOptions);
-    };
-
     useEffect(() => {
+        if (!canManage) {
+            return;
+        }
+
         let isCurrent = true;
 
         getAgencyAdminOptions()
             .then((loadedAdminOptions) => {
                 if (isCurrent) {
                     setAdminOptions(loadedAdminOptions);
+                    setAdminOptionsError(null);
+                    setLoadedAdminOptionsVersion(reloadVersion);
                 }
             })
             .catch((error) => {
                 if (isCurrent) {
-                    setError(
+                    setAdminOptions([]);
+                    setLoadedAdminOptionsVersion(reloadVersion);
+                    setAdminOptionsError(
                         apiMessage(
                             error,
                             'Unable to load agency administrator options.',
@@ -101,7 +117,7 @@ export function AgencyManagementPage() {
         return () => {
             isCurrent = false;
         };
-    }, []);
+    }, [canManage, reloadVersion]);
 
     useEffect(() => {
         let isCurrent = true;
@@ -124,8 +140,17 @@ export function AgencyManagementPage() {
                         return;
                     }
 
+                    const lastPage = Math.max(1, result.pagination.last_page);
+
+                    if (currentPage > lastPage) {
+                        isCurrent = false;
+                        setCurrentPage(lastPage);
+
+                        return;
+                    }
+
                     setAgencies(result.agencies);
-                    setTotalPages(Math.max(1, result.pagination.last_page));
+                    setTotalPages(lastPage);
                     setTotalResults(result.pagination.total);
                     setStats(result.summary);
                     setError(null);
@@ -197,7 +222,6 @@ export function AgencyManagementPage() {
             const createdAgency = await createAgency(payload);
             setCurrentPage(1);
             setReloadVersion((version) => version + 1);
-            await refreshAdminOptions();
             setIsCreateOpen(false);
             setFeedback(`${createdAgency.shortName} has been created.`);
         } catch (error) {
@@ -218,23 +242,27 @@ export function AgencyManagementPage() {
         try {
             const updatedAgency = await updateAgency(id, payload);
             setReloadVersion((version) => version + 1);
-            await refreshAdminOptions();
             setEditAgency(null);
             setFeedback(`${updatedAgency.shortName} has been updated.`);
         } catch (error) {
             setEditError(apiMessage(error, 'Unable to update agency.'));
+
+            if (error instanceof ApiError && error.status === 409) {
+                setIsLoading(true);
+                setReloadVersion((version) => version + 1);
+            }
         } finally {
             setIsSaving(false);
         }
     };
 
     const handleConfirmStatusChange = async () => {
-        if (!statusAgency) {
+        if (!statusAgency || isSaving) {
             return;
         }
 
         setIsSaving(true);
-        setError(null);
+        setStatusError(null);
 
         try {
             const updatedAgency =
@@ -252,7 +280,9 @@ export function AgencyManagementPage() {
                 `${updatedAgency.shortName} is now ${updatedAgency.status}.`,
             );
         } catch (error) {
-            setError(apiMessage(error, 'Unable to update agency status.'));
+            setStatusError(
+                apiMessage(error, 'Unable to update agency status.'),
+            );
         } finally {
             setIsSaving(false);
         }
@@ -263,7 +293,7 @@ export function AgencyManagementPage() {
         adminUserId: string,
     ) => {
         setIsSaving(true);
-        setError(null);
+        setAssignmentError(null);
 
         try {
             const updatedAgency = await assignAgencyAdmin(
@@ -276,42 +306,38 @@ export function AgencyManagementPage() {
                 ),
             );
             setReloadVersion((version) => version + 1);
-            await refreshAdminOptions();
             setAssignAgency(null);
             setFeedback(
                 `${updatedAgency.shortName} agency admin has been updated.`,
             );
         } catch (error) {
-            setError(apiMessage(error, 'Unable to assign agency admin.'));
+            setAssignmentError(
+                apiMessage(error, 'Unable to assign agency admin.'),
+            );
+            setReloadVersion((version) => version + 1);
         } finally {
             setIsSaving(false);
         }
     };
 
-    const handleArchiveAgency = async () => {
-        if (!archiveTarget) {
+    const handleArchiveAgency = async (reason: string) => {
+        if (!archiveTarget || isSaving) {
             return;
         }
 
         const target = archiveTarget;
 
         setIsSaving(true);
-        setError(null);
+        setArchiveError(null);
 
         try {
-            await archiveAgency(target.id);
+            await archiveAgency(target.id, reason);
 
-            if (agencies.length === 1 && currentPage > 1) {
-                setCurrentPage((page) => page - 1);
-            } else {
-                setReloadVersion((version) => version + 1);
-            }
-
-            await refreshAdminOptions();
+            setReloadVersion((version) => version + 1);
             setArchiveTarget(null);
             setFeedback(`${target.shortName} has been archived.`);
         } catch (error) {
-            setError(apiMessage(error, 'Unable to archive agency.'));
+            setArchiveError(apiMessage(error, 'Unable to archive agency.'));
         } finally {
             setIsSaving(false);
         }
@@ -321,6 +347,7 @@ export function AgencyManagementPage() {
         <AdminLayout search={topbarSearch} onSearchChange={setTopbarSearch}>
             <main className="px-4 py-8 lg:px-8">
                 <AgencyManagementHeader
+                    canManage={canManage}
                     onCreate={() => {
                         setCreateError(null);
                         setIsCreateOpen(true);
@@ -330,6 +357,14 @@ export function AgencyManagementPage() {
                 {error && (
                     <div className="mt-5 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#b91c1c]">
                         {error}
+                    </div>
+                )}
+                {canManage && adminOptionsError && (
+                    <div
+                        role="alert"
+                        className="mt-5 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#b91c1c]"
+                    >
+                        {adminOptionsError}
                     </div>
                 )}
 
@@ -349,13 +384,24 @@ export function AgencyManagementPage() {
                     />
 
                     <AgencyTable
+                        canManage={canManage}
+                        canViewResearch={canViewResearch}
                         agencies={agencies}
                         isLoading={isLoading}
                         onView={setDetailsAgency}
                         onEdit={setEditAgency}
-                        onToggleStatus={setStatusAgency}
-                        onAssignAdmin={setAssignAgency}
-                        onArchive={setArchiveTarget}
+                        onToggleStatus={(agency) => {
+                            setStatusError(null);
+                            setStatusAgency(agency);
+                        }}
+                        onAssignAdmin={(agency) => {
+                            setAssignmentError(null);
+                            setAssignAgency(agency);
+                        }}
+                        onArchive={(agency) => {
+                            setArchiveError(null);
+                            setArchiveTarget(agency);
+                        }}
                     />
 
                     <AgencyPagination
@@ -415,6 +461,7 @@ export function AgencyManagementPage() {
             <AgencyStatusConfirmModal
                 agency={statusAgency}
                 isSaving={isSaving}
+                serverError={statusError}
                 onOpenChange={(open) => {
                     if (!open) {
                         setStatusAgency(null);
@@ -425,7 +472,10 @@ export function AgencyManagementPage() {
             <AssignAgencyAdminModal
                 agency={assignAgency}
                 adminOptions={adminOptions}
+                optionsLoading={loadedAdminOptionsVersion !== reloadVersion}
+                optionsError={adminOptionsError}
                 isSaving={isSaving}
+                serverError={assignmentError}
                 onOpenChange={(open) => {
                     if (!open) {
                         setAssignAgency(null);
@@ -434,8 +484,10 @@ export function AgencyManagementPage() {
                 onSubmit={handleAssignAgencyAdmin}
             />
             <ArchiveAgencyModal
+                key={archiveTarget?.id ?? 'closed'}
                 agency={archiveTarget}
                 isSaving={isSaving}
+                serverError={archiveError}
                 onOpenChange={(open) => {
                     if (!open) {
                         setArchiveTarget(null);

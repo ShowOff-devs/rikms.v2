@@ -18,10 +18,12 @@ use Illuminate\Support\Facades\Storage;
 
 function agencyPortalApiAgency(): Agency
 {
+    $suffix = str()->random(6);
+
     return Agency::create([
-        'slug' => 'agency-portal-api-'.str()->random(6),
-        'name' => 'Agency Portal API',
-        'short_name' => 'APA',
+        'slug' => 'agency-portal-api-'.$suffix,
+        'name' => 'Agency Portal API '.$suffix,
+        'short_name' => 'APA-'.$suffix,
         'type' => 'Government Agency',
         'status' => 'active',
     ]);
@@ -35,6 +37,24 @@ function agencyPortalApiUser(Agency $agency): User
         'status' => 'active',
     ]);
 }
+
+test('an agency profile reports duplicate agency names on their form fields', function () {
+    $agency = agencyPortalApiAgency();
+    $other = agencyPortalApiAgency();
+    $this->actingAs(agencyPortalApiUser($agency))
+        ->patchJson('/api/agency/profile', [
+            'agencyName' => $other->name,
+            'agencyShortName' => $other->short_name,
+            'agencyDescription' => 'A description.',
+            'agencyWebsite' => 'https://agency.example.test',
+            'agencyContactEmail' => 'agency@example.test',
+            'agencyOfficeAddress' => 'Davao City',
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['agencyName', 'agencyShortName']);
+
+    $this->assertDatabaseHas('agencies', ['id' => $agency->id, 'name' => $agency->name, 'short_name' => $agency->short_name]);
+});
 
 test('agency profile settings and analytics endpoints are database backed', function () {
     $agency = agencyPortalApiAgency();

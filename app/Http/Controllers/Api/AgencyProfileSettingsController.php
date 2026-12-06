@@ -19,12 +19,14 @@ use App\Support\SecurityEventLogger;
 use App\Support\Statuses;
 use App\Support\UserName;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Password;
 use Illuminate\Validation\ValidationException;
 use Throwable;
@@ -46,25 +48,31 @@ class AgencyProfileSettingsController extends Controller
     {
         $agency = $request->user()->agency;
 
-        $validated = $request->validate([
-            'agencyName' => ['required', 'string', 'max:255'],
-            'agencyShortName' => ['required', 'string', 'max:255'],
+        $rules = [
+            'agencyName' => ['required', 'string', 'max:255', Rule::unique('agencies', 'current_name')->ignore($agency->id)],
+            'agencyShortName' => ['required', 'string', 'max:255', Rule::unique('agencies', 'current_short_name')->ignore($agency->id)],
             'agencyDescription' => ['required', 'string', 'max:1000'],
             'agencyWebsite' => ['required', 'url', 'max:255'],
             'agencyContactEmail' => ['required', 'email', 'max:255'],
             'agencyOfficeAddress' => ['required', 'string', 'max:1000'],
-        ]);
+        ];
+        $validated = $request->validate($rules);
 
         $oldValues = $agency->only(['name', 'short_name', 'description', 'website', 'email', 'address', 'logo_path']);
 
-        $agency->update([
-            'name' => $validated['agencyName'],
-            'short_name' => $validated['agencyShortName'],
-            'description' => $validated['agencyDescription'],
-            'website' => $validated['agencyWebsite'],
-            'email' => $validated['agencyContactEmail'],
-            'address' => $validated['agencyOfficeAddress'],
-        ]);
+        try {
+            $agency->update([
+                'name' => $validated['agencyName'],
+                'short_name' => $validated['agencyShortName'],
+                'description' => $validated['agencyDescription'],
+                'website' => $validated['agencyWebsite'],
+                'email' => $validated['agencyContactEmail'],
+                'address' => $validated['agencyOfficeAddress'],
+            ]);
+        } catch (UniqueConstraintViolationException) {
+            $request->validate($rules);
+            abort(409, 'An agency with this name or short name was just saved. Review the names and try again.');
+        }
 
         AuditLogger::record(
             $request,

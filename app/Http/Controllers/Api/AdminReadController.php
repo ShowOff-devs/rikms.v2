@@ -76,7 +76,7 @@ class AdminReadController extends Controller
     public function agencies(Request $request): JsonResponse
     {
         $summaryQuery = Agency::query()
-            ->whereNull('archived_at')
+            ->current()
             ->when($request->user()->adminAccessScope() === 'agency', fn (Builder $query) => $query->whereKey($request->user()->agency_id));
         $summary = [
             'total_agencies' => (clone $summaryQuery)->count(),
@@ -88,7 +88,7 @@ class AdminReadController extends Controller
         ];
 
         $query = Agency::query()
-            ->whereNull('archived_at')
+            ->current()
             ->when($request->user()->adminAccessScope() === 'agency', fn (Builder $query) => $query->whereKey($request->user()->agency_id))
             ->with('agencyAdmins.roles')
             ->withCount(['research', 'usableAgencyAdmins'])
