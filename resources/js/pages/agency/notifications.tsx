@@ -35,6 +35,7 @@ import type {
 } from '@/types/notifications';
 
 type NotificationFilter = 'all' | 'unread' | AgencyNotificationType;
+type ReadAction = { id: string; isRead: boolean } | 'all';
 
 const filterOptions: Array<{ label: string; value: NotificationFilter }> = [
     { label: 'All', value: 'all' },
@@ -122,6 +123,8 @@ export default function AgencyNotificationsPage() {
     const [rowsPerPage, setRowsPerPage] = useState(10);
     const [settledRequestKey, setSettledRequestKey] = useState<string>();
     const [error, setError] = useState('');
+    const [failedReadAction, setFailedReadAction] = useState<ReadAction>();
+    const [isUpdatingReadState, setIsUpdatingReadState] = useState(false);
     const [reloadToken, setReloadToken] = useState(0);
     const requestKey = JSON.stringify([
         debouncedSearch,
@@ -198,29 +201,26 @@ export default function AgencyNotificationsPage() {
         };
     }, [debouncedSearch, filter, page, requestKey, rowsPerPage]);
 
-    const handleReadToggle = async (notification: AgencyNotification) => {
-        try {
-            await updateAgencyNotificationReadState(
-                notification.id,
-                !notification.isRead,
-            );
-            setReloadToken((current) => current + 1);
-        } catch {
-            setError(
-                'The notification read state could not be updated. Please try again.',
-            );
-        }
-    };
+    const handleReadAction = async (action: ReadAction) => {
+        setIsUpdatingReadState(true);
+        setFailedReadAction(undefined);
 
-    const handleMarkAllRead = async () => {
         try {
-            await markAllAgencyNotificationsRead();
-            setPage(1);
+            if (action === 'all') {
+                await markAllAgencyNotificationsRead();
+                setPage(1);
+            } else {
+                await updateAgencyNotificationReadState(
+                    action.id,
+                    action.isRead,
+                );
+            }
+
             setReloadToken((current) => current + 1);
         } catch {
-            setError(
-                'Notifications could not be marked as read. Please try again.',
-            );
+            setFailedReadAction(action);
+        } finally {
+            setIsUpdatingReadState(false);
         }
     };
 
@@ -267,8 +267,12 @@ export default function AgencyNotificationsPage() {
                             </div>
                             <button
                                 type="button"
-                                disabled={counts.unread === 0}
-                                onClick={() => void handleMarkAllRead()}
+                                disabled={
+                                    counts.unread === 0 ||
+                                    isUpdatingReadState ||
+                                    isLoading
+                                }
+                                onClick={() => void handleReadAction('all')}
                                 className="inline-flex h-10 items-center gap-2 rounded-[10px] bg-[#1e3a8a] px-4 text-sm font-semibold text-white shadow-sm disabled:cursor-not-allowed disabled:bg-[#e5e7eb] disabled:text-[#99a1af]"
                             >
                                 <CheckCircle2 className="size-4" />
@@ -322,6 +326,30 @@ export default function AgencyNotificationsPage() {
                         </section>
 
                         <section className="mt-5 space-y-3">
+                            {failedReadAction !== undefined && (
+                                <div
+                                    role="alert"
+                                    className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#b91c1c]"
+                                >
+                                    <span>
+                                        {failedReadAction === 'all'
+                                            ? 'Notifications could not be marked as read.'
+                                            : 'The notification read state could not be updated.'}
+                                    </span>
+                                    <button
+                                        type="button"
+                                        disabled={isUpdatingReadState}
+                                        onClick={() =>
+                                            void handleReadAction(
+                                                failedReadAction,
+                                            )
+                                        }
+                                        className="rounded-md border border-current px-3 py-1 font-semibold"
+                                    >
+                                        Retry update
+                                    </button>
+                                </div>
+                            )}
                             {isLoading ? (
                                 Array.from({ length: 4 }, (_, index) => (
                                     <div
@@ -343,8 +371,12 @@ export default function AgencyNotificationsPage() {
                                     <NotificationItem
                                         key={notification.id}
                                         notification={notification}
+                                        isUpdating={isUpdatingReadState}
                                         onReadToggle={() =>
-                                            void handleReadToggle(notification)
+                                            void handleReadAction({
+                                                id: notification.id,
+                                                isRead: !notification.isRead,
+                                            })
                                         }
                                     />
                                 ))
@@ -401,9 +433,11 @@ function MetricCard({ label, value }: { label: string; value: number }) {
 
 function NotificationItem({
     notification,
+    isUpdating,
     onReadToggle,
 }: {
     notification: AgencyNotification;
+    isUpdating: boolean;
     onReadToggle: () => void;
 }) {
     const display = notificationTypeDisplay[notification.type];
@@ -463,6 +497,7 @@ function NotificationItem({
                 <div className="flex shrink-0 flex-wrap gap-2 md:justify-end">
                     <button
                         type="button"
+                        disabled={isUpdating}
                         onClick={onReadToggle}
                         className="h-9 rounded-[10px] border border-[#e5e7eb] bg-white px-3 text-xs font-semibold text-[#4a5565] hover:text-[#1e3a8a]"
                     >

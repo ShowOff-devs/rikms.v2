@@ -11,7 +11,6 @@ use App\Support\UserNotificationPreferences;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\DB;
-use Throwable;
 
 class SendScheduledAgencyNotifications extends Command
 {
@@ -54,23 +53,21 @@ class SendScheduledAgencyNotifications extends Command
                         'frequency' => $frequency,
                         'period_start' => $startsAt->toDateString(),
                     ];
-                    $dispatches = DB::table('agency_scheduled_email_dispatches');
-                    if ($dispatches->insertOrIgnore($dispatch) === 0) {
-                        continue;
-                    }
+                    $dispatched = DB::transaction(function () use ($dispatch, $reports, $user, $frequency, $agencyId, $startsAt, $endsAt): bool {
+                        if (DB::table('agency_scheduled_email_dispatches')->insertOrIgnore($dispatch) === 0) {
+                            return false;
+                        }
 
-                    try {
                         $data = $reports->summary($user, $startsAt, $endsAt) + ['agencyId' => $agencyId];
                         $notification = $frequency === 'weekly'
                             ? new WeeklyAgencyDigestNotification($data)
                             : new MonthlyAgencyAnalyticsReportNotification($data);
-                        $user->notify($notification);
-                    } catch (Throwable $exception) {
-                        $dispatches->where($dispatch)->delete();
+                        // Persist the job and its dispatch record together when the queue shares this database.
+                        $user->notify($notification->beforeCommit());
 
-                        throw $exception;
-                    }
-                    $queued++;
+                        return true;
+                    });
+                    $queued += (int) $dispatched;
                 }
             });
 

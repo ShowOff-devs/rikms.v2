@@ -75,6 +75,7 @@ Route::prefix('agency')
     ->group(function () {
         Route::get('/dashboard', [AgencyReadController::class, 'dashboard'])->name('dashboard');
         Route::get('/analytics', [AgencyAnalyticsController::class, 'show'])->middleware('throttle:agency-analytics')->name('analytics.show');
+        Route::get('/analytics/filter-options', [AgencyAnalyticsController::class, 'options'])->middleware('throttle:agency-analytics')->name('analytics.filter-options');
         Route::get('/analytics/export', [AgencyAnalyticsController::class, 'export'])->middleware('throttle:agency-export')->name('analytics.export');
         Route::get('/analytics/project-reports/summary', [AgencyProjectReportAnalyticsController::class, 'summary'])->middleware('throttle:agency-analytics')->name('analytics.project-reports.summary');
         Route::get('/analytics/project-reports/overview', [AgencyProjectReportAnalyticsController::class, 'overview'])->middleware('throttle:agency-analytics')->name('analytics.project-reports.overview');

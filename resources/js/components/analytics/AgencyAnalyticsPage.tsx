@@ -16,6 +16,7 @@ import { SummaryMetricCards } from '@/components/analytics/SummaryMetricCards';
 import { YearlyPublicationsChart } from '@/components/analytics/YearlyPublicationsChart';
 import {
     exportAgencyAnalyticsReport,
+    fetchAnalyticsFilterOptions,
     getAgencyAnalyticsSummary,
     getAnalyticsFilterOptions,
     repositoryAnalyticsLoadError,
@@ -23,6 +24,7 @@ import {
 import { useAgencySession } from '@/lib/auth/agency-auth';
 import type {
     AgencyAnalyticsSummary,
+    AnalyticsFilterOptions,
     AnalyticsFilters as AnalyticsFiltersValue,
     MostAccessedResearch,
 } from '@/types/analytics';
@@ -59,6 +61,10 @@ export function AgencyAnalyticsPage() {
     const [feedback, setFeedback] = useState('');
     const [feedbackIsError, setFeedbackIsError] = useState(false);
     const [loadError, setLoadError] = useState('');
+    const [independentOptions, setIndependentOptions] =
+        useState<AnalyticsFilterOptions | null>(null);
+    const [optionsError, setOptionsError] = useState(false);
+    const [optionsAttempt, setOptionsAttempt] = useState(0);
     const [drillDown, setDrillDown] = useState<AnalyticsDrillDown | null>(null);
 
     useEffect(() => {
@@ -116,8 +122,30 @@ export function AgencyAnalyticsPage() {
         };
     }, [activeView, filters]);
 
-    const filterOptions =
-        analytics?.filterOptions ?? getAnalyticsFilterOptions();
+    useEffect(() => {
+        if (activeView !== 'repository' || independentOptions) {
+            return;
+        }
+
+        const controller = new AbortController();
+        setOptionsError(false);
+
+        void fetchAnalyticsFilterOptions(controller.signal)
+            .then((options) => {
+                if (!controller.signal.aborted) {
+                    setIndependentOptions(options);
+                }
+            })
+            .catch(() => {
+                if (!controller.signal.aborted) {
+                    setOptionsError(true);
+                }
+            });
+
+        return () => controller.abort();
+    }, [activeView, independentOptions, optionsAttempt]);
+
+    const availableOptions = analytics?.filterOptions ?? independentOptions;
 
     const visibleMostAccessed = useMemo(() => {
         const records = analytics?.mostAccessedResearch ?? [];
@@ -232,12 +260,36 @@ export function AgencyAnalyticsPage() {
                             <>
                                 <AnalyticsFilters
                                     filters={filters}
-                                    options={filterOptions}
+                                    options={
+                                        availableOptions ??
+                                        getAnalyticsFilterOptions()
+                                    }
                                     onFiltersChange={updateFilters}
                                     onClearFilters={() =>
                                         updateFilters({ ...initialFilters })
                                     }
                                 />
+
+                                {optionsError && !availableOptions ? (
+                                    <div
+                                        role="alert"
+                                        className="flex flex-wrap items-center gap-3 text-sm text-[#b91c1c]"
+                                    >
+                                        Could not load the analytics filter
+                                        choices.
+                                        <button
+                                            type="button"
+                                            className="font-semibold underline"
+                                            onClick={() =>
+                                                setOptionsAttempt(
+                                                    (attempt) => attempt + 1,
+                                                )
+                                            }
+                                        >
+                                            Retry loading filters
+                                        </button>
+                                    </div>
+                                ) : null}
 
                                 {feedback ? (
                                     <div
@@ -301,7 +353,9 @@ export function AgencyAnalyticsPage() {
 
                                         <DownloadActivityChart
                                             data={analytics.downloadTrends}
-                                            year={analytics.downloadActivityYear}
+                                            year={
+                                                analytics.downloadActivityYear
+                                            }
                                             onSelect={openChartDrillDown}
                                         />
 

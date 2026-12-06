@@ -291,6 +291,48 @@ test('agency analytics maps and filters stored repository access policies', func
     }
 });
 
+test('agencies over the analytics limit can load filter choices and recover with a publication year', function () {
+    $agency = analyticsAgency('analytics-over-limit');
+    $user = analyticsAgencyUser($agency, 'analytics-limit@example.test');
+    $prior = analyticsResearch($agency, $user, 'Prior Year Record', attributes: ['publication_year' => 2025]);
+    $current = analyticsResearch($agency, $user, 'Current Year Record');
+    $template = $prior->getAttributes();
+    unset($template['id']);
+
+    foreach (array_chunk(range(1, 5000), 100) as $ids) {
+        DB::table('research')->insert(array_map(fn (int $id) => [
+            ...$template,
+            'slug' => 'analytics-limit-fixture-'.$id,
+        ], $ids));
+    }
+
+    $otherAgency = analyticsAgency('analytics-limit-other');
+    $otherUser = analyticsAgencyUser($otherAgency, 'analytics-limit-other@example.test');
+    analyticsResearch($otherAgency, $otherUser, 'Other Agency Record', attributes: [
+        'category' => 'Other Agency Category',
+        'publication_year' => 2024,
+    ]);
+
+    $this->getJson('/api/agency/analytics/filter-options')->assertUnauthorized();
+    $this->actingAs($user)->getJson('/api/agency/analytics?view=summary')
+        ->assertUnprocessable()
+        ->assertJsonPath('message', 'More than 5,000 research records match. Choose a publication year, category, or another filter to narrow your results.');
+
+    $this->getJson('/api/agency/analytics/filter-options')
+        ->assertOk()
+        ->assertJsonPath('data.years', [2026, 2025])
+        ->assertJsonPath('data.categories', ['Public Governance'])
+        ->assertJsonPath('data.documentTypes', ['Research Study'])
+        ->assertJsonPath('data.sdgs', ['SDG 16'])
+        ->assertJsonPath('data.accessTypes', ['public']);
+
+    $this->getJson('/api/agency/analytics?view=summary&year=2026')
+        ->assertOk()
+        ->assertJsonPath('data.summaryMetrics.0.value', 1)
+        ->assertJsonPath('data.summaryMetrics.0.trendDirection', 'down')
+        ->assertJsonPath('data.mostAccessedResearch.0.id', (string) $current->id);
+});
+
 test('agency analytics trends reapply filters and remain neutral for all years', function () {
     $agency = analyticsAgency('analytics-trends');
     $user = analyticsAgencyUser($agency, 'analytics-trends@example.test');

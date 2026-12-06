@@ -39,17 +39,17 @@ class AgencyAnalyticsController extends Controller
         $filters = $this->filters($request);
         $includeRecords = $request->query('view') !== 'summary';
         $records = $this->filteredResearch($request, $filters, $includeRecords);
-        $previousRecords = $filters['year'] === 'all'
+        $previousTotals = $filters['year'] === 'all'
             ? null
-            : $this->filteredResearch($request, [
+            : $this->comparisonTotals($request, [
                 ...$filters,
                 'year' => (string) ((int) $filters['year'] - 1),
-            ], includeFiles: false);
+            ]);
         $downloadActivity = $this->downloadActivity($request, $records, $includeRecords);
 
         return ApiResponse::success('Agency analytics retrieved.', [
             'filters' => $filters,
-            'summaryMetrics' => $this->summaryMetrics($records, $previousRecords),
+            'summaryMetrics' => $this->summaryMetrics($records, $previousTotals),
             'yearlyPublications' => $this->yearlyPublications($records),
             'categoryDistribution' => $this->categoryDistribution($records),
             'sdgContributions' => $this->sdgContributions($records),
@@ -65,6 +65,11 @@ class AgencyAnalyticsController extends Controller
             ] : []),
             'filterOptions' => $this->filterOptions($request),
         ]);
+    }
+
+    public function options(Request $request): JsonResponse
+    {
+        return ApiResponse::success('Agency analytics filter options retrieved.', $this->filterOptions($request));
     }
 
     public function export(Request $request): Response
@@ -262,7 +267,7 @@ class AgencyAnalyticsController extends Controller
         abort_if(
             $records->count() > self::DASHBOARD_RECORD_LIMIT,
             422,
-            'Too many research records to analyze at once. Apply one or more filters and try again.',
+            'More than '.number_format(self::DASHBOARD_RECORD_LIMIT).' research records match. Choose a publication year, category, or another filter to narrow your results.',
         );
     }
 
@@ -288,13 +293,23 @@ class AgencyAnalyticsController extends Controller
         ];
     }
 
-    private function summaryMetrics(Collection $records, ?Collection $previousRecords): array
+    private function comparisonTotals(Request $request, array $filters): object
+    {
+        $matchingResearch = $this->filteredResearchQuery($request, $filters)->reorder()->toBase();
+
+        return $matchingResearch->getConnection()->query()
+            ->fromSub($matchingResearch, 'matching_research')
+            ->selectRaw('COUNT(*) AS research_count, COALESCE(SUM(downloads), 0) AS downloads, COALESCE(SUM(views_count), 0) AS views, COALESCE(SUM(access_requests_count), 0) AS access_requests')
+            ->first();
+    }
+
+    private function summaryMetrics(Collection $records, ?object $previousTotals): array
     {
         return [
-            $this->metric('total-research', 'Total Research', $records->count(), $previousRecords?->count()),
-            $this->metric('total-downloads', 'Total Downloads', $records->sum('downloads'), $previousRecords?->sum('downloads')),
-            $this->metric('total-views', 'Total Views', $records->sum('views_count'), $previousRecords?->sum('views_count')),
-            $this->metric('access-requests', 'Access Requests', $this->accessRequestCount($records), $previousRecords ? $this->accessRequestCount($previousRecords) : null),
+            $this->metric('total-research', 'Total Research', $records->count(), isset($previousTotals->research_count) ? (int) $previousTotals->research_count : null),
+            $this->metric('total-downloads', 'Total Downloads', $records->sum('downloads'), isset($previousTotals->downloads) ? (int) $previousTotals->downloads : null),
+            $this->metric('total-views', 'Total Views', $records->sum('views_count'), isset($previousTotals->views) ? (int) $previousTotals->views : null),
+            $this->metric('access-requests', 'Access Requests', $this->accessRequestCount($records), isset($previousTotals->access_requests) ? (int) $previousTotals->access_requests : null),
         ];
     }
 

@@ -169,12 +169,10 @@ class AgencyResearchWriteController extends Controller
                 'access_level',
             ]));
 
+            $this->notifyAgencyResearchCreated($research);
+
             return [$research, false];
         });
-
-        if (! $replayed) {
-            $this->notifyAgencyResearchCreated($research);
-        }
 
         return ApiResponse::success(
             $replayed ? 'Existing PAR draft recovered.' : 'Agency research draft created.',

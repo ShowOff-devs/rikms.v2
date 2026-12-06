@@ -8,6 +8,9 @@ use App\Models\User;
 use App\Notifications\MonthlyAgencyAnalyticsReportNotification;
 use App\Notifications\WeeklyAgencyDigestNotification;
 use Carbon\CarbonImmutable;
+use Illuminate\Queue\Events\JobQueued;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Notification;
 
 function scheduledNotificationAgency(string $suffix): Agency
@@ -138,4 +141,31 @@ test('scheduled notification command rejects an unsupported frequency', function
     $this->artisan('agency:send-scheduled-notifications', ['frequency' => 'daily'])
         ->expectsOutput('Frequency must be either weekly or monthly.')
         ->assertExitCode(2);
+});
+
+test('a failed database queue dispatch rolls back the claim and can be retried', function () {
+    config(['queue.default' => 'database', 'queue.connections.database.connection' => null]);
+    $agency = scheduledNotificationAgency('queue-retry');
+    scheduledNotificationUser($agency, ['weeklyDigest' => true]);
+    $failDispatch = true;
+    Event::listen(JobQueued::class, function () use (&$failDispatch): void {
+        if ($failDispatch) {
+            throw new RuntimeException('Interrupted after inserting queue job.');
+        }
+    });
+
+    expect(fn () => Artisan::call('agency:send-scheduled-notifications', ['frequency' => 'weekly']))
+        ->toThrow(RuntimeException::class, 'Interrupted after inserting queue job.');
+    $this->assertDatabaseCount('agency_scheduled_email_dispatches', 0);
+    $this->assertDatabaseCount('jobs', 0);
+
+    $failDispatch = false;
+    $this->artisan('agency:send-scheduled-notifications', ['frequency' => 'weekly'])
+        ->expectsOutput('Queued 1 weekly agency notification(s).')
+        ->assertSuccessful();
+    $this->artisan('agency:send-scheduled-notifications', ['frequency' => 'weekly'])
+        ->expectsOutput('Queued 0 weekly agency notification(s).')
+        ->assertSuccessful();
+    $this->assertDatabaseCount('agency_scheduled_email_dispatches', 1);
+    $this->assertDatabaseCount('jobs', 1);
 });

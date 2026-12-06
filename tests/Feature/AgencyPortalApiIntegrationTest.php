@@ -10,6 +10,7 @@ use App\Models\User;
 use Illuminate\Auth\Notifications\VerifyEmail;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Notification as NotificationFacade;
 use Illuminate\Support\Facades\Storage;
@@ -177,6 +178,8 @@ test('agency profile settings and analytics endpoints are database backed', func
 });
 
 test('agency notifications support scoped server pagination search and category filters', function () {
+    $this->freezeTime();
+
     $agency = agencyPortalApiAgency();
     $user = agencyPortalApiUser($agency);
     $otherAgency = agencyPortalApiAgency();
@@ -206,6 +209,8 @@ test('agency notifications support scoped server pagination search and category 
         ->getJson('/api/agency/notifications?per_page=5&page=2')
         ->assertOk()
         ->assertJsonCount(5, 'data')
+        ->assertJsonPath('data.0.title', 'Needle notification')
+        ->assertJsonPath('data.4.title', 'Notification 4')
         ->assertJsonPath('meta.pagination.current_page', 2)
         ->assertJsonPath('meta.pagination.per_page', 5)
         ->assertJsonPath('meta.pagination.total', 13)
@@ -633,4 +638,33 @@ test('agency notification preferences control access decisions and research uplo
         ->assertOk()
         ->assertJsonCount(2, 'data')
         ->assertJsonPath('meta.notification_counts.unread', 2);
+});
+
+test('a failed upload notification write rolls back the research draft', function () {
+    $user = agencyPortalApiUser(agencyPortalApiAgency());
+    $failNotification = true;
+    Event::listen('eloquent.creating: '.Notification::class, function () use (&$failNotification): void {
+        if ($failNotification) {
+            throw new RuntimeException('Notification write failed.');
+        }
+    });
+
+    $payload = [
+        'title' => 'Atomic research draft',
+        'abstract' => 'Notification write failure coverage.',
+        'authors' => ['Agency Tester'],
+        'publication_year' => 2026,
+        'category' => 'Public Governance',
+        'sdgs' => ['SDG 16'],
+        'keywords' => ['notifications'],
+        'access_level' => 'request_required',
+    ];
+
+    $this->actingAs($user)->postJson('/api/agency/research', $payload)->assertServerError();
+    $this->assertDatabaseMissing('research', ['title' => $payload['title']]);
+    $this->assertDatabaseCount('notifications', 0);
+
+    $failNotification = false;
+    $this->postJson('/api/agency/research', $payload)->assertCreated();
+    $this->assertDatabaseCount('notifications', 1);
 });

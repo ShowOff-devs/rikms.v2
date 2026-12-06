@@ -198,7 +198,8 @@ class AgencyReadController extends Controller
                         ->orWhere('message', 'like', $search);
                 });
             })
-            ->orderBy('created_at', $this->sortDirection($request));
+            ->orderBy('created_at', $this->sortDirection($request))
+            ->orderBy('id', $this->sortDirection($request));
 
         return $this->paginatedResponse(
             'Agency notifications retrieved.',

@@ -101,7 +101,7 @@ export function AnalyticsFilters({
                                     {filter.placeholder}
                                 </SelectItem>
                                 {filter.options.map((option) => (
-                                    <SelectItem key={option} value={option}>
+                                    <SelectItem key={option} value={String(option)}>
                                         {filter.format
                                             ? filter.format(option)
                                             : option}

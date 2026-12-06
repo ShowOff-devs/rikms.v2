@@ -57,6 +57,15 @@ export function getAnalyticsFilterOptions(): AnalyticsFilterOptions {
     };
 }
 
+export async function fetchAnalyticsFilterOptions(signal?: AbortSignal) {
+    const { data } = await fetchApi<AnalyticsFilterOptions>(
+        '/api/agency/analytics/filter-options',
+        { signal },
+    );
+
+    return data;
+}
+
 export async function getAgencyAnalytics(filters: AnalyticsFilters = {}) {
     const { data } = await fetchApi<AgencyAnalyticsPayload>(
         analyticsUrl(filters),
