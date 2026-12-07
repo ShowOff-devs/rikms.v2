@@ -17,6 +17,7 @@ use App\Services\PrivilegedCredentialSessions;
 use App\Services\RequiredAuditWriter;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
@@ -1683,13 +1684,21 @@ test('admin analytics use relational counts and protected exports write audit lo
             'accessRequests' => 1,
         ])
         ->assertJsonFragment(['value' => 'SDG 16', 'label' => 'SDG 16'])
-        ->assertJsonFragment(['documentTypes' => ['policy_brief']]);
+        ->assertJsonPath('data.filterOptions.documentTypes', ['policy_brief', 'research-study']);
 
     $this->actingAs($superAdmin)
         ->getJson('/api/admin/analytics/overview?documentType=policy_brief&sdg=SDG%2016')
         ->assertOk()
         ->assertJsonPath('data.metrics.0.value', 1)
         ->assertJsonPath('data.metrics.3.value', 1);
+
+    $file->update(['file_type' => '']);
+    $this->actingAs($superAdmin)
+        ->getJson('/api/admin/analytics/overview?documentType=pdf')
+        ->assertOk()
+        ->assertJsonPath('data.filterOptions.documentTypes', ['pdf', 'research-study'])
+        ->assertJsonPath('data.metrics.0.value', 1);
+    $file->update(['file_type' => 'policy_brief']);
 
     $this->actingAs($superAdmin)
         ->get('/api/admin/reports/research/export')
@@ -1767,7 +1776,8 @@ test('system activity applies role action and status filters before pagination',
         ->assertJsonFragment(['actions' => ['research.import.completed', 'research.import.failed']]);
 });
 
-test('system analytics date range and agency filter scope all summary metrics', function () {
+test('system analytics date range uses activity dates independently of record creation', function () {
+    $this->travelTo(Carbon::parse('2026-08-20 12:00:00'));
     $currentAgency = createPhase8Agency('current-analytics-agency');
     $oldAgency = createPhase8Agency('old-analytics-agency');
     $currentAdmin = createPhase8User('agency_admin', $currentAgency);
@@ -1790,14 +1800,158 @@ test('system analytics date range and agency filter scope all summary metrics', 
         'status' => 'pending',
     ]);
 
+    foreach (['view', 'download'] as $eventType) {
+        foreach ([now(), now()->subDays(30)] as $occurredAt) {
+            ResearchAnalyticsEvent::query()->create([
+                'research_id' => $oldResearch->id,
+                'agency_id' => $oldAgency->id,
+                'event_type' => $eventType,
+                'source' => 'public',
+                'occurred_at' => $occurredAt,
+            ]);
+        }
+    }
+    AccessRequest::query()->create([
+        'research_id' => $oldResearch->id,
+        'agency_id' => $oldAgency->id,
+        'requester_email' => 'older-request@example.test',
+        'status' => 'denied',
+        'requested_at' => now()->subDays(30),
+    ]);
+
     $this->actingAs($superAdmin)
-        ->getJson('/api/admin/analytics/overview?date_range=this-year')
+        ->getJson('/api/admin/analytics/overview?date_range=last-30-days')
         ->assertOk()
         ->assertJsonPath('data.metrics.0.value', 1)
         ->assertJsonPath('data.metrics.1.value', 1)
-        ->assertJsonPath('data.metrics.4.value', 1)
+        ->assertJsonPath('data.metrics.2.value', 1)
+        ->assertJsonPath('data.metrics.3.value', 1)
+        ->assertJsonPath('data.metrics.4.value', 2)
         ->assertJsonPath('data.accessRequestStatus.approved', 1)
-        ->assertJsonPath('data.accessRequestStatus.pending', 0);
+        ->assertJsonPath('data.accessRequestStatus.pending', 1)
+        ->assertJsonPath('data.accessRequestStatus.denied', 0)
+        ->assertJsonPath('data.mostAccessedResearch.0.id', (string) $oldResearch->id)
+        ->assertJsonCount(2, 'data.platformUsageActivity')
+        ->assertJsonPath('data.platformUsageActivity.0.downloads', 0)
+        ->assertJsonPath('data.platformUsageActivity.1.downloads', 1);
+});
+
+test('system analytics groups uploads by creation year and can filter an agency without a short name', function () {
+    $agency = createPhase8Agency('agency-without-short-name');
+    $agency->update(['short_name' => null]);
+    $admin = createPhase8User('agency_admin', $agency);
+    $otherAgency = createPhase8Agency('agency-with-short-name');
+    $otherAdmin = createPhase8User('agency_admin', $otherAgency);
+    $superAdmin = createPhase8User('super_admin');
+
+    createPhase8Research($agency, $admin)->forceFill([
+        'created_at' => '2024-03-01 12:00:00',
+        'publication_year' => 2001,
+    ])->saveQuietly();
+    createPhase8Research($agency, $admin)->forceFill([
+        'created_at' => '2024-11-05 12:00:00',
+        'publication_year' => null,
+    ])->saveQuietly();
+    createPhase8Research($otherAgency, $otherAdmin);
+
+    $this->actingAs($superAdmin)
+        ->getJson('/api/admin/analytics/overview?agency='.$agency->id)
+        ->assertOk()
+        ->assertJsonPath('data.metrics.0.value', 2)
+        ->assertJsonPath('data.uploadTrends', [['year' => 2024, 'count' => 2]])
+        ->assertJsonPath('data.researchByAgency', [['agency' => $agency->name, 'count' => 2]])
+        ->assertJsonFragment(['value' => (string) $agency->id, 'label' => $agency->name])
+        ->assertJsonFragment(['value' => (string) $otherAgency->id, 'label' => $otherAgency->short_name]);
+});
+
+test('system analytics keeps query bindings bounded across a large research selection', function () {
+    $agency = createPhase8Agency('large-analytics-agency');
+    $admin = createPhase8User('agency_admin', $agency);
+    $superAdmin = createPhase8User('super_admin');
+    $research = createPhase8Research($agency, $admin);
+    $attributes = $research->getAttributes();
+    unset($attributes['id']);
+    foreach (array_chunk(range(1, 450), 50) as $batch) {
+        DB::table('research')->insert(array_map(
+            fn (int $index): array => [...$attributes, 'slug' => 'bulk-analytics-'.$index],
+            $batch,
+        ));
+    }
+    ResearchAnalyticsEvent::query()->create([
+        'research_id' => $research->id,
+        'agency_id' => $agency->id,
+        'event_type' => 'view',
+        'source' => 'public',
+        'occurred_at' => now(),
+    ]);
+
+    DB::enableQueryLog();
+    try {
+        $this->actingAs($superAdmin)
+            ->getJson('/api/admin/analytics/overview?date_range=this-year')
+            ->assertOk()
+            ->assertJsonPath('data.metrics.0.value', 451)
+            ->assertJsonPath('data.metrics.3.value', 1)
+            ->assertJsonPath('data.sdgContribution.0.count', 451)
+            ->assertJsonPath('data.researchByAgency.0.count', 451);
+        expect(collect(DB::getQueryLog())->max(fn (array $query): int => count($query['bindings'])))
+            ->toBeLessThan(50);
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+});
+
+test('system analytics exports selected dashboard sections with the applied filters', function () {
+    $agency = createPhase8Agency('system-export-agency');
+    $admin = createPhase8User('agency_admin', $agency);
+    $superAdmin = createPhase8User('super_admin');
+    $matching = createPhase8Research($agency, $admin);
+    $matching->update(['title' => 'Included analytics record']);
+    createPhase8Research($agency, $admin)->update(['category' => 'Excluded category']);
+
+    $query = http_build_query([
+        'format' => 'csv',
+        'date_range' => 'this-year',
+        'agency' => (string) $agency->id,
+        'researchCategory' => 'Governance',
+        'sections' => ['metrics', 'researchByCategory'],
+    ]);
+    $url = '/api/admin/analytics/export?'.$query;
+
+    $this->getJson($url)->assertUnauthorized();
+    $this->actingAs($admin)->getJson($url)->assertForbidden();
+    $viewerRole = createPhase8Role('analytics_viewer');
+    $viewerRole->permissions()->sync([
+        Permission::query()->firstOrCreate(
+            ['slug' => 'analytics.view'],
+            ['name' => 'Analytics View', 'display_name' => 'Analytics View', 'module' => 'analytics'],
+        )->id,
+    ]);
+    $this->actingAs(createPhase8User('analytics_viewer'))
+        ->getJson('/api/admin/analytics/overview')->assertOk();
+    $this->getJson($url)->assertForbidden();
+
+    $csv = $this->actingAs($superAdmin)->get($url)->assertOk()->streamedContent();
+    expect($csv)->toContain('RIKMS System Analytics', 'Summary Metrics', '"Total Research Records",1', 'Governance,1', 'Agency,'.$agency->short_name)
+        ->not->toContain('Platform Usage Activity', 'Excluded category', 'Included analytics record');
+
+    $pdf = $this->get('/api/admin/analytics/export?format=pdf');
+    $pdf->assertOk()->assertHeader('content-type', 'application/pdf');
+    expect($pdf->getContent())->toStartWith('%PDF-');
+
+    $today = now()->toDateString();
+    $custom = $this->get('/api/admin/analytics/export?'.http_build_query([
+        'format' => 'csv',
+        'date_range' => 'custom',
+        'start_date' => $today,
+        'end_date' => $today,
+        'sections' => ['metrics'],
+    ]))->assertOk()->streamedContent();
+    expect($custom)->toContain('"Total Research Records",2');
+
+    $this->getJson('/api/admin/analytics/export?format=csv&date_range=custom&start_date=2026-08-20&end_date=2026-08-19')
+        ->assertUnprocessable();
 });
 
 test('delegated security managers cannot revoke super admin sessions', function () {

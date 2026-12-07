@@ -19,7 +19,7 @@ export function SystemAnalyticsHeader({
     description?: string;
     selectedRange: string;
     isExporting: boolean;
-    onRangeChange: (value: string) => void;
+    onRangeChange?: (value: string) => void;
     onExport?: () => void;
 }) {
     return (
@@ -34,18 +34,20 @@ export function SystemAnalyticsHeader({
             </div>
 
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                <Select value={selectedRange} onValueChange={onRangeChange}>
-                    <SelectTrigger className="h-[42px] w-[140px] rounded-[14px] border-[#e5e7eb] bg-white text-sm text-[#4a5565] shadow-[0px_1px_2px_rgba(0,0,0,0.04)]">
-                        <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                        <SelectItem value="this-year">This Year</SelectItem>
-                        <SelectItem value="last-30-days">
-                            Last 30 days
-                        </SelectItem>
-                        <SelectItem value="all-time">All Time</SelectItem>
-                    </SelectContent>
-                </Select>
+                {onRangeChange && (
+                    <Select value={selectedRange} onValueChange={onRangeChange}>
+                        <SelectTrigger className="h-[42px] w-[140px] rounded-[14px] border-[#e5e7eb] bg-white text-sm text-[#4a5565] shadow-[0px_1px_2px_rgba(0,0,0,0.04)]">
+                            <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                            <SelectItem value="this-year">This Year</SelectItem>
+                            <SelectItem value="last-30-days">
+                                Last 30 days
+                            </SelectItem>
+                            <SelectItem value="all-time">All Time</SelectItem>
+                        </SelectContent>
+                    </Select>
+                )}
 
                 {onExport ? (
                     <button

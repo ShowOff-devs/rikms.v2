@@ -17,22 +17,46 @@ use App\Support\ApiResponse;
 use App\Support\AuditLogger;
 use App\Support\CsvExport;
 use App\Support\DocumentTypes;
+use Carbon\CarbonInterface;
 use Dompdf\Dompdf;
 use Dompdf\Options;
+use Illuminate\Contracts\Database\Query\Expression;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\Response;
 
 class AdminAnalyticsController extends Controller
 {
+    private const REQUEST_DATE = 'coalesce(requested_at, created_at)';
+
+    private const FILE_DOCUMENT_TYPE = "coalesce(nullif(file_type, ''), nullif(extension, ''), nullif(mime_type, ''))";
+
+    private const EXPORT_SECTIONS = [
+        'metrics' => ['Summary Metrics', ['label' => 'Metric', 'value' => 'Value']],
+        'uploadTrends' => ['Research Upload Trends', ['year' => 'Year', 'count' => 'Records']],
+        'researchByAgency' => ['Research by Agency', ['agency' => 'Agency', 'count' => 'Records']],
+        'researchByCategory' => ['Research by Category', ['category' => 'Category', 'count' => 'Records']],
+        'sdgContribution' => ['SDG Contribution', ['sdg' => 'SDG', 'count' => 'Records']],
+        'mostAccessedResearch' => ['Most Accessed Research', ['title' => 'Title', 'agency' => 'Agency', 'year' => 'Publication Year', 'views' => 'Views', 'downloads' => 'Downloads']],
+        'accessRequestStatus' => ['Access Request Status', ['approved' => 'Approved', 'pending' => 'Pending', 'denied' => 'Denied']],
+        'platformUsageActivity' => ['Platform Usage Activity', ['period' => 'Period', 'repositoryViews' => 'Views', 'downloads' => 'Downloads', 'accessRequests' => 'Access Requests']],
+    ];
+
+    private const EXPORT_FILTERS = ['agency', 'publicationYear', 'researchCategory', 'sdg', 'documentType', 'accessType', 'status'];
+
     public function overview(Request $request): JsonResponse
     {
+        $this->validateAnalyticsRange($request);
+
         return ApiResponse::success('Admin analytics overview retrieved.', $this->analyticsPayload($request));
     }
 
     public function research(Request $request): JsonResponse
     {
+        $this->validateAnalyticsRange($request);
+
         return ApiResponse::success('Research analytics retrieved.', [
             'uploadTrends' => $this->researchUploadTrends($request),
             'researchByAgency' => $this->researchByAgency($request),
@@ -44,13 +68,17 @@ class AdminAnalyticsController extends Controller
 
     public function accessRequests(Request $request): JsonResponse
     {
+        $this->validateAnalyticsRange($request);
+
         return ApiResponse::success('Access request analytics retrieved.', [
-            'accessRequestStatus' => $this->accessRequestStatus($request),
+            'accessRequestStatus' => $this->accessRequestStatus($this->accessRequestCounts($request)),
         ]);
     }
 
     public function agencies(Request $request): JsonResponse
     {
+        $this->validateAnalyticsRange($request);
+
         return ApiResponse::success('Agency analytics retrieved.', [
             'total' => Agency::query()->count(),
             'active' => Agency::query()->where('status', 'active')->count(),
@@ -72,6 +100,79 @@ class AdminAnalyticsController extends Controller
                 ->orderByDesc('aggregate')
                 ->limit(10)
                 ->pluck('aggregate', 'event'),
+        ]);
+    }
+
+    public function exportOverview(Request $request): Response
+    {
+        $this->validateAnalyticsRange($request);
+        $validated = $request->validate([
+            'format' => ['required', 'in:csv,pdf'],
+            'sections' => ['sometimes', 'required', 'array', 'min:1'],
+            'sections.*' => ['required', 'string', 'distinct', 'in:'.implode(',', array_keys(self::EXPORT_SECTIONS))],
+            ...array_fill_keys(self::EXPORT_FILTERS, ['nullable', 'string']),
+        ]);
+        $format = $validated['format'];
+        $sections = $validated['sections'] ?? array_keys(self::EXPORT_SECTIONS);
+        $filters = array_filter($request->only(['date_range', 'start_date', 'end_date', ...self::EXPORT_FILTERS]));
+        $payload = $this->analyticsPayload($request->duplicate(query: $filters), includeFilterOptions: false);
+        $tables = [];
+
+        foreach ($sections as $section) {
+            [$title, $columns] = self::EXPORT_SECTIONS[$section];
+            $records = $section === 'accessRequestStatus' ? [$payload[$section]] : $payload[$section];
+            $tables[] = [
+                'title' => $title,
+                'headings' => array_values($columns),
+                'rows' => array_map(fn (array $record): array => array_map(
+                    fn (string $column) => $record[$column],
+                    array_keys($columns),
+                ), $records),
+            ];
+        }
+
+        $filename = 'rikms-system-analytics-'.now()->toDateString().'.'.$format;
+        AuditLogger::record($request, 'report.exported', null, null, null, [
+            'report' => 'system-analytics', 'format' => $format, 'filters' => $filters, 'sections' => $sections,
+        ]);
+
+        if (is_numeric($filters['agency'] ?? null)) {
+            $agency = Agency::query()->find((int) $filters['agency'], ['name', 'short_name']);
+            if ($agency) {
+                $filters['agency'] = $this->agencyLabel($agency);
+            }
+        }
+
+        if ($format === 'csv') {
+            return response()->streamDownload(function () use ($tables, $filters): void {
+                $handle = fopen('php://output', 'w');
+                fputcsv($handle, ['RIKMS System Analytics'], escape: '');
+                foreach ($filters as $key => $value) {
+                    fputcsv($handle, CsvExport::row([str($key)->headline()->toString(), $value]), escape: '');
+                }
+                foreach ($tables as $table) {
+                    fputcsv($handle, [], escape: '');
+                    fputcsv($handle, [$table['title']], escape: '');
+                    fputcsv($handle, $table['headings'], escape: '');
+                    foreach ($table['rows'] as $row) {
+                        fputcsv($handle, CsvExport::row($row), escape: '');
+                    }
+                }
+                fclose($handle);
+            }, $filename, ['Content-Type' => 'text/csv']);
+        }
+
+        $options = new Options;
+        $options->set('defaultFont', 'DejaVu Sans');
+        $options->set('isRemoteEnabled', false);
+        $pdf = new Dompdf($options);
+        $pdf->loadHtml(view('reports.admin.system-analytics', compact('tables', 'filters'))->render());
+        $pdf->setPaper('a4');
+        $pdf->render();
+
+        return response($pdf->output(), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
         ]);
     }
 
@@ -180,7 +281,7 @@ class AdminAnalyticsController extends Controller
                 ...$request->query(),
                 'moderation' => true,
             ]))
-            : $this->researchQuery($request);
+            : $this->matchingResearch($request);
 
         if ($request->filled('statuses')) {
             $statuses = collect(explode(',', $request->string('statuses')->toString()))
@@ -203,56 +304,76 @@ class AdminAnalyticsController extends Controller
         };
     }
 
-    private function analyticsPayload(Request $request): array
+    private function analyticsPayload(Request $request, bool $includeFilterOptions = true): array
     {
-        $filteredResearchIds = $this->researchQuery($request)->pluck('id');
-        $filteredAgencyIds = $this->researchQuery($request)->whereNotNull('agency_id')->distinct()->pluck('agency_id');
+        $records = $this->researchQuery($request);
+        $agencyIds = (clone $records)->whereNotNull('agency_id')->select('agency_id');
+        $recordTotals = (clone $records)
+            ->selectRaw('count(*) as records, count(distinct agency_id) as agencies, sum(downloads) as downloads')
+            ->first();
+        $bounded = $this->hasAnalyticsRange($request);
+        $eventCounts = $this->activityEvents($request)
+            ->whereIn('event_type', $bounded ? ['view', 'download'] : ['view'])
+            ->selectRaw('event_type, count(*) as aggregate')
+            ->groupBy('event_type')
+            ->pluck('aggregate', 'event_type');
+        $requestCounts = $this->accessRequestCounts($request);
+        $files = ResearchFile::query()
+            ->whereIn('research_id', $this->matchingResearch($request)->select('research.id'))
+            ->where('status', '!=', 'deleted')->whereNull('archived_at');
+        $this->withinAnalyticsRange($files, $request, DB::raw('coalesce(uploaded_at, created_at)'));
 
         return [
             'metrics' => [
-                ['id' => 'total-records', 'label' => 'Total Research Records', 'value' => $filteredResearchIds->count(), 'icon' => 'database'],
-                ['id' => 'participating-agencies', 'label' => 'Total Participating Agencies', 'value' => $filteredAgencyIds->count(), 'icon' => 'building'],
-                ['id' => 'downloads', 'label' => 'Total Downloads', 'value' => (int) $this->researchQuery($request)->sum('downloads'), 'icon' => 'download'],
-                ['id' => 'views', 'label' => 'Total Views', 'value' => $this->analyticsEventCount($filteredResearchIds, 'view'), 'icon' => 'eye'],
-                ['id' => 'access-requests', 'label' => 'Total Access Requests', 'value' => AccessRequest::query()->whereIn('research_id', $filteredResearchIds)->count(), 'icon' => 'file'],
+                ['id' => 'total-records', 'label' => 'Total Research Records', 'value' => (int) $recordTotals->records, 'icon' => 'database'],
+                ['id' => 'participating-agencies', 'label' => 'Total Participating Agencies', 'value' => (int) $recordTotals->agencies, 'icon' => 'building'],
+                ['id' => 'downloads', 'label' => 'Total Downloads', 'value' => $bounded
+                    ? (int) ($eventCounts['download'] ?? 0)
+                    : (int) $recordTotals->downloads, 'icon' => 'download'],
+                ['id' => 'views', 'label' => 'Total Views', 'value' => (int) ($eventCounts['view'] ?? 0), 'icon' => 'eye'],
+                ['id' => 'access-requests', 'label' => 'Total Access Requests', 'value' => (int) array_sum($requestCounts), 'icon' => 'file'],
                 ['id' => 'agency-admins', 'label' => 'Active Agency Admin Users', 'value' => User::query()->where('status', 'active')->where(function (Builder $query): void {
                     $query->where('role', 'agency_admin')->orWhereHas('roles', fn (Builder $query) => $query->where('slug', 'agency_admin'));
-                })->whereIn('agency_id', $filteredAgencyIds)->count(), 'icon' => 'users'],
-                ['id' => 'uploads', 'label' => 'Uploaded Files', 'value' => ResearchFile::query()->whereIn('research_id', $filteredResearchIds)->where('status', '!=', 'deleted')->whereNull('archived_at')->count(), 'icon' => 'file'],
+                })->whereIn('agency_id', $agencyIds)->count(), 'icon' => 'users'],
+                ['id' => 'uploads', 'label' => 'Uploaded Files', 'value' => $files->count(), 'icon' => 'file'],
             ],
             'uploadTrends' => $this->researchUploadTrends($request),
             'researchByAgency' => $this->researchByAgency($request),
             'researchByCategory' => $this->researchByCategory($request),
             'sdgContribution' => $this->sdgContribution($request),
             'mostAccessedResearch' => $this->mostAccessedResearch($request),
-            'accessRequestStatus' => $this->accessRequestStatus($request),
+            'accessRequestStatus' => $this->accessRequestStatus($requestCounts),
             'platformUsageActivity' => $this->platformUsageActivity($request),
-            'filterOptions' => $this->filterOptions(),
+            ...($includeFilterOptions ? ['filterOptions' => $this->filterOptions()] : []),
         ];
     }
 
     private function researchUploadTrends(Request $request): array
     {
         return $this->researchQuery($request)
-            ->whereNotNull('publication_year')
-            ->selectRaw('publication_year, count(*) as aggregate')
-            ->groupBy('publication_year')
-            ->orderBy('publication_year')
+            ->whereNotNull('research.created_at')
+            ->selectRaw('substr(research.created_at, 1, 4) as upload_year, count(*) as aggregate')
+            ->groupBy('upload_year')
+            ->orderBy('upload_year')
             ->get()
-            ->map(fn (Research $research): array => ['year' => (int) $research->publication_year, 'count' => (int) $research->aggregate])
+            ->map(fn (Research $research): array => ['year' => (int) $research->upload_year, 'count' => (int) $research->aggregate])
             ->all();
     }
 
     private function researchByAgency(Request $request): array
     {
+        $counts = $this->researchQuery($request)
+            ->whereNotNull('agency_id')
+            ->selectRaw('agency_id, count(*) as research_count')
+            ->groupBy('agency_id');
+
         return Agency::query()
-            ->withCount(['research' => fn (Builder $query) => $this->applyResearchFilters($query, $request)])
+            ->joinSub($counts, 'agency_research', 'agencies.id', '=', 'agency_research.agency_id')
             ->orderByDesc('research_count')
+            ->orderBy('agencies.id')
             ->limit(12)
-            ->get()
-            ->map(fn (Agency $agency): array => ['agency' => $agency->short_name ?: $agency->name, 'count' => (int) $agency->research_count])
-            ->filter(fn (array $item): bool => $item['count'] > 0)
-            ->values()
+            ->get(['agencies.name', 'agencies.short_name', 'agency_research.research_count'])
+            ->map(fn (Agency $agency): array => ['agency' => $this->agencyLabel($agency), 'count' => (int) $agency->research_count])
             ->all();
     }
 
@@ -281,7 +402,7 @@ class AdminAnalyticsController extends Controller
         $this->researchQuery($request)
             ->whereNotNull('sdgs')
             ->select(['id', 'sdgs'])
-            ->chunk(200, function ($records) use (&$counts): void {
+            ->chunkById(200, function ($records) use (&$counts): void {
                 foreach ($records as $record) {
                     foreach (($record->sdgs ?? []) as $sdg) {
                         $key = is_array($sdg) ? ($sdg['sdg'] ?? $sdg['value'] ?? null) : $sdg;
@@ -310,33 +431,45 @@ class AdminAnalyticsController extends Controller
 
     private function mostAccessedResearch(Request $request): array
     {
-        return $this->researchQuery($request)
-            ->with('agency')
-            ->withCount(['analyticsEvents as views_count' => fn (Builder $query) => $query->where('event_type', 'view')])
-            ->orderByDesc('downloads')
+        $bounded = $this->hasAnalyticsRange($request);
+        $activity = $this->activityEvents($request)
+            ->whereIn('event_type', $bounded ? ['view', 'download'] : ['view'])
+            ->selectRaw("research_id, sum(case when event_type = 'view' then 1 else 0 end) as views_count,
+                sum(case when event_type = 'download' then 1 else 0 end) as period_downloads_count")
+            ->groupBy('research_id');
+
+        return $this->matchingResearch($request)
+            ->with('agency:id,name,short_name')
+            ->joinSub($activity, 'activity', 'research.id', '=', 'activity.research_id', $bounded ? 'inner' : 'left')
+            ->select(['research.id', 'research.title', 'research.agency_id', 'research.publication_year', 'research.downloads'])
+            ->selectRaw('coalesce(activity.views_count, 0) as views_count, activity.period_downloads_count')
+            ->orderByDesc($bounded ? 'period_downloads_count' : 'downloads')
             ->orderByDesc('views_count')
+            ->orderBy('research.id')
             ->limit(10)
             ->get()
             ->map(fn (Research $research): array => [
                 'id' => (string) $research->id,
                 'title' => $research->title,
-                'agency' => $research->agency?->short_name ?: $research->agency?->name ?: 'Unassigned',
+                'agency' => $research->agency ? $this->agencyLabel($research->agency) : 'Unassigned',
                 'year' => (int) ($research->publication_year ?: 0),
                 'views' => (int) $research->views_count,
-                'downloads' => (int) $research->downloads,
+                'downloads' => (int) ($bounded ? $research->period_downloads_count : $research->downloads),
             ])
             ->all();
     }
 
-    private function accessRequestStatus(Request $request): array
+    private function accessRequestCounts(Request $request): array
     {
-        $researchIds = $this->researchQuery($request)->pluck('id');
-        $counts = AccessRequest::query()
-            ->whereIn('research_id', $researchIds)
+        return $this->activityAccessRequests($request)
             ->selectRaw('status, count(*) as aggregate')
             ->groupBy('status')
-            ->pluck('aggregate', 'status');
+            ->pluck('aggregate', 'status')
+            ->all();
+    }
 
+    private function accessRequestStatus(array $counts): array
+    {
         return [
             'approved' => (int) ($counts['approved'] ?? 0),
             'pending' => (int) ($counts['pending'] ?? 0),
@@ -346,57 +479,65 @@ class AdminAnalyticsController extends Controller
 
     private function platformUsageActivity(Request $request): array
     {
-        $researchIds = $this->researchQuery($request)->pluck('id');
-        $months = collect(range(11, 0))
-            ->map(fn (int $offset) => now()->startOfMonth()->subMonths($offset));
-        $events = ResearchAnalyticsEvent::query()
-            ->whereIn('research_id', $researchIds)
+        [$start, $end] = $this->analyticsRange($request);
+        $lastMonth = ($end ?? now())->copy()->startOfMonth();
+        $firstMonth = ($start ?? $lastMonth->copy()->subMonths(11))->copy()->startOfMonth();
+        $events = $this->activityEvents($request)
             ->whereIn('event_type', ['view', 'download'])
-            ->where('occurred_at', '>=', $months->first()->copy()->startOfMonth())
-            ->get(['event_type', 'occurred_at'])
-            ->groupBy(fn (ResearchAnalyticsEvent $event): string => $event->occurred_at?->format('Y-m') ?? 'N/A');
-        $accessRequests = AccessRequest::query()
-            ->whereIn('research_id', $researchIds)
-            ->where('created_at', '>=', $months->first()->copy()->startOfMonth())
-            ->get(['id', 'created_at'])
-            ->groupBy(fn (AccessRequest $accessRequest): string => $accessRequest->created_at?->format('Y-m') ?? 'N/A');
+            ->whereBetween('occurred_at', [$firstMonth, $lastMonth->copy()->endOfMonth()])
+            ->selectRaw('substr(occurred_at, 1, 7) as period, event_type, count(*) as aggregate')
+            ->groupBy('period', 'event_type')->get()->groupBy('period');
+        $accessRequests = $this->activityAccessRequests($request)
+            ->whereBetween(DB::raw(self::REQUEST_DATE), [$firstMonth, $lastMonth->copy()->endOfMonth()])
+            ->selectRaw('substr('.self::REQUEST_DATE.', 1, 7) as period, count(*) as aggregate')
+            ->groupBy('period')->pluck('aggregate', 'period');
 
-        return $months
-            ->map(function ($month) use ($events, $accessRequests): array {
-                $key = $month->format('Y-m');
-                $monthlyEvents = $events->get($key, collect());
+        $activity = [];
+        for ($month = $firstMonth; $month <= $lastMonth; $month = $month->copy()->addMonth()) {
+            $key = $month->format('Y-m');
+            $monthlyEvents = $events->get($key, collect())->pluck('aggregate', 'event_type');
+            $activity[] = [
+                'month' => $month->format('M'),
+                'period' => $key,
+                'repositoryViews' => (int) $monthlyEvents->get('view', 0),
+                'downloads' => (int) $monthlyEvents->get('download', 0),
+                'accessRequests' => (int) $accessRequests->get($key, 0),
+            ];
+        }
 
-                return [
-                    'month' => $month->format('M'),
-                    'repositoryViews' => $monthlyEvents->where('event_type', 'view')->count(),
-                    'downloads' => $monthlyEvents->where('event_type', 'download')->count(),
-                    'accessRequests' => $accessRequests->get($key, collect())->count(),
-                ];
-            })
-            ->all();
+        return $activity;
     }
 
     private function filterOptions(): array
     {
         return [
-            'agencies' => Agency::query()->orderBy('short_name')->pluck('short_name')->filter()->values()->all(),
+            'agencies' => Agency::query()
+                ->get(['id', 'name', 'short_name'])
+                ->map(fn (Agency $agency): array => ['value' => (string) $agency->id, 'label' => $this->agencyLabel($agency)])
+                ->sortBy('label', SORT_NATURAL | SORT_FLAG_CASE)
+                ->values()->all(),
             'publicationYears' => Research::query()->whereNotNull('publication_year')->distinct()->orderByDesc('publication_year')->pluck('publication_year')->map(fn ($year): string => (string) $year)->all(),
             'researchCategories' => Research::query()->whereNotNull('category')->distinct()->orderBy('category')->pluck('category')->all(),
             'sdgs' => $this->sdgFilterOptions(),
-            'documentTypes' => ResearchFile::query()
-                ->selectRaw("coalesce(nullif(file_type, ''), nullif(extension, ''), nullif(mime_type, '')) as document_type")
-                ->distinct()
-                ->orderBy('document_type')
-                ->pluck('document_type')
-                ->filter()
-                ->values()
-                ->all(),
+            'documentTypes' => $this->documentTypeFilterOptions(),
             'accessTypes' => Research::query()->distinct()->orderBy('access_level')->pluck('access_level')->filter()->values()->all(),
             'statuses' => Research::query()->distinct()->orderBy('status')->pluck('status')->filter()->values()->all(),
         ];
     }
 
+    private function agencyLabel(Agency $agency): string
+    {
+        $shortName = trim($agency->short_name ?? '');
+
+        return $shortName !== '' ? $shortName : $agency->name;
+    }
+
     private function researchQuery(Request $request): Builder
+    {
+        return $this->withinAnalyticsRange($this->matchingResearch($request), $request, 'research.created_at');
+    }
+
+    private function matchingResearch(Request $request): Builder
     {
         return $this->applyResearchFilters(Research::query(), $request);
     }
@@ -450,14 +591,7 @@ class AdminAnalyticsController extends Controller
                     $query->whereIn('status', $statuses);
                 }
             })
-            ->when($request->filled('issue_type'), fn (Builder $query) => $this->applyModerationIssueTypeFilter($query, $request->string('issue_type')->toString()))
-            ->when($request->query('date_range') === 'this-year', fn (Builder $query) => $query->whereBetween('created_at', [now()->startOfYear(), now()->endOfYear()]))
-            ->when($request->query('date_range') === 'last-30-days', fn (Builder $query) => $query->where('created_at', '>=', now()->subDays(30)->startOfDay()))
-            ->when($request->query('date_range') === 'last-7-days', fn (Builder $query) => $query->where('created_at', '>=', now()->subDays(7)->startOfDay()))
-            ->when($request->query('date_range') === 'this-month', fn (Builder $query) => $query->whereBetween('created_at', [now()->startOfMonth(), now()->endOfMonth()]))
-            ->when($request->query('date_range') === 'custom', fn (Builder $query) => $query
-                ->when($request->date('start_date'), fn (Builder $query, $date) => $query->where('created_at', '>=', $date->startOfDay()))
-                ->when($request->date('end_date'), fn (Builder $query, $date) => $query->where('created_at', '<=', $date->endOfDay())));
+            ->when($request->filled('issue_type'), fn (Builder $query) => $this->applyModerationIssueTypeFilter($query, $request->string('issue_type')->toString()));
     }
 
     private function applyModerationIssueTypeFilter(Builder $query, string $issueType): void
@@ -512,15 +646,88 @@ class AdminAnalyticsController extends Controller
             return;
         }
 
-        $query->whereHas('files', fn (Builder $query) => $query->where('file_type', $documentType)->where('status', '!=', 'deleted')->whereNull('archived_at'));
+        $query->whereHas('files', fn (Builder $files) => $this->availableFiles($files)
+            ->whereRaw(self::FILE_DOCUMENT_TYPE.' = ?', [$documentType]));
     }
 
-    private function analyticsEventCount($researchIds, string $eventType): int
+    private function documentTypeFilterOptions(): array
     {
-        return ResearchAnalyticsEvent::query()
-            ->whereIn('research_id', $researchIds)
-            ->where('event_type', $eventType)
-            ->count();
+        $fileTypes = $this->availableFiles(ResearchFile::query())
+            ->whereHas('research')
+            ->selectRaw(self::FILE_DOCUMENT_TYPE.' as document_type')
+            ->distinct()
+            ->pluck('document_type')
+            ->filter()
+            ->diff(DocumentTypes::ALL);
+
+        $canonicalTypes = collect(DocumentTypes::ALL)->filter(function (string $type): bool {
+            $research = Research::query();
+            $this->applyResearchDocumentTypeFilter($research, $type);
+
+            return $research->exists();
+        });
+
+        return $fileTypes->concat($canonicalTypes)->sort()->values()->all();
+    }
+
+    private function availableFiles(Builder $query): Builder
+    {
+        return $query->where('status', '!=', 'deleted')->whereNull('archived_at');
+    }
+
+    private function activityEvents(Request $request): Builder
+    {
+        $query = ResearchAnalyticsEvent::query()
+            ->whereIn('research_id', $this->matchingResearch($request)->select('research.id'));
+
+        return $this->withinAnalyticsRange($query, $request, 'occurred_at');
+    }
+
+    private function activityAccessRequests(Request $request): Builder
+    {
+        $query = AccessRequest::query()
+            ->whereIn('research_id', $this->matchingResearch($request)->select('research.id'));
+
+        return $this->withinAnalyticsRange($query, $request, DB::raw(self::REQUEST_DATE));
+    }
+
+    private function validateAnalyticsRange(Request $request): void
+    {
+        $request->validate([
+            'date_range' => ['nullable', 'in:all-time,last-7-days,last-30-days,this-month,this-year,custom'],
+            'start_date' => ['nullable', 'required_if:date_range,custom', 'date_format:Y-m-d'],
+            'end_date' => ['nullable', 'required_if:date_range,custom', 'date_format:Y-m-d', 'after_or_equal:start_date'],
+        ]);
+    }
+
+    private function hasAnalyticsRange(Request $request): bool
+    {
+        return $request->filled('date_range') && $request->query('date_range') !== 'all-time';
+    }
+
+    /** @return array{?CarbonInterface, ?CarbonInterface} */
+    private function analyticsRange(Request $request): array
+    {
+        $today = now()->toImmutable();
+        $end = $today->endOfDay();
+
+        return match ($request->query('date_range')) {
+            'last-7-days' => [$today->subDays(6)->startOfDay(), $end],
+            'last-30-days' => [$today->subDays(29)->startOfDay(), $end],
+            'this-month' => [$today->startOfMonth(), $end],
+            'this-year' => [$today->startOfYear(), $end],
+            'custom' => [$request->date('start_date')?->startOfDay(), $request->date('end_date')?->endOfDay()],
+            default => [null, null],
+        };
+    }
+
+    private function withinAnalyticsRange(Builder $query, Request $request, string|Expression $column): Builder
+    {
+        [$start, $end] = $this->analyticsRange($request);
+
+        return $query
+            ->when($start, fn (Builder $query) => $query->where($column, '>=', $start))
+            ->when($end, fn (Builder $query) => $query->where($column, '<=', $end));
     }
 
     private function sdgFilterOptions(): array
@@ -530,7 +737,7 @@ class AdminAnalyticsController extends Controller
         Research::query()
             ->whereNotNull('sdgs')
             ->select(['id', 'sdgs'])
-            ->chunk(200, function ($records) use (&$sdgs): void {
+            ->chunkById(200, function ($records) use (&$sdgs): void {
                 foreach ($records as $record) {
                     foreach (($record->sdgs ?? []) as $sdg) {
                         $key = is_array($sdg) ? ($sdg['sdg'] ?? $sdg['value'] ?? null) : $sdg;

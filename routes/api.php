@@ -209,6 +209,7 @@ Route::prefix('admin')
         Route::post('/access-requests/{accessRequest}/audit-reviewed', [AdminAccessMonitoringController::class, 'markReviewed'])->name('access-requests.audit-reviewed');
         Route::post('/access-requests/{accessRequest}/override-deny', [AdminAccessMonitoringController::class, 'overrideDeny'])->name('access-requests.override-deny');
         Route::get('/analytics/overview', [AdminAnalyticsController::class, 'overview'])->name('analytics.overview');
+        Route::get('/analytics/export', [AdminAnalyticsController::class, 'exportOverview'])->name('analytics.export');
         Route::get('/analytics/research', [AdminAnalyticsController::class, 'research'])->name('analytics.research');
         Route::get('/analytics/access-requests', [AdminAnalyticsController::class, 'accessRequests'])->name('analytics.access-requests');
         Route::get('/analytics/agencies', [AdminAnalyticsController::class, 'agencies'])->name('analytics.agencies');

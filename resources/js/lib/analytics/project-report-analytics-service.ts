@@ -1,6 +1,7 @@
 import { fetchApi, rateLimitMessage } from '@/lib/api-client';
 import { downloadResponseFile } from '@/lib/download-file';
 import type {
+    AdminProjectReportAnalyticsOverview,
     ProjectReportAgencyComparison,
     ProjectReportAnalyticsFilters,
     ProjectReportAnalyticsDetail,
@@ -178,12 +179,7 @@ function projectReportUrl(
 
 function adminProjectReportUrl(
     segment:
-        | 'overview'
-        | 'summary'
-        | 'status'
-        | 'budget'
-        | 'agencies'
-        | 'records',
+        'overview' | 'summary' | 'status' | 'budget' | 'agencies' | 'records',
     filters: ProjectReportAnalyticsFilters,
     records?: RecordsOptions,
 ) {
@@ -257,7 +253,7 @@ export async function getAdminProjectReportOverview(
     filters: ProjectReportAnalyticsFilters,
     signal?: AbortSignal,
 ) {
-    const { data } = await fetchApi<ProjectReportAnalyticsOverview>(
+    const { data } = await fetchApi<AdminProjectReportAnalyticsOverview>(
         adminProjectReportUrl('overview', filters),
         { signal },
     );
@@ -359,7 +355,7 @@ export async function getAdminProjectReportRecords(
 
 export async function exportAdminProjectReportAnalytics(
     filters: ProjectReportAnalyticsFilters,
-    format: 'pdf' | 'csv',
+    format: 'pdf' | 'csv' | 'xlsx',
 ) {
     const params = paramsFromFilters(filters);
     params.set('format', format);
@@ -368,7 +364,11 @@ export async function exportAdminProjectReportAnalytics(
         {
             credentials: 'same-origin',
             headers: {
-                Accept: format === 'pdf' ? 'application/pdf' : 'text/csv',
+                Accept: {
+                    pdf: 'application/pdf',
+                    csv: 'text/csv',
+                    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+                }[format],
                 'X-Requested-With': 'XMLHttpRequest',
             },
         },

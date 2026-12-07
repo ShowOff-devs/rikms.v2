@@ -137,10 +137,7 @@ export function AnalyticsFilters({
                         label={filterLabels.agency}
                         value={filters.agency}
                         placeholder="All agencies"
-                        options={options.agencies.map((agency) => ({
-                            value: agency,
-                            label: agency,
-                        }))}
+                        options={options.agencies}
                         onChange={updateFilter}
                     />
                     <FilterSelect
