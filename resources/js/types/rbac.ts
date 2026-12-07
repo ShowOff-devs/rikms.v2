@@ -98,7 +98,9 @@ export type CreateRolePayload = {
     permissionIds: string[];
 };
 
-export type UpdateRolePayload = Omit<CreateRolePayload, 'slug'>;
+export type UpdateRolePayload = Omit<CreateRolePayload, 'slug' | 'permissionIds'> & {
+    permissionIds?: string[];
+};
 
 export type CreateAdminAccountPayload = {
     name: string;

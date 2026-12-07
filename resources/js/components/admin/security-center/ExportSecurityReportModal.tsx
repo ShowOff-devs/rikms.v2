@@ -45,12 +45,12 @@ const initialExportState: ExportFormState = {
     startDate: '',
     endDate: '',
     includeSummary: true,
-    includeAlerts: true,
-    includeLoginActivity: true,
-    includeActiveSessions: true,
-    includeSecurityEvents: true,
-    includeFailedLogins: true,
-    includePermissionChanges: true,
+    includeAlerts: false,
+    includeLoginActivity: false,
+    includeActiveSessions: false,
+    includeSecurityEvents: false,
+    includeFailedLogins: false,
+    includePermissionChanges: false,
 };
 
 const sectionOptions: Array<{
@@ -81,6 +81,7 @@ const sectionOptions: Array<{
 type ExportSecurityReportModalProps = {
     open: boolean;
     isExporting: boolean;
+    exportError: string | null;
     onOpenChange: (open: boolean) => void;
     onExport: (options: SecurityReportExportOptions) => Promise<void>;
 };
@@ -88,6 +89,7 @@ type ExportSecurityReportModalProps = {
 export function ExportSecurityReportModal({
     open,
     isExporting,
+    exportError,
     onOpenChange,
     onExport,
 }: ExportSecurityReportModalProps) {
@@ -187,7 +189,7 @@ export function ExportSecurityReportModal({
                         Export Security Report
                     </DialogTitle>
                     <DialogDescription className="text-[#6a7282]">
-                        Choose the CSV report range to download.
+                        Select a format, date range, and report sections.
                     </DialogDescription>
                 </DialogHeader>
 
@@ -217,6 +219,7 @@ export function ExportSecurityReportModal({
                                 </SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="csv">CSV</SelectItem>
+                                    <SelectItem value="pdf">PDF</SelectItem>
                                 </SelectContent>
                             </Select>
                             {errors.format && (
@@ -326,7 +329,51 @@ export function ExportSecurityReportModal({
                             </div>
                         </div>
                     )}
+                    <fieldset>
+                        <legend className="text-sm font-semibold">
+                            Report sections
+                        </legend>
+                        <div className="mt-2 grid gap-2 sm:grid-cols-2">
+                            {sectionOptions.map(({ key, label }) => (
+                                <label
+                                    key={key}
+                                    className="flex items-center gap-2 text-sm"
+                                >
+                                    <input
+                                        type="checkbox"
+                                        checked={form[key]}
+                                        disabled={isExporting}
+                                        onChange={(event) => {
+                                            updateForm(
+                                                key,
+                                                event.target.checked,
+                                            );
+                                            setErrors((current) => ({
+                                                ...current,
+                                                sections: undefined,
+                                            }));
+                                        }}
+                                    />
+                                    {label}
+                                </label>
+                            ))}
+                        </div>
+                        {errors.sections && (
+                            <p
+                                role="alert"
+                                className="mt-1 text-xs text-red-600"
+                            >
+                                {errors.sections}
+                            </p>
+                        )}
+                    </fieldset>
                 </div>
+
+                {exportError && (
+                    <p role="alert" className="text-sm text-red-700">
+                        {exportError}
+                    </p>
+                )}
 
                 <DialogFooter>
                     <button

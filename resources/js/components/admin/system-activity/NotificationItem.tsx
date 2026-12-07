@@ -7,6 +7,7 @@ import {
     UserPlus,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
+import { ActivityTimestamp } from '@/components/admin/system-activity/ActivityTimestamp';
 import { cn } from '@/lib/utils';
 import type {
     NotificationCategory,
@@ -31,11 +32,13 @@ const severityClasses = {
 type NotificationItemProps = {
     notification: SystemNotification;
     onMarkAsRead: (id: string) => void;
+    disabled: boolean;
 };
 
 export function NotificationItem({
     notification,
     onMarkAsRead,
+    disabled,
 }: NotificationItemProps) {
     const Icon =
         notification.title.toLowerCase().includes('admin account') ||
@@ -72,9 +75,9 @@ export function NotificationItem({
                     {notification.message}
                 </p>
                 <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] leading-[16.5px] text-[#99a1af]">
-                    <span className="inline-flex items-center gap-1">
+                    <span className="inline-flex items-center gap-1 text-[#6a7282]">
                         <Clock3 className="size-3" aria-hidden="true" />
-                        {notification.timestamp}
+                        <ActivityTimestamp value={notification.timestamp} />
                     </span>
                     {notification.actor && (
                         <span className="truncate">
@@ -95,6 +98,7 @@ export function NotificationItem({
                         <button
                             type="button"
                             onClick={() => onMarkAsRead(notification.id)}
+                            disabled={disabled}
                             className="hidden text-xs font-medium text-[#1e3a8a] transition group-hover:inline hover:text-[#172554]"
                         >
                             Mark as read

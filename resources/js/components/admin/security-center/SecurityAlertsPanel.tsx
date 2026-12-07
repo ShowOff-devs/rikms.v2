@@ -11,7 +11,9 @@ import type { SecurityAlert } from '@/types/security-center';
 type SecurityAlertsPanelProps = {
     alerts: SecurityAlert[];
     isLoading: boolean;
-    activeCount: number;
+    activeCount?: number;
+    status: 'unresolved' | 'resolved' | 'all';
+    onStatusChange: (status: SecurityAlertsPanelProps['status']) => void;
     currentPage: number;
     totalPages: number;
     totalResults: number;
@@ -27,6 +29,8 @@ export function SecurityAlertsPanel({
     alerts,
     isLoading,
     activeCount,
+    status,
+    onStatusChange,
     currentPage,
     totalPages,
     totalResults,
@@ -39,7 +43,7 @@ export function SecurityAlertsPanel({
 }: SecurityAlertsPanelProps) {
     return (
         <section className="mt-6 overflow-hidden rounded-[14px] border border-[#e5e7eb] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.1),0_1px_2px_-1px_rgba(0,0,0,0.1)]">
-            <div className="flex min-h-[65px] items-center justify-between gap-4 border-b border-[#f3f4f6] px-6 py-4">
+            <div className="flex min-h-[65px] flex-wrap items-center justify-between gap-4 border-b border-[#f3f4f6] px-6 py-4">
                 <div className="flex items-center gap-2.5">
                     <span className="flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-[#fef2f2] text-[#e7000b]">
                         <ShieldAlert className="size-4" aria-hidden="true" />
@@ -49,9 +53,28 @@ export function SecurityAlertsPanel({
                     </h2>
                 </div>
 
-                <span className="inline-flex h-[24px] items-center rounded-full border border-[#ffc9c9] bg-[#fef2f2] px-2.5 text-[11px] font-semibold text-[#e7000b]">
-                    {activeCount} Active
-                </span>
+                <div className="flex flex-wrap items-center gap-3">
+                    {activeCount !== undefined && (
+                        <span className="inline-flex h-[24px] items-center rounded-full border border-[#ffc9c9] bg-[#fef2f2] px-2.5 text-[11px] font-semibold text-[#e7000b]">
+                            {activeCount} Unresolved
+                        </span>
+                    )}
+                    <select
+                        aria-label="Alert status"
+                        className="rounded-md border border-[#e5e7eb] px-2 py-1 text-sm"
+                        value={status}
+                        onChange={(event) =>
+                            onStatusChange(
+                                event.target
+                                    .value as SecurityAlertsPanelProps['status'],
+                            )
+                        }
+                    >
+                        <option value="unresolved">Unresolved</option>
+                        <option value="resolved">Resolved</option>
+                        <option value="all">All alerts</option>
+                    </select>
+                </div>
             </div>
 
             <div>
@@ -68,11 +91,7 @@ export function SecurityAlertsPanel({
                 ) : alerts.length === 0 ? (
                     <div className="px-6 py-12 text-center">
                         <p className="text-sm font-semibold text-[#1e2939]">
-                            No security alerts
-                        </p>
-                        <p className="mt-1 text-xs text-[#6a7282]">
-                            Security monitoring alerts will appear here when
-                            detected.
+                            No matching security alerts
                         </p>
                     </div>
                 ) : (

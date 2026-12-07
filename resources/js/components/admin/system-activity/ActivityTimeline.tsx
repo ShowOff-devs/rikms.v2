@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { ActivityPagination } from '@/components/admin/system-activity/ActivityPagination';
+import { ActivityTimestamp } from '@/components/admin/system-activity/ActivityTimestamp';
 import { cn } from '@/lib/utils';
 import type {
     ActivityTimelineItem,
@@ -131,12 +132,14 @@ export function ActivityTimeline({
                                                 <h3 className="text-sm leading-5 font-semibold text-[#1e2939]">
                                                     {item.title}
                                                 </h3>
-                                                <span className="inline-flex items-center gap-1 text-[11px] leading-[16.5px] text-[#99a1af]">
+                                                <span className="inline-flex items-center gap-1 text-[11px] leading-[16.5px] text-[#6a7282]">
                                                     <Clock3
                                                         className="size-3"
                                                         aria-hidden="true"
                                                     />
-                                                    {item.timestamp}
+                                                    <ActivityTimestamp
+                                                        value={item.timestamp}
+                                                    />
                                                 </span>
                                             </div>
                                             <p className="mt-1 text-xs leading-4 text-[#6a7282]">

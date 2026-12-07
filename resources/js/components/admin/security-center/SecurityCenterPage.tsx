@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
 import { ActiveAdminSessions } from '@/components/admin/security-center/ActiveAdminSessions';
 import { ExportSecurityReportModal } from '@/components/admin/security-center/ExportSecurityReportModal';
@@ -23,13 +23,15 @@ import {
     resolveSecurityAlert,
     revokeAdminSession,
 } from '@/lib/admin/security-center-service';
+import type {
+    SecurityPage,
+    SecurityPageQuery,
+} from '@/lib/admin/security-center-service';
 import { apiMessage } from '@/lib/api-client';
 import type {
     AdminSession,
-    LoginActivity,
     QueueHealth,
     SecurityAlert,
-    SecurityEvent,
     SecurityReportExportOptions,
     SecuritySummary,
 } from '@/types/security-center';
@@ -45,17 +47,101 @@ function matchesSearch(values: Array<string | undefined>, query: string) {
     return values.filter(Boolean).join(' ').toLowerCase().includes(query);
 }
 
+function useSecurityPage<T>(
+    load: (query: SecurityPageQuery) => Promise<SecurityPage<T>>,
+    search: string,
+    perPage: number,
+    revision = 0,
+) {
+    const [position, setPosition] = useState({ page: 1, search, load });
+    const page =
+        position.search === search && position.load === load
+            ? position.page
+            : 1;
+    const request = useMemo(
+        () => ({ load, page, perPage, revision, search }),
+        [load, page, perPage, revision, search],
+    );
+    const [settled, setSettled] = useState<{
+        request: typeof request;
+        result: SecurityPage<T> | null;
+    }>();
+    const result = settled?.request === request ? settled.result : undefined;
+
+    useEffect(() => {
+        const { load, page, perPage, search } = request;
+        const controller = new AbortController();
+        load({ page, perPage, search, signal: controller.signal })
+            .then((data) => {
+                if (controller.signal.aborted) {
+                    return;
+                }
+
+                if (page > data.lastPage) {
+                    setPosition({ page: data.lastPage, search, load });
+
+                    return;
+                }
+
+                setSettled({ request, result: data });
+            })
+            .catch(() => {
+                if (controller.signal.aborted) {
+                    return;
+                }
+
+                setSettled({ request, result: null });
+            });
+
+        return () => controller.abort();
+    }, [request]);
+
+    return {
+        rows: result?.rows ?? [],
+        total: result?.total ?? 0,
+        lastPage: result?.lastPage ?? 1,
+        loading: result === undefined,
+        failed: result === null,
+        page,
+        setPage: (next: number) =>
+            setPosition({
+                page: Math.max(1, Math.min(next, result?.lastPage ?? 1)),
+                search,
+                load,
+            }),
+    };
+}
+
 export function SecurityCenterPage() {
     const [topbarSearch, setTopbarSearch] = useState('');
     const [summary, setSummary] = useState<SecuritySummary | null>(null);
     const [queueHealth, setQueueHealth] = useState<QueueHealth | null>(null);
-    const [alerts, setAlerts] = useState<SecurityAlert[]>([]);
-    const [loginActivity, setLoginActivity] = useState<LoginActivity[]>([]);
     const [activeSessions, setActiveSessions] = useState<AdminSession[]>([]);
-    const [securityEvents, setSecurityEvents] = useState<SecurityEvent[]>([]);
-    const [securityAlertsPage, setSecurityAlertsPage] = useState(1);
-    const [loginActivityPage, setLoginActivityPage] = useState(1);
-    const [securityEventsPage, setSecurityEventsPage] = useState(1);
+    const [searchQuery, setSearchQuery] = useState('');
+    const [alertStatus, setAlertStatus] = useState<
+        'unresolved' | 'resolved' | 'all'
+    >('unresolved');
+    const [alertRevision, setAlertRevision] = useState(0);
+    const loadAlerts = useCallback(
+        (query: SecurityPageQuery) => getSecurityAlerts(query, alertStatus),
+        [alertStatus],
+    );
+    const alerts = useSecurityPage(
+        loadAlerts,
+        searchQuery,
+        securityAlertsRowsPerPage,
+        alertRevision,
+    );
+    const logins = useSecurityPage(
+        getLoginActivity,
+        searchQuery,
+        securityCenterRowsPerPage,
+    );
+    const events = useSecurityPage(
+        getSecurityEvents,
+        searchQuery,
+        securityCenterRowsPerPage,
+    );
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
@@ -70,53 +156,54 @@ export function SecurityCenterPage() {
     const [isRevoking, setIsRevoking] = useState(false);
     const [isExportModalOpen, setIsExportModalOpen] = useState(false);
     const [isExporting, setIsExporting] = useState(false);
+    const [exportError, setExportError] = useState<string | null>(null);
 
     useEffect(() => {
-        let isCurrent = true;
+        const timer = window.setTimeout(
+            () =>
+                setSearchQuery(topbarSearch.trim().toLowerCase().slice(0, 200)),
+            250,
+        );
 
-        Promise.all([
+        return () => window.clearTimeout(timer);
+    }, [topbarSearch]);
+
+    useEffect(() => {
+        let current = true;
+        Promise.allSettled([
             getSecuritySummary(),
             getQueueHealth(),
-            getSecurityAlerts(),
-            getLoginActivity(),
             getActiveAdminSessions(),
-            getSecurityEvents(),
-        ])
-            .then(
-                ([
-                    loadedSummary,
-                    loadedQueueHealth,
-                    loadedAlerts,
-                    loadedLogins,
-                    loadedSessions,
-                    loadedEvents,
-                ]) => {
-                    if (!isCurrent) {
-                        return;
-                    }
+        ]).then(([summaryResult, queueResult, sessionsResult]) => {
+            if (!current) {
+                return;
+            }
 
-                    setSummary(loadedSummary);
-                    setQueueHealth(loadedQueueHealth);
-                    setAlerts(loadedAlerts);
-                    setLoginActivity(loadedLogins);
-                    setActiveSessions(loadedSessions);
-                    setSecurityEvents(loadedEvents);
-                    setError(null);
-                },
-            )
-            .catch(() => {
-                if (isCurrent) {
-                    setError('Unable to load security center data.');
-                }
-            })
-            .finally(() => {
-                if (isCurrent) {
-                    setIsLoading(false);
-                }
-            });
+            if (summaryResult.status === 'fulfilled') {
+                setSummary(summaryResult.value);
+            }
+
+            if (queueResult.status === 'fulfilled') {
+                setQueueHealth(queueResult.value);
+            }
+
+            if (sessionsResult.status === 'fulfilled') {
+                setActiveSessions(sessionsResult.value);
+            }
+
+            if (
+                [summaryResult, queueResult, sessionsResult].some(
+                    (result) => result.status === 'rejected',
+                )
+            ) {
+                setError('Some security center data could not be loaded.');
+            }
+
+            setIsLoading(false);
+        });
 
         return () => {
-            isCurrent = false;
+            current = false;
         };
     }, []);
 
@@ -132,206 +219,68 @@ export function SecurityCenterPage() {
         return () => window.clearTimeout(timerId);
     }, [feedback]);
 
-    const searchQuery = topbarSearch.trim().toLowerCase();
-
-    const filteredAlerts = useMemo(
-        () =>
-            alerts.filter((alert) =>
-                matchesSearch(
-                    [
-                        alert.title,
-                        alert.description,
-                        alert.severity,
-                        alert.status,
-                        alert.timestamp,
-                        alert.source,
-                        alert.affectedUser,
-                        alert.affectedResource,
-                    ],
-                    searchQuery,
-                ),
-            ),
-        [alerts, searchQuery],
+    const filteredSessions = activeSessions.filter((session) =>
+        matchesSearch(
+            [
+                session.user,
+                session.role,
+                session.device,
+                session.ipAddress,
+                session.lastActivity,
+                session.status,
+            ],
+            searchQuery,
+        ),
     );
-
-    const filteredLoginActivity = useMemo(
-        () =>
-            loginActivity.filter((activity) =>
-                matchesSearch(
-                    [
-                        activity.user,
-                        activity.role,
-                        activity.ipAddress,
-                        activity.location,
-                        activity.device,
-                        activity.browser,
-                        activity.loginTime,
-                        activity.status,
-                    ],
-                    searchQuery,
-                ),
-            ),
-        [loginActivity, searchQuery],
-    );
-
-    const filteredSessions = useMemo(
-        () =>
-            activeSessions.filter((session) =>
-                matchesSearch(
-                    [
-                        session.user,
-                        session.role,
-                        session.device,
-                        session.ipAddress,
-                        session.lastActivity,
-                        session.status,
-                    ],
-                    searchQuery,
-                ),
-            ),
-        [activeSessions, searchQuery],
-    );
-
-    const filteredEvents = useMemo(
-        () =>
-            securityEvents.filter((event) =>
-                matchesSearch(
-                    [
-                        event.title,
-                        event.description,
-                        event.timestamp,
-                        event.actor,
-                        event.severity,
-                        event.type,
-                    ],
-                    searchQuery,
-                ),
-            ),
-        [securityEvents, searchQuery],
-    );
-
-    const securityAlertsTotalPages = Math.max(
-        1,
-        Math.ceil(filteredAlerts.length / securityAlertsRowsPerPage),
-    );
-    const loginActivityTotalPages = Math.max(
-        1,
-        Math.ceil(filteredLoginActivity.length / securityCenterRowsPerPage),
-    );
-    const securityEventsTotalPages = Math.max(
-        1,
-        Math.ceil(filteredEvents.length / securityCenterRowsPerPage),
-    );
-    const effectiveSecurityAlertsPage = Math.min(
-        securityAlertsPage,
-        securityAlertsTotalPages,
-    );
-    const effectiveLoginActivityPage = Math.min(
-        loginActivityPage,
-        loginActivityTotalPages,
-    );
-    const effectiveSecurityEventsPage = Math.min(
-        securityEventsPage,
-        securityEventsTotalPages,
-    );
-    const paginatedAlerts = filteredAlerts.slice(
-        (effectiveSecurityAlertsPage - 1) * securityAlertsRowsPerPage,
-        effectiveSecurityAlertsPage * securityAlertsRowsPerPage,
-    );
-    const paginatedLoginActivity = filteredLoginActivity.slice(
-        (effectiveLoginActivityPage - 1) * securityCenterRowsPerPage,
-        effectiveLoginActivityPage * securityCenterRowsPerPage,
-    );
-    const paginatedEvents = filteredEvents.slice(
-        (effectiveSecurityEventsPage - 1) * securityCenterRowsPerPage,
-        effectiveSecurityEventsPage * securityCenterRowsPerPage,
-    );
-
-    useEffect(() => {
-        setSecurityAlertsPage(1);
-        setLoginActivityPage(1);
-        setSecurityEventsPage(1);
-    }, [searchQuery]);
 
     const handleViewAlertDetails = (alert: SecurityAlert) => {
         setSelectedAlert(alert);
         setIsAlertDetailsOpen(true);
     };
 
-    const syncSelectedAlert = (updatedAlert: SecurityAlert) => {
-        setSelectedAlert((current) =>
-            current?.id === updatedAlert.id ? updatedAlert : current,
+    const refreshSummary = () => {
+        void getSecuritySummary()
+            .then(setSummary)
+            .catch(() => {
+                setError('Unable to refresh the security summary.');
+            });
+    };
+
+    const updateAlert = async (
+        id: string,
+        action: (id: string) => Promise<SecurityAlert>,
+        success: string,
+    ) => {
+        try {
+            const updated = await action(id);
+            setSelectedAlert((current) =>
+                current?.id === id ? updated : current,
+            );
+            setAlertRevision((revision) => revision + 1);
+            setError(null);
+            setFeedback(success);
+            refreshSummary();
+        } catch (caughtError) {
+            setError(
+                apiMessage(caughtError, 'Unable to update the security alert.'),
+            );
+        }
+    };
+
+    const handleAcknowledgeAlert = (id: string) =>
+        updateAlert(
+            id,
+            acknowledgeSecurityAlert,
+            'Security alert acknowledged.',
         );
-    };
-
-    const handleAcknowledgeAlert = async (id: string) => {
-        try {
-            const updatedAlert = await acknowledgeSecurityAlert(id);
-
-            setAlerts((currentAlerts) =>
-                currentAlerts.map((alert) =>
-                    alert.id === id ? { ...alert, ...updatedAlert } : alert,
-                ),
-            );
-            syncSelectedAlert(updatedAlert);
-            setSummary(await getSecuritySummary());
-            setError(null);
-            setFeedback('Security alert acknowledged.');
-        } catch (caughtError) {
-            setError(
-                apiMessage(
-                    caughtError,
-                    'Unable to acknowledge the security alert. Refresh and try again.',
-                ),
-            );
-        }
-    };
-
-    const handleResolveAlert = async (id: string) => {
-        try {
-            const updatedAlert = await resolveSecurityAlert(id);
-
-            setAlerts((currentAlerts) =>
-                currentAlerts.map((alert) =>
-                    alert.id === id ? { ...alert, ...updatedAlert } : alert,
-                ),
-            );
-            syncSelectedAlert(updatedAlert);
-            setSummary(await getSecuritySummary());
-            setError(null);
-            setFeedback('Security alert marked resolved.');
-        } catch (caughtError) {
-            setError(
-                apiMessage(
-                    caughtError,
-                    'Unable to resolve the security alert. Refresh and try again.',
-                ),
-            );
-        }
-    };
-
-    const handleReopenAlert = async (id: string) => {
-        try {
-            const updatedAlert = await reopenSecurityAlert(id);
-
-            setAlerts((currentAlerts) =>
-                currentAlerts.map((alert) =>
-                    alert.id === id ? { ...alert, ...updatedAlert } : alert,
-                ),
-            );
-            syncSelectedAlert(updatedAlert);
-            setSummary(await getSecuritySummary());
-            setError(null);
-            setFeedback('Security alert reopened.');
-        } catch (caughtError) {
-            setError(
-                apiMessage(
-                    caughtError,
-                    'Unable to reopen the security alert. Refresh and try again.',
-                ),
-            );
-        }
-    };
+    const handleResolveAlert = (id: string) =>
+        updateAlert(
+            id,
+            resolveSecurityAlert,
+            'Security alert marked resolved.',
+        );
+    const handleReopenAlert = (id: string) =>
+        updateAlert(id, reopenSecurityAlert, 'Security alert reopened.');
 
     const handleOpenRevokeSession = (session: AdminSession) => {
         setSelectedSession(session);
@@ -355,8 +304,8 @@ export function SecurityCenterPage() {
             setFeedback(`${selectedSession.user}'s session was revoked.`);
             setIsRevokeModalOpen(false);
             setSelectedSession(null);
-            setSummary(await getSecuritySummary());
             setError(null);
+            refreshSummary();
         } catch (caughtError) {
             setError(
                 apiMessage(
@@ -371,6 +320,7 @@ export function SecurityCenterPage() {
 
     const handleExport = async (options: SecurityReportExportOptions) => {
         setIsExporting(true);
+        setExportError(null);
 
         try {
             const exportResult = await exportSecurityReport(options);
@@ -378,7 +328,7 @@ export function SecurityCenterPage() {
             setIsExportModalOpen(false);
             setError(null);
         } catch (caughtError) {
-            setError(
+            setExportError(
                 apiMessage(
                     caughtError,
                     'Unable to export the security report.',
@@ -393,12 +343,16 @@ export function SecurityCenterPage() {
         <AdminLayout search={topbarSearch} onSearchChange={setTopbarSearch}>
             <main className="px-4 py-8 lg:px-8">
                 <SecurityCenterHeader
-                    onExport={() => setIsExportModalOpen(true)}
+                    onExport={() => {
+                        setExportError(null);
+                        setIsExportModalOpen(true);
+                    }}
                 />
 
-                {error && (
+                {(error || alerts.failed || logins.failed || events.failed) && (
                     <div className="mt-6 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#b91c1c]">
-                        {error}
+                        {error ??
+                            'Some security event data could not be loaded.'}
                     </div>
                 )}
 
@@ -413,25 +367,16 @@ export function SecurityCenterPage() {
                 <QueueHealthPanel health={queueHealth} isLoading={isLoading} />
 
                 <SecurityAlertsPanel
-                    alerts={paginatedAlerts}
-                    isLoading={isLoading}
-                    activeCount={
-                        filteredAlerts.filter(
-                            (alert) => alert.status === 'open',
-                        ).length
-                    }
-                    currentPage={effectiveSecurityAlertsPage}
-                    totalPages={securityAlertsTotalPages}
-                    totalResults={filteredAlerts.length}
+                    alerts={alerts.rows}
+                    isLoading={alerts.loading}
+                    activeCount={summary?.securityAlerts}
+                    status={alertStatus}
+                    onStatusChange={setAlertStatus}
+                    currentPage={alerts.page}
+                    totalPages={alerts.lastPage}
+                    totalResults={alerts.total}
                     rowsPerPage={securityAlertsRowsPerPage}
-                    onPageChange={(page) =>
-                        setSecurityAlertsPage(
-                            Math.min(
-                                Math.max(page, 1),
-                                securityAlertsTotalPages,
-                            ),
-                        )
-                    }
+                    onPageChange={alerts.setPage}
                     onViewDetails={handleViewAlertDetails}
                     onAcknowledge={handleAcknowledgeAlert}
                     onResolve={handleResolveAlert}
@@ -439,20 +384,13 @@ export function SecurityCenterPage() {
                 />
 
                 <LoginActivityTable
-                    activity={paginatedLoginActivity}
-                    isLoading={isLoading}
-                    currentPage={effectiveLoginActivityPage}
-                    totalPages={loginActivityTotalPages}
-                    totalResults={filteredLoginActivity.length}
+                    activity={logins.rows}
+                    isLoading={logins.loading}
+                    currentPage={logins.page}
+                    totalPages={logins.lastPage}
+                    totalResults={logins.total}
                     rowsPerPage={securityCenterRowsPerPage}
-                    onPageChange={(page) =>
-                        setLoginActivityPage(
-                            Math.min(
-                                Math.max(page, 1),
-                                loginActivityTotalPages,
-                            ),
-                        )
-                    }
+                    onPageChange={logins.setPage}
                 />
 
                 <ActiveAdminSessions
@@ -462,26 +400,20 @@ export function SecurityCenterPage() {
                 />
 
                 <SecurityEventsTimeline
-                    events={paginatedEvents}
-                    isLoading={isLoading}
-                    currentPage={effectiveSecurityEventsPage}
-                    totalPages={securityEventsTotalPages}
-                    totalResults={filteredEvents.length}
+                    events={events.rows}
+                    isLoading={events.loading}
+                    currentPage={events.page}
+                    totalPages={events.lastPage}
+                    totalResults={events.total}
                     rowsPerPage={securityCenterRowsPerPage}
-                    onPageChange={(page) =>
-                        setSecurityEventsPage(
-                            Math.min(
-                                Math.max(page, 1),
-                                securityEventsTotalPages,
-                            ),
-                        )
-                    }
+                    onPageChange={events.setPage}
                 />
             </main>
 
             <ExportSecurityReportModal
                 open={isExportModalOpen}
                 isExporting={isExporting}
+                exportError={exportError}
                 onOpenChange={setIsExportModalOpen}
                 onExport={handleExport}
             />

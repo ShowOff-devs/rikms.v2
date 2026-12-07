@@ -78,16 +78,14 @@ export type SecurityEvent = {
         | 'rbac-updated'
         | 'admin-created'
         | 'policy-updated'
-        | 'session-timeout-updated';
+        | 'session-timeout-updated'
+        | 'other';
 };
 
-export type SecurityReportExportFormat = 'pdf' | 'csv' | 'excel';
+export type SecurityReportExportFormat = 'pdf' | 'csv';
 
 export type SecurityReportDateRange =
-    | 'last-7-days'
-    | 'last-30-days'
-    | 'this-month'
-    | 'custom';
+    'last-7-days' | 'last-30-days' | 'this-month' | 'custom';
 
 export type SecurityReportExportOptions = {
     format: SecurityReportExportFormat;

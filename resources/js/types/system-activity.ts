@@ -15,7 +15,7 @@ export type SystemNotification = {
     message: string;
     actor?: string;
     agency?: string;
-    timestamp: string;
+    timestamp: string | null;
     isRead: boolean;
     severity?: NotificationSeverity;
 };
@@ -30,7 +30,7 @@ export type ActivityLogRole =
 
 export type ActivityLog = {
     id: string;
-    timestamp: string;
+    timestamp: string | null;
     user: string;
     role: ActivityLogRole;
     agency?: string;
@@ -52,7 +52,7 @@ export type ActivityTimelineItem = {
     id: string;
     title: string;
     description: string;
-    timestamp: string;
+    timestamp: string | null;
     type: ActivityTimelineType;
 };
 

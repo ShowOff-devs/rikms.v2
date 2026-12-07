@@ -163,6 +163,27 @@ test('only super admins can export the system dashboard report', function () {
     ]);
 });
 
+test('delegated system activity access separates audit and notification permissions', function () {
+    $delegate = superAdminDashboardUser('activity_reviewer');
+    $role = superAdminDashboardRole('activity_reviewer');
+    $audit = Permission::firstOrCreate(['slug' => 'audit_logs.view'], ['name' => 'Audit logs view', 'module' => 'audit_logs']);
+    $notifications = Permission::firstOrCreate(['slug' => 'notifications.view'], ['name' => 'Notifications view', 'module' => 'notifications']);
+    $role->permissions()->sync([$audit->id]);
+
+    $this->actingAs($delegate)->getJson('/api/admin/system-activity/logs')->assertOk();
+    $this->getJson('/api/admin/system-activity/notifications')->assertForbidden();
+    $this->postJson('/api/admin/system-activity/notifications/clear', ['scope' => 'read'])->assertForbidden();
+    $this->getJson('/api/admin/system-activity/export?include_notifications=true')->assertForbidden();
+    $this->getJson('/api/admin/system-activity/export?include_security_events=true')->assertForbidden();
+
+    $role->permissions()->sync([$audit->id, $notifications->id]);
+
+    $this->actingAs($delegate->fresh())->getJson('/api/admin/system-activity/notifications')->assertOk();
+    $this->postJson('/api/admin/notifications/read-all')->assertOk();
+    $this->postJson('/api/admin/system-activity/notifications/clear', ['scope' => 'read'])->assertOk();
+    $this->getJson('/api/admin/system-activity/logs')->assertOk();
+});
+
 test('super admin dashboard api returns database metrics and safe recent records', function () {
     $activeAgency = superAdminDashboardAgency('active-dashboard-agency');
     $inactiveAgency = superAdminDashboardAgency('inactive-dashboard-agency', 'inactive');

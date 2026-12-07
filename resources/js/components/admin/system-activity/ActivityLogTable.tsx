@@ -1,5 +1,6 @@
 import { ActivityFilters } from '@/components/admin/system-activity/ActivityFilters';
 import { ActivityPagination } from '@/components/admin/system-activity/ActivityPagination';
+import { ActivityTimestamp } from '@/components/admin/system-activity/ActivityTimestamp';
 import { cn } from '@/lib/utils';
 import type {
     ActivityLog,
@@ -160,7 +161,9 @@ export function ActivityLogTable({
                                     className="h-[77px] border-b border-[#f9fafb] last:border-b-0"
                                 >
                                     <td className="px-6 text-xs leading-4 whitespace-nowrap text-[#6a7282]">
-                                        {log.timestamp}
+                                        <ActivityTimestamp
+                                            value={log.timestamp}
+                                        />
                                     </td>
                                     <td className="px-6 text-sm leading-5 font-semibold text-[#1e2939]">
                                         {log.user}

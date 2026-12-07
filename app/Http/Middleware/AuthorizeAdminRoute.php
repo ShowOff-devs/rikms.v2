@@ -83,6 +83,7 @@ class AuthorizeAdminRoute
             Str::is('api.admin.security.*', $name),
             Str::is('api.admin.security-events.*', $name) => $write ? 'security.manage' : 'security.view',
             Str::is('api.admin.audit-logs.*', $name),
+            Str::is('api.admin.system-activity.notifications*', $name) => 'notifications.view',
             Str::is('api.admin.system-activity.*', $name) => 'audit_logs.view',
             Str::is('api.admin.notifications.*', $name) => 'notifications.view',
             Str::is('api.admin.dashboard.export', $name) => 'dashboard.view',

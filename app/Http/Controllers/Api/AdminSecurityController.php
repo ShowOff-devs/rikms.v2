@@ -9,22 +9,28 @@ use App\Models\AuditLog;
 use App\Models\SecurityEvent;
 use App\Models\User;
 use App\Services\QueueHealthService;
+use App\Services\RequiredAuditWriter;
 use App\Services\RuntimeHeartbeat;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
 use App\Support\CsvExport;
 use App\Support\SecurityEventLogger;
+use Dompdf\Dompdf;
+use Dompdf\Options;
+use Generator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Validation\ValidationException;
-use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\HttpFoundation\Response;
 
 class AdminSecurityController extends Controller
 {
     use RespondsWithApiPagination;
+
+    public function __construct(private readonly RequiredAuditWriter $audit) {}
 
     public function summary(Request $request): JsonResponse
     {
@@ -98,15 +104,32 @@ class AdminSecurityController extends Controller
 
     public function events(Request $request): JsonResponse
     {
+        $search = $request->validate(['search' => ['nullable', 'string', 'max:200']])['search'] ?? '';
         $query = SecurityEvent::query()
             ->with(['user', 'agency'])
             ->when($request->filled('event_type'), fn (Builder $query) => $query->where('event_type', $request->string('event_type')))
             ->when($request->filled('severity'), fn (Builder $query) => $query->where('severity', $request->string('severity')))
-            ->when($request->query('category') === 'login', fn (Builder $query) => $query->where('event_type', 'like', '%login%'))
+            ->when($request->query('category') === 'login', fn (Builder $query) => $query->whereIn('event_type', [
+                'login.success', 'login.failed', 'login_success', 'login_failed', 'login-success', 'login-failed',
+            ]))
             ->when($request->boolean('alerts'), fn (Builder $query) => $query->whereIn('severity', ['medium', 'high', 'critical']))
             ->when($request->has('resolved'), fn (Builder $query) => $request->boolean('resolved') ? $query->whereNotNull('resolved_at') : $query->whereNull('resolved_at'))
+            ->when($search !== '', function (Builder $query) use ($search): void {
+                $term = '%'.$search.'%';
+                $eventType = '%'.preg_replace('/[\s._-]+/u', '%', $search).'%';
+                $query->where(function (Builder $query) use ($term, $eventType): void {
+                    $query->whereLike('event_type', $eventType)
+                        ->orWhereLike('severity', $term)
+                        ->orWhereLike('ip_address', $term)
+                        ->orWhereLike('user_agent', $term)
+                        ->orWhereLike('location', $term)
+                        ->orWhereLike('metadata', $term)
+                        ->orWhereHas('user', fn (Builder $user) => $user->whereLike('name', $term)->orWhereLike('email', $term));
+                });
+            })
             ->when($request->boolean('prioritize_severity'), fn (Builder $query) => $query->orderByRaw("case severity when 'critical' then 1 when 'high' then 2 when 'medium' then 3 else 4 end"))
-            ->orderBy('created_at', $this->sortDirection($request));
+            ->orderBy('created_at', $this->sortDirection($request))
+            ->orderBy('id', $this->sortDirection($request));
 
         return $this->paginatedResponse(
             'Security events retrieved.',
@@ -116,10 +139,10 @@ class AdminSecurityController extends Controller
         );
     }
 
-    public function export(Request $request): StreamedResponse
+    public function export(Request $request): Response
     {
         $validated = $request->validate([
-            'format' => ['nullable', 'in:csv'],
+            'format' => ['nullable', 'in:csv,pdf'],
             'date_range' => ['required', 'in:last-7-days,last-30-days,this-month,custom'],
             'start_date' => ['required_if:date_range,custom', 'nullable', 'date'],
             'end_date' => ['required_if:date_range,custom', 'nullable', 'date', 'after_or_equal:start_date'],
@@ -139,58 +162,140 @@ class AdminSecurityController extends Controller
             throw ValidationException::withMessages(['sections' => ['Select at least one report section.']]);
         }
 
-        AuditLogger::record($request, 'security_report.exported', null, null, null, [
+        $format = $validated['format'] ?? 'csv';
+        $filename = 'rikms-security-report-'.now()->toDateString().'.'.$format;
+        $report = $this->reportSections($request, $sections->all());
+        $audit = fn () => AuditLogger::record($request, 'security_report.exported', metadata: [
             'date_range' => $validated['date_range'],
             'sections' => $sections->values()->all(),
+            'format' => $format,
         ]);
 
-        return response()->streamDownload(function () use ($request, $sections): void {
+        if ($format === 'pdf') {
+            $response = $this->renderPdf($report, $validated, $filename);
+            $audit();
+
+            return $response;
+        }
+
+        $audit();
+
+        return response()->streamDownload(function () use ($report): void {
             $handle = fopen('php://output', 'w');
 
-            if ($sections->contains('summary')) {
-                $summary = $this->securitySummaryData();
-                fputcsv($handle, ['SECURITY SUMMARY']);
-                fputcsv($handle, ['metric', 'value']);
-                foreach ($summary as $metric => $value) {
-                    fputcsv($handle, CsvExport::row([$metric, $value]));
+            foreach ($report as $index => [$title, $headings, $rows]) {
+                if ($index > 0 || $title !== 'SECURITY SUMMARY') {
+                    fputcsv($handle, [], escape: '');
                 }
-            }
-            if ($sections->contains('alerts')) {
-                $this->writeSecurityEvents($handle, 'SECURITY ALERTS', $this->securityEventDateQuery($request)->whereNull('resolved_at'));
-            }
-            if ($sections->contains('login_activity')) {
-                $this->writeSecurityEvents($handle, 'LOGIN ACTIVITY', $this->securityEventDateQuery($request)->where('event_type', 'like', '%login%'));
-            }
-            if ($sections->contains('active_sessions')) {
-                fputcsv($handle, []);
-                fputcsv($handle, ['ACTIVE ADMIN SESSIONS']);
-                fputcsv($handle, ['user', 'role', 'ip_address', 'device', 'last_activity']);
-                $users = User::query()->with('roles')->whereIn('id', $this->adminSessionRows()->pluck('user_id'))->get()->keyBy('id');
-                foreach ($this->adminSessionRows() as $session) {
-                    $user = $users->get($session->user_id);
-                    $role = $user?->isSuperAdmin() ? 'Super Admin' : ($user?->isAgencyAdmin() ? 'Agency Admin' : 'Custom Admin');
-                    fputcsv($handle, CsvExport::row([$user?->name, $role, $session->ip_address, $session->user_agent, now()->setTimestamp((int) $session->last_activity)->toISOString()]));
+                fputcsv($handle, [$title], escape: '');
+                fputcsv($handle, $headings, escape: '');
+                foreach ($rows as $row) {
+                    fputcsv($handle, CsvExport::row($row), escape: '');
                 }
-            }
-            if ($sections->contains('security_events')) {
-                $this->writeSecurityEvents($handle, 'SECURITY EVENTS', $this->securityEventDateQuery($request));
-            }
-            if ($sections->contains('failed_logins')) {
-                $this->writeSecurityEvents($handle, 'FAILED LOGIN ATTEMPTS', $this->securityEventDateQuery($request)->where('event_type', 'like', '%login%')->where('event_type', 'like', '%failed%'));
-            }
-            if ($sections->contains('permission_changes')) {
-                fputcsv($handle, []);
-                fputcsv($handle, ['RBAC AND PERMISSION CHANGES']);
-                fputcsv($handle, ['id', 'event', 'actor', 'created_at']);
-                $this->auditLogDateQuery($request)->where('event', 'like', 'rbac.%')->with('user')->latest('created_at')->chunk(200, function ($logs) use ($handle): void {
-                    foreach ($logs as $log) {
-                        fputcsv($handle, CsvExport::row([$log->id, $log->event, $log->user?->name, $log->created_at?->toISOString()]));
-                    }
-                });
             }
 
             fclose($handle);
-        }, 'rikms-security-report-'.now()->toDateString().'.csv', ['Content-Type' => 'text/csv; charset=UTF-8']);
+        }, $filename, ['Content-Type' => 'text/csv; charset=UTF-8', 'Cache-Control' => 'private, no-store']);
+    }
+
+    private function renderPdf(Generator $report, array $filters, string $filename): Response
+    {
+        $sections = [];
+        $rowCount = 0;
+        foreach ($report as [$title, $headings, $rows]) {
+            $records = [];
+            foreach ($rows as $row) {
+                if (++$rowCount > 500) {
+                    throw ValidationException::withMessages([
+                        'format' => ['PDF reports support up to 500 rows. Select a shorter date range, fewer sections, or CSV.'],
+                    ]);
+                }
+                $records[] = $row;
+            }
+            $sections[] = ['title' => $title, 'headings' => $headings, 'rows' => $records];
+        }
+
+        $range = match ($filters['date_range']) {
+            'last-7-days' => 'Last 7 days',
+            'last-30-days' => 'Last 30 days',
+            'this-month' => 'This month',
+            'custom' => $filters['start_date'].' to '.$filters['end_date'],
+        };
+
+        $options = new Options(['defaultFont' => 'DejaVu Sans', 'isRemoteEnabled' => false]);
+        $pdf = new Dompdf($options);
+        $pdf->loadHtml(view('reports.admin.security', [
+            'sections' => $sections,
+            'range' => $range,
+            'generatedAt' => now(),
+        ])->render());
+        $pdf->setPaper('a4', 'landscape');
+        $pdf->render();
+        $canvas = $pdf->getCanvas();
+        $canvas->page_text(745, 565, '{PAGE_NUM} / {PAGE_COUNT}', $pdf->getFontMetrics()->getFont('DejaVu Sans'), 8, [0.27, 0.33, 0.4]);
+
+        return response($pdf->output(), 200, [
+            'Content-Type' => 'application/pdf',
+            'Content-Disposition' => 'attachment; filename="'.$filename.'"',
+            'Cache-Control' => 'private, no-store',
+        ]);
+    }
+
+    private function reportSections(Request $request, array $sections): Generator
+    {
+        foreach ($sections as $section) {
+            if ($section === 'summary') {
+                yield ['SECURITY SUMMARY', ['metric', 'value'], collect($this->securitySummaryData())->map(fn ($value, $metric) => [$metric, $value])];
+                continue;
+            }
+            if ($section === 'active_sessions') {
+                yield ['ACTIVE ADMIN SESSIONS', ['user', 'role', 'ip_address', 'device', 'last_activity'], $this->sessionReportRows()];
+                continue;
+            }
+            if ($section === 'permission_changes') {
+                $logs = $this->auditLogDateQuery($request)->where('event', 'like', 'rbac.%')
+                    ->with('user')->latest('created_at')->latest('id')->lazy(200);
+                yield ['RBAC AND PERMISSION CHANGES', ['id', 'event', 'actor', 'created_at'],
+                    $logs->map(fn (AuditLog $log) => [$log->id, $log->event, $log->user?->name, $log->created_at?->toISOString()])];
+                continue;
+            }
+
+            $query = $this->securityEventDateQuery($request);
+            $title = match ($section) {
+                'alerts' => 'SECURITY ALERTS',
+                'login_activity' => 'LOGIN ACTIVITY',
+                'failed_logins' => 'FAILED LOGIN ATTEMPTS',
+                'security_events' => 'SECURITY EVENTS',
+            };
+            if ($section === 'alerts') {
+                $query->whereNull('resolved_at')->whereIn('severity', ['medium', 'high', 'critical']);
+            }
+            if (in_array($section, ['login_activity', 'failed_logins'], true)) {
+                $query->where('event_type', 'like', '%login%');
+            }
+            if ($section === 'failed_logins') {
+                $query->where('event_type', 'like', '%failed%');
+            }
+
+            $events = $query->latest('created_at')->latest('id')->lazy(200);
+            yield [$title, ['id', 'event_type', 'severity', 'ip_address', 'acknowledged_at', 'resolved_at', 'created_at'],
+                $events->map(fn (SecurityEvent $event) => [
+                    $event->id, $event->event_type, $event->severity, $event->ip_address,
+                    $event->acknowledged_at?->toISOString(), $event->resolved_at?->toISOString(), $event->created_at?->toISOString(),
+                ])];
+        }
+    }
+
+    private function sessionReportRows(): Generator
+    {
+        $sessions = $this->adminSessionRows();
+        $users = User::query()->with('roles')->whereIn('id', $sessions->pluck('user_id'))->get()->keyBy('id');
+        foreach ($sessions as $session) {
+            $user = $users->get($session->user_id);
+            $role = $user?->isSuperAdmin() ? 'Super Admin' : ($user?->isAgencyAdmin() ? 'Agency Admin' : 'Custom Admin');
+
+            yield [$user?->name, $role, $session->ip_address, $session->user_agent, now()->setTimestamp((int) $session->last_activity)->toISOString()];
+        }
     }
 
     public function show(Request $request, SecurityEvent $securityEvent): JsonResponse
@@ -279,26 +384,14 @@ class AdminSecurityController extends Controller
     private function applyDateRange(Builder $query, Request $request): Builder
     {
         return match ($request->query('date_range')) {
-            'last-7-days' => $query->where('created_at', '>=', now()->subDays(7)->startOfDay()),
-            'last-30-days' => $query->where('created_at', '>=', now()->subDays(30)->startOfDay()),
+            'last-7-days' => $query->whereBetween('created_at', [now()->subDays(6)->startOfDay(), now()->endOfDay()]),
+            'last-30-days' => $query->whereBetween('created_at', [now()->subDays(29)->startOfDay(), now()->endOfDay()]),
             'this-month' => $query->whereBetween('created_at', [now()->startOfMonth(), now()->endOfMonth()]),
             'custom' => $query
                 ->when($request->date('start_date'), fn (Builder $query, $date) => $query->where('created_at', '>=', $date->startOfDay()))
                 ->when($request->date('end_date'), fn (Builder $query, $date) => $query->where('created_at', '<=', $date->endOfDay())),
             default => $query,
         };
-    }
-
-    private function writeSecurityEvents($handle, string $title, Builder $query): void
-    {
-        fputcsv($handle, []);
-        fputcsv($handle, [$title]);
-        fputcsv($handle, ['id', 'event_type', 'severity', 'ip_address', 'acknowledged_at', 'resolved_at', 'created_at']);
-        $query->latest('created_at')->chunk(200, function ($events) use ($handle): void {
-            foreach ($events as $event) {
-                fputcsv($handle, CsvExport::row([$event->id, $event->event_type, $event->severity, $event->ip_address, $event->acknowledged_at?->toISOString(), $event->resolved_at?->toISOString(), $event->created_at?->toISOString()]));
-            }
-        });
     }
 
     private function adminSessionRows()
@@ -354,21 +447,27 @@ class AdminSecurityController extends Controller
             return ApiResponse::error('Only a super admin can revoke a super admin session.', [], 403);
         }
 
-        $deleted = DB::table(config('session.table', 'sessions'))
-            ->where('id', $sessionId)
-            ->where('user_id', $targetUser->id)
-            ->delete();
+        $deleted = DB::transaction(function () use ($request, $sessionId, $targetUser): int {
+            $deleted = DB::table(config('session.table', 'sessions'))
+                ->where('id', $sessionId)
+                ->where('user_id', $targetUser->id)
+                ->delete();
+
+            if ($deleted) {
+                $this->audit->record($request, 'admin_session.revoked', $targetUser, null, [
+                    'session_id_hash' => hash('sha256', $sessionId),
+                ], agencyId: $targetUser->agency_id);
+            }
+
+            return $deleted;
+        });
 
         if (! $deleted) {
             return ApiResponse::error('Admin session was not found.', [], 404);
         }
 
-        AuditLogger::record($request, 'admin_session.revoked', null, null, [
-            'session_id' => $sessionId,
-        ]);
-
         SecurityEventLogger::record($request, 'session.revoked', $targetUser, 'medium', [
-            'session_id' => $sessionId,
+            'session_id_hash' => hash('sha256', $sessionId),
             'revoked_by' => $request->user()?->id,
             'revocation_scope' => 'admin_security_center',
         ]);
@@ -388,7 +487,7 @@ class AdminSecurityController extends Controller
             }
             $oldValues = $event->only(['acknowledged_at', 'acknowledged_by']);
             $event->forceFill(['acknowledged_at' => now(), 'acknowledged_by' => $request->user()->id])->save();
-            AuditLogger::record($request, 'security_event.acknowledged', $event, $oldValues, $event->only(['acknowledged_at', 'acknowledged_by']));
+            $this->audit->record($request, 'security_event.acknowledged', $event, $oldValues, $event->only(['acknowledged_at', 'acknowledged_by']), agencyId: $event->agency_id);
 
             return $event;
         });
@@ -412,7 +511,7 @@ class AdminSecurityController extends Controller
                 'acknowledged_at' => $event->acknowledged_at ?? now(),
                 'acknowledged_by' => $event->acknowledged_by ?? $request->user()->id,
             ])->save();
-            AuditLogger::record($request, 'security_event.resolved', $event, $oldValues, $event->only(['resolved_at', 'resolved_by', 'acknowledged_at', 'acknowledged_by']));
+            $this->audit->record($request, 'security_event.resolved', $event, $oldValues, $event->only(['resolved_at', 'resolved_by', 'acknowledged_at', 'acknowledged_by']), agencyId: $event->agency_id);
 
             return $event;
         });
@@ -432,7 +531,7 @@ class AdminSecurityController extends Controller
             }
             $oldValues = $event->only(['resolved_at', 'resolved_by', 'acknowledged_at', 'acknowledged_by']);
             $event->forceFill(['resolved_at' => null, 'resolved_by' => null, 'acknowledged_at' => null, 'acknowledged_by' => null])->save();
-            AuditLogger::record($request, 'security_event.reopened', $event, $oldValues, $event->only(['resolved_at', 'resolved_by', 'acknowledged_at', 'acknowledged_by']));
+            $this->audit->record($request, 'security_event.reopened', $event, $oldValues, $event->only(['resolved_at', 'resolved_by', 'acknowledged_at', 'acknowledged_by']), agencyId: $event->agency_id);
 
             return $event;
         });

@@ -1776,6 +1776,53 @@ test('system activity applies role action and status filters before pagination',
         ->assertJsonFragment(['actions' => ['research.import.completed', 'research.import.failed']]);
 });
 
+test('system notification pages use stable ordering, exclusive categories and inbox-wide counts', function () {
+    $admin = createPhase8User('super_admin');
+    $this->freezeTime();
+
+    foreach (['research.updated', 'research.access_changed', 'access.created'] as $type) {
+        SystemNotification::query()->create(['type' => $type, 'title' => $type, 'message' => $type]);
+    }
+
+    $this->actingAs($admin)
+        ->getJson('/api/admin/system-activity/notifications?category=access-activity&per_page=1&page=2&include_counts=true')
+        ->assertOk()
+        ->assertJsonPath('data.0.type', 'research.access_changed')
+        ->assertJsonPath('meta.pagination.total', 2)
+        ->assertJsonPath('meta.notification_counts.unread', 3);
+
+    $this->postJson('/api/admin/system-activity/notifications/clear', [
+        'scope' => 'current-category',
+        'category' => 'research-updates',
+    ])->assertOk()->assertJsonPath('data.updated_count', 1);
+
+    $this->getJson('/api/admin/system-activity/notifications?category=access-activity&include_counts=true')
+        ->assertOk()
+        ->assertJsonPath('meta.pagination.total', 2)
+        ->assertJsonPath('meta.notification_counts.unread', 2);
+});
+
+test('system activity export validates custom dates and excludes its own audit entry', function () {
+    $admin = createPhase8User('super_admin');
+    $this->actingAs($admin);
+    $url = '/api/admin/system-activity/export?date_range=custom';
+    $today = now()->toDateString();
+    $yesterday = now()->subDay()->toDateString();
+
+    $this->getJson($url)->assertUnprocessable()->assertJsonValidationErrors(['start_date', 'end_date']);
+    $this->getJson($url.'&start_date=today&end_date='.$today)->assertUnprocessable()->assertJsonValidationErrors('start_date');
+    $this->getJson($url.'&start_date='.$today.'&end_date='.$yesterday)->assertUnprocessable()->assertJsonValidationErrors('end_date');
+
+    AuditLog::query()->create(['event' => 'agency.updated', 'created_at' => now()]);
+    AuditLog::query()->create(['event' => 'agency.created', 'created_at' => now()->subDay()]);
+    $csv = $this->get($url.'&start_date='.$today.'&end_date='.$today.'&include_timeline=true')
+        ->assertOk()->streamedContent();
+
+    expect($csv)->toContain('ACTIVITY TIMELINE', 'agency.updated')
+        ->not->toContain('activity_log.exported', 'agency.created');
+    $this->assertDatabaseHas('audit_logs', ['event' => 'activity_log.exported', 'user_id' => $admin->id]);
+});
+
 test('system analytics date range uses activity dates independently of record creation', function () {
     $this->travelTo(Carbon::parse('2026-08-20 12:00:00'));
     $currentAgency = createPhase8Agency('current-analytics-agency');
@@ -2012,6 +2059,83 @@ test('security event state transitions reject stale repeated actions', function 
     expect(AuditLog::query()->where('event', 'security_event.acknowledged')->count())->toBe(1)
         ->and(AuditLog::query()->where('event', 'security_event.resolved')->count())->toBe(1)
         ->and(AuditLog::query()->where('event', 'security_event.reopened')->count())->toBe(1);
+});
+
+test('security changes roll back if the required audit record cannot be written', function () {
+    $admin = createPhase8User('super_admin');
+    $otherAdmin = createPhase8User('super_admin');
+    $event = SecurityEvent::query()->create(['event_type' => 'test.alert', 'severity' => 'high']);
+    config(['session.driver' => 'database']);
+    DB::table('sessions')->insert([
+        'id' => 'audit-rollback-session',
+        'user_id' => $otherAdmin->id,
+        'payload' => '',
+        'last_activity' => now()->timestamp,
+    ]);
+
+    $this->mock(RequiredAuditWriter::class)->shouldReceive('record')->twice()
+        ->andThrow(new RuntimeException('Test audit write failure'));
+
+    $this->actingAs($admin)->postJson("/api/admin/security/events/{$event->id}/resolve")->assertStatus(500);
+    $this->deleteJson('/api/admin/security/sessions/audit-rollback-session')->assertStatus(500);
+
+    expect($event->fresh()->resolved_at)->toBeNull()
+        ->and($event->fresh()->acknowledged_at)->toBeNull();
+    $this->assertDatabaseHas('sessions', ['id' => 'audit-rollback-session']);
+});
+
+test('security alert history searches before pagination and orders tied rows consistently', function () {
+    $this->actingAs(createPhase8User('super_admin'));
+    $this->freezeTime();
+
+    $events = [];
+    foreach (['login.failed', 'login.failed', 'upload.security_rejected'] as $type) {
+        $events[] = SecurityEvent::query()->create([
+            'event_type' => $type, 'severity' => 'high', 'created_at' => now(), 'resolved_at' => now(),
+        ]);
+    }
+
+    $this->getJson('/api/admin/security/events?alerts=1&resolved=1&search=login%20failed&page=2&per_page=1')
+        ->assertOk()
+        ->assertJsonPath('data.0.id', $events[0]->id)
+        ->assertJsonPath('meta.pagination.total', 2);
+});
+
+test('security report presets include exactly the selected number of calendar days', function (int $days) {
+    $this->actingAs(createPhase8User('super_admin'));
+    $this->freezeTime();
+
+    foreach (['outside_window' => $days, 'inside_window' => $days - 1] as $type => $offset) {
+        SecurityEvent::query()->create(['event_type' => $type, 'created_at' => now()->subDays($offset)->startOfDay()]);
+    }
+
+    $csv = $this->get("/api/admin/security/export?date_range=last-{$days}-days&include_security_events=1")
+        ->assertOk()->streamedContent();
+
+    expect($csv)->toContain('inside_window')->not->toContain('outside_window', 'SECURITY SUMMARY');
+})->with([7, 30]);
+
+test('security reports download as PDF with selected sections and an audit record', function () {
+    $admin = createPhase8User('super_admin');
+    $response = $this->actingAs($admin)
+        ->get('/api/admin/security/export?format=pdf&date_range=last-7-days&include_summary=1&include_alerts=1')
+        ->assertOk()
+        ->assertHeader('content-type', 'application/pdf')
+        ->assertDownload('rikms-security-report-'.now()->toDateString().'.pdf');
+
+    expect($response->getContent())->toStartWith('%PDF-');
+    $audit = AuditLog::query()->where('event', 'security_report.exported')->sole();
+    expect($audit->metadata)->toMatchArray(['format' => 'pdf', 'sections' => ['summary', 'alerts']]);
+});
+
+test('security report PDFs reject oversized selections without truncating', function () {
+    $this->actingAs(createPhase8User('super_admin'));
+    DB::table('security_events')->insert(array_fill(0, 501, ['event_type' => 'test.event', 'created_at' => now()]));
+
+    $this->getJson('/api/admin/security/export?format=pdf&date_range=last-7-days&include_security_events=1')
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('format');
+    $this->assertDatabaseMissing('audit_logs', ['event' => 'security_report.exported']);
 });
 
 test('security reports require security access and honor selected sections', function () {

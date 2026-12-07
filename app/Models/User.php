@@ -149,6 +149,14 @@ class User extends Authenticatable implements MustVerifyEmail
             ->withTimestamps();
     }
 
+    public function activeDirectPermissions()
+    {
+        return $this->directPermissions()->where(function ($query): void {
+            $query->whereNull('permission_user.expires_at')
+                ->orWhere('permission_user.expires_at', '>', now());
+        });
+    }
+
     public function researchFiles()
     {
         return $this->hasMany(ResearchFile::class, 'uploaded_by');
@@ -229,7 +237,8 @@ class User extends Authenticatable implements MustVerifyEmail
 
         return $roles->contains(function (Role $assignedRole) use ($normalizedRole): bool {
             return $assignedRole->is_active && ($assignedRole->slug === $normalizedRole
-                || str($assignedRole->name)->lower()->replace(' ', '_')->toString() === $normalizedRole);
+                || ($normalizedRole !== 'super_admin'
+                    && str($assignedRole->name)->lower()->replace(' ', '_')->toString() === $normalizedRole));
         });
     }
 
@@ -255,11 +264,7 @@ class User extends Authenticatable implements MustVerifyEmail
             return false;
         }
 
-        $directPermissions = $this->directPermissions()
-            ->where(function ($query): void {
-                $query->whereNull('permission_user.expires_at')
-                    ->orWhere('permission_user.expires_at', '>', now());
-            })
+        $directPermissions = $this->activeDirectPermissions()
             ->get(['permissions.id', 'permissions.slug', 'permissions.name']);
 
         if ($directPermissions->contains(fn (Permission $directPermission): bool => $this->permissionMatches($directPermission, $normalizedPermission))) {

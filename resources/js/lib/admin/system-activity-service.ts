@@ -8,6 +8,7 @@ import type {
     ClearNotificationsScope,
     GeneratedActivityExport,
     NotificationCategory,
+    NotificationTabValue,
     SystemNotification,
 } from '@/types/system-activity';
 
@@ -55,6 +56,7 @@ type PaginationMeta = {
         total?: number;
     };
     filter_options?: { agencies?: string[]; actions?: string[] };
+    notification_counts?: { read: number; unread: number };
 };
 
 export async function getUnreadSystemNotificationCount() {
@@ -65,21 +67,29 @@ export async function getUnreadSystemNotificationCount() {
     return response.meta.pagination?.total ?? 0;
 }
 
-export async function getSystemNotifications() {
-    const notifications: ApiNotification[] = [];
-    let page = 1;
-    let lastPage = 1;
+export async function getSystemNotifications(
+    category: NotificationTabValue,
+    page: number,
+    perPage: number,
+) {
+    const params = new URLSearchParams({
+        page: String(page),
+        per_page: String(perPage),
+        include_counts: 'true',
+    });
+    if (category !== 'all') {
+        params.set('category', category);
+    }
+    const { data, meta } = await fetchApi<ApiNotification[], PaginationMeta>(
+        `/api/admin/system-activity/notifications?${params}`,
+    );
 
-    do {
-        const response = await fetchApi<ApiNotification[], PaginationMeta>(
-            `/api/admin/system-activity/notifications?per_page=100&page=${page}`,
-        );
-        notifications.push(...response.data);
-        lastPage = response.meta.pagination?.last_page ?? 1;
-        page += 1;
-    } while (page <= lastPage);
-
-    return notifications.map(toNotification);
+    return {
+        notifications: data.map(toNotification),
+        total: meta.pagination?.total ?? data.length,
+        totalPages: meta.pagination?.last_page ?? 1,
+        counts: meta.notification_counts ?? { read: 0, unread: 0 },
+    };
 }
 
 export async function markNotificationAsRead(id: string) {
@@ -195,13 +205,14 @@ export async function exportActivityLogs(
         {
             credentials: 'same-origin',
             headers: {
-                Accept: 'text/csv',
+                Accept: 'text/csv, application/json',
                 'X-Requested-With': 'XMLHttpRequest',
             },
         },
     );
 
-    if (!response.ok) {
+    const contentType = response.headers.get('Content-Type') ?? '';
+    if (!response.ok || contentType.split(';')[0].trim() !== 'text/csv') {
         throw new Error('Unable to export activity logs.');
     }
 
@@ -227,7 +238,7 @@ function toNotification(notification: ApiNotification): SystemNotification {
         message: notification.message,
         actor: String(notification.data?.actor ?? ''),
         agency: String(notification.data?.agency ?? ''),
-        timestamp: notification.created_at ?? new Date().toISOString(),
+        timestamp: notification.created_at ?? null,
         isRead: Boolean(notification.read_at || notification.status === 'read'),
         severity: notificationSeverity(notification.priority),
     };
@@ -236,7 +247,7 @@ function toNotification(notification: ApiNotification): SystemNotification {
 function toActivityLog(log: ApiAuditLog): ActivityLog {
     return {
         id: String(log.id),
-        timestamp: log.created_at ?? new Date().toISOString(),
+        timestamp: log.created_at ?? null,
         user: log.user?.name ?? log.user?.email ?? 'System',
         role: userRole(log.user),
         agency: log.agency?.short_name ?? log.agency?.name ?? undefined,
@@ -251,7 +262,7 @@ function toTimelineItem(log: ApiAuditLog): ActivityTimelineItem {
         id: String(log.id),
         title: title(log.event),
         description: `${log.user?.name ?? 'System'} performed ${log.event}.`,
-        timestamp: log.created_at ?? new Date().toISOString(),
+        timestamp: log.created_at ?? null,
         type: timelineType(log.event),
     };
 }

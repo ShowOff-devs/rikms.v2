@@ -51,6 +51,9 @@ const initialExportState: ExportFormState = {
 type ExportActivityLogModalProps = {
     open: boolean;
     isExporting: boolean;
+    exportError: string | null;
+    canIncludeNotifications: boolean;
+    canIncludeSecurityEvents: boolean;
     onOpenChange: (open: boolean) => void;
     onExport: (options: ActivityExportOptions) => Promise<void>;
 };
@@ -58,11 +61,18 @@ type ExportActivityLogModalProps = {
 export function ExportActivityLogModal({
     open,
     isExporting,
+    exportError,
+    canIncludeNotifications,
+    canIncludeSecurityEvents,
     onOpenChange,
     onExport,
 }: ExportActivityLogModalProps) {
     const [form, setForm] = useState<ExportFormState>(initialExportState);
     const [errors, setErrors] = useState<ExportFormErrors>({});
+    const includeNotifications =
+        canIncludeNotifications && form.includeNotifications;
+    const includeSecurityEvents =
+        canIncludeSecurityEvents && form.includeSecurityEvents;
 
     const updateForm = <Key extends keyof ExportFormState>(
         key: Key,
@@ -104,10 +114,10 @@ export function ExportActivityLogModal({
         }
 
         const hasSection =
-            form.includeNotifications ||
+            includeNotifications ||
             form.includeActivityLogs ||
             form.includeTimeline ||
-            form.includeSecurityEvents;
+            includeSecurityEvents;
 
         if (!hasSection) {
             nextErrors.sections = 'Select at least one section to export.';
@@ -128,10 +138,10 @@ export function ExportActivityLogModal({
             dateRange: form.dateRange,
             startDate: form.dateRange === 'custom' ? form.startDate : undefined,
             endDate: form.dateRange === 'custom' ? form.endDate : undefined,
-            includeNotifications: form.includeNotifications,
+            includeNotifications,
             includeActivityLogs: form.includeActivityLogs,
             includeTimeline: form.includeTimeline,
-            includeSecurityEvents: form.includeSecurityEvents,
+            includeSecurityEvents,
         });
     };
 
@@ -314,28 +324,36 @@ export function ExportActivityLogModal({
                                 ['includeActivityLogs', 'Activity Logs'],
                                 ['includeTimeline', 'Activity Timeline'],
                                 ['includeSecurityEvents', 'Security Events'],
-                            ].map(([key, label]) => (
-                                <label
-                                    key={key}
-                                    className="flex items-center gap-2 text-sm text-[#4a5565]"
-                                >
-                                    <Checkbox
-                                        checked={
-                                            form[
-                                                key as keyof ExportFormState
-                                            ] as boolean
-                                        }
-                                        onCheckedChange={(checked) =>
-                                            updateForm(
-                                                key as keyof ExportFormState,
-                                                Boolean(checked) as never,
-                                            )
-                                        }
-                                        className="border-[#d1d5dc] data-[state=checked]:border-[#1e3a8a] data-[state=checked]:bg-[#1e3a8a]"
-                                    />
-                                    {label}
-                                </label>
-                            ))}
+                            ]
+                                .filter(
+                                    ([key]) =>
+                                        (key !== 'includeNotifications' ||
+                                            canIncludeNotifications) &&
+                                        (key !== 'includeSecurityEvents' ||
+                                            canIncludeSecurityEvents),
+                                )
+                                .map(([key, label]) => (
+                                    <label
+                                        key={key}
+                                        className="flex items-center gap-2 text-sm text-[#4a5565]"
+                                    >
+                                        <Checkbox
+                                            checked={
+                                                form[
+                                                    key as keyof ExportFormState
+                                                ] as boolean
+                                            }
+                                            onCheckedChange={(checked) =>
+                                                updateForm(
+                                                    key as keyof ExportFormState,
+                                                    Boolean(checked) as never,
+                                                )
+                                            }
+                                            className="border-[#d1d5dc] data-[state=checked]:border-[#1e3a8a] data-[state=checked]:bg-[#1e3a8a]"
+                                        />
+                                        {label}
+                                    </label>
+                                ))}
                         </div>
                         {errors.sections && (
                             <p className="mt-2 text-xs text-[#dc2626]">
@@ -344,6 +362,12 @@ export function ExportActivityLogModal({
                         )}
                     </div>
                 </div>
+
+                {exportError && (
+                    <p role="alert" className="text-sm text-[#b91c1c]">
+                        {exportError}
+                    </p>
+                )}
 
                 <DialogFooter>
                     <button

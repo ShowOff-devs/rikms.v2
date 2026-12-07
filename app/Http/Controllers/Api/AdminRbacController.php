@@ -8,6 +8,7 @@ use App\Models\AuditLog;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\PrivilegedCredentialSessions;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
 use App\Support\Statuses;
@@ -230,8 +231,8 @@ class AdminRbacController extends Controller
             $lockedUser = User::query()->lockForUpdate()->findOrFail($user->id);
             $this->assertCustomAdminUser($request, $lockedUser);
             $oldValues = $lockedUser->only(['status']);
-            $lockedUser->forceFill(['status' => 'suspended'])->save();
-            DB::table('sessions')->where('user_id', $lockedUser->id)->delete();
+            $lockedUser->forceFill(['status' => 'suspended']);
+            app(PrivilegedCredentialSessions::class)->revoke($lockedUser);
             AuditLogger::record($request, 'admin_user.suspended', $lockedUser, $oldValues, $lockedUser->only(['status']));
 
             return $lockedUser;
@@ -265,8 +266,14 @@ class AdminRbacController extends Controller
         $this->assertCustomAdminUser($request, $user);
         abort_if($request->user()->is($user), 422, 'Use the account security page to revoke your own other sessions.');
 
-        $revoked = DB::table('sessions')->where('user_id', $user->id)->delete();
-        AuditLogger::record($request, 'admin_user.sessions_revoked', $user, null, ['revoked_sessions' => $revoked]);
+        $revoked = DB::transaction(function () use ($request, $user): int {
+            $lockedUser = User::query()->lockForUpdate()->findOrFail($user->id);
+            $this->assertCustomAdminUser($request, $lockedUser);
+            $revoked = app(PrivilegedCredentialSessions::class)->revoke($lockedUser);
+            AuditLogger::record($request, 'admin_user.sessions_revoked', $lockedUser, null, ['revoked_sessions' => $revoked]);
+
+            return $revoked;
+        });
 
         return ApiResponse::success('Admin account sessions revoked.', [
             'id' => (string) $user->id,
@@ -342,6 +349,8 @@ class AdminRbacController extends Controller
         ]);
 
         $updatedUser = DB::transaction(function () use ($request, $user, $validated): User {
+            // Serialize role replacements before locking individual users.
+            $superAdminRole = Role::query()->where('slug', 'super_admin')->lockForUpdate()->first();
             $lockedUser = User::query()->lockForUpdate()->findOrFail($user->id);
             $role = Role::query()->where('is_active', true)->lockForUpdate()->findOrFail($validated['role_id']);
             $this->assertCanManageUser($request, $lockedUser);
@@ -352,19 +361,20 @@ class AdminRbacController extends Controller
                     'role_id' => ['Assign an agency to this account before applying an agency-scoped role.'],
                 ]);
             }
-            $currentRole = $lockedUser->roles()->lockForUpdate()->first();
+            $currentRoles = $lockedUser->roles()->get();
+            $currentRole = $currentRoles->firstWhere('slug', $lockedUser->role) ?? $currentRoles->first();
 
-            if ($currentRole?->slug === 'super_admin' && $role->slug !== 'super_admin') {
-                $activeSuperAdminCount = User::query()
+            if ($superAdminRole?->is_active && $currentRoles->contains('id', $superAdminRole->id) && $role->slug !== 'super_admin') {
+                $otherActiveSuperAdmin = User::query()
+                    ->whereKeyNot($lockedUser->id)
                     ->where('status', 'active')
                     ->whereNull('archived_at')
                     ->whereHas('roles', fn ($query) => $query
-                        ->where('roles.slug', 'super_admin')
-                        ->where('roles.is_active', true))
+                        ->where('roles.id', $superAdminRole->id))
                     ->lockForUpdate()
-                    ->count();
+                    ->first(['users.id']);
 
-                if ($activeSuperAdminCount <= 1) {
+                if (! $otherActiveSuperAdmin) {
                     throw ValidationException::withMessages([
                         'role' => ['Cannot replace the last active super admin role.'],
                     ]);
@@ -452,20 +462,19 @@ class AdminRbacController extends Controller
         $validated = $request->validate([
             'permission_ids' => ['required', 'array', 'min:1'],
             'permission_ids.*' => ['integer', 'distinct', Rule::exists('permissions', 'id')],
-            'name' => ['sometimes', 'required', 'string', 'max:255', 'regex:/[a-z0-9]/i'],
+            'name' => ['sometimes', 'required', 'string', 'max:255', 'regex:/[a-z0-9]/i', Rule::unique('roles', 'name')->ignore($role)],
             'description' => ['sometimes', 'nullable', 'string', 'max:1000'],
             'access_scope' => ['sometimes', 'required', Rule::in(['system', 'agency'])],
             'is_active' => ['sometimes', 'boolean'],
         ]);
         $this->assertCanGrantPermissions($request, $validated['permission_ids']);
-        $this->assertScopeSupportsPermissions(
-            $validated['access_scope'] ?? (string) $role->access_scope,
-            $validated['permission_ids'],
-        );
-
         [$role, $oldValues, $newValues] = DB::transaction(function () use ($request, $role, $validated): array {
             $lockedRole = Role::query()->lockForUpdate()->findOrFail($role->id);
             $this->assertCanManageRole($request, $lockedRole);
+            $this->assertScopeSupportsPermissions(
+                isset($validated['name']) ? ($validated['access_scope'] ?? $lockedRole->access_scope) : $lockedRole->access_scope,
+                $validated['permission_ids'],
+            );
             $oldValues = [
                 ...$lockedRole->only(['name', 'display_name', 'description', 'access_scope', 'is_active']),
                 'permission_ids' => $lockedRole->permissions()->pluck('permissions.id')->sort()->values()->all(),
@@ -514,7 +523,7 @@ class AdminRbacController extends Controller
     public function createRole(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255', 'regex:/[a-z0-9]/i'],
+            'name' => ['required', 'string', 'max:255', 'regex:/[a-z0-9]/i', Rule::unique('roles', 'name')],
             'slug' => ['sometimes', 'required', 'string', 'max:100', 'regex:/^[a-z][a-z0-9_]*$/', Rule::unique('roles', 'slug')],
             'description' => ['nullable', 'string', 'max:1000'],
             'access_scope' => ['sometimes', 'required', Rule::in(['system', 'agency'])],
@@ -568,29 +577,34 @@ class AdminRbacController extends Controller
 
     public function updateRole(Request $request, Role $role): JsonResponse
     {
-        $this->assertCanManageRole($request, $role);
-
         $validated = $request->validate([
-            'name' => ['required', 'string', 'max:255'],
+            'name' => ['required', 'string', 'max:255', ...($role->is_system ? [] : [Rule::unique('roles', 'name')->ignore($role)])],
             'description' => ['nullable', 'string', 'max:1000'],
             'access_scope' => ['sometimes', 'required', Rule::in(['system', 'agency'])],
             'is_active' => ['sometimes', 'boolean'],
         ]);
 
-        $this->assertScopeSupportsPermissions(
-            $validated['access_scope'] ?? (string) $role->access_scope,
-            $role->permissions()->pluck('permissions.id')->all(),
-        );
+        [$role, $oldValues] = DB::transaction(function () use ($request, $role, $validated): array {
+            $lockedRole = Role::query()->lockForUpdate()->findOrFail($role->id);
+            $this->assertCanManageRole($request, $lockedRole);
+            $accessScope = $lockedRole->is_system
+                ? $lockedRole->access_scope
+                : ($validated['access_scope'] ?? $lockedRole->access_scope);
+            if ($accessScope !== $lockedRole->access_scope) {
+                $this->assertScopeSupportsPermissions($accessScope, $lockedRole->permissions()->pluck('permissions.id')->all());
+            }
 
-        $oldValues = $role->only(['name', 'display_name', 'description', 'access_scope', 'is_active']);
+            $oldValues = $lockedRole->only(['name', 'display_name', 'description', 'access_scope', 'is_active']);
+            $lockedRole->forceFill([
+                'name' => $lockedRole->is_system ? $lockedRole->name : $validated['name'],
+                'display_name' => $lockedRole->is_system ? $lockedRole->display_name : $validated['name'],
+                'description' => $validated['description'] ?? null,
+                'access_scope' => $accessScope,
+                'is_active' => $lockedRole->is_system ? $lockedRole->is_active : ($validated['is_active'] ?? $lockedRole->is_active),
+            ])->save();
 
-        $role->forceFill([
-            'name' => $role->is_system ? $role->name : $validated['name'],
-            'display_name' => $role->is_system ? $role->display_name : $validated['name'],
-            'description' => $validated['description'] ?? null,
-            'access_scope' => $role->is_system ? $role->access_scope : ($validated['access_scope'] ?? $role->access_scope),
-            'is_active' => $role->is_system ? $role->is_active : ($validated['is_active'] ?? $role->is_active),
-        ])->save();
+            return [$lockedRole, $oldValues];
+        });
 
         $event = $oldValues['is_active'] !== $role->is_active
             ? ($role->is_active ? 'rbac.role.reactivated' : 'rbac.role.deactivated')
@@ -844,6 +858,7 @@ class AdminRbacController extends Controller
             ->with('permissions:id')
             ->get()
             ->flatMap(fn (Role $role) => $role->permissions->pluck('id'))
+            ->merge($user->activeDirectPermissions()->pluck('permissions.id'))
             ->unique()
             ->all();
 
