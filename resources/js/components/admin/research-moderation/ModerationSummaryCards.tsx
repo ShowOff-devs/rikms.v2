@@ -68,7 +68,7 @@ export function ModerationSummaryCards({
                             <div className="h-6 w-10 rounded bg-[#f3f4f6]" />
                         ) : (
                             <p className="text-2xl leading-7 font-bold text-[#1e2939]">
-                                {summary[card.key]}
+                                {summary[card.key] ?? '—'}
                             </p>
                         )}
                         <p className="mt-1 truncate text-[11px] leading-4 text-[#6a7282]">

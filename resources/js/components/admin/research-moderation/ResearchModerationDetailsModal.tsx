@@ -8,6 +8,7 @@ import {
     DialogTitle,
 } from '@/components/ui/dialog';
 import {
+    formatModerationDate,
     moderationIssueTypeLabels,
     moderationStatusLabels,
 } from '@/data/research-moderation-options';
@@ -88,10 +89,14 @@ export function ResearchModerationDetailsModal({
                                 label="Status"
                                 value={moderationStatusLabels[record.status]}
                             />
-                            <DetailRow
-                                label="Date Flagged"
-                                value={record.dateFlagged}
-                            />
+                            {record.lastWorkflowEvent && (
+                                <DetailRow
+                                    label={record.lastWorkflowEvent.label}
+                                    value={formatModerationDate(
+                                        record.lastWorkflowEvent.timestamp,
+                                    )}
+                                />
+                            )}
                         </dl>
                     </div>
 

@@ -15,6 +15,7 @@ export type AgencyAdminUser = {
     agencyId: string;
     agencyName: string;
     agencyShortName: string;
+    hasActiveAgency: boolean;
     role: AgencyAdminUserRole;
     status: AgencyAdminUserStatus | 'pending_activation';
     emailVerified?: boolean;
@@ -24,6 +25,7 @@ export type AgencyAdminUser = {
     avatarInitials: string;
     createdAt: string;
     updatedAt?: string;
+    editVersion: string;
 };
 
 export type CreateAgencyAdminUserPayload = {
@@ -37,6 +39,7 @@ export type CreateAgencyAdminUserPayload = {
 };
 
 export type UpdateAgencyAdminUserPayload = {
+    editVersion: string;
     fullName: string;
     email: string;
     agencyId: string;

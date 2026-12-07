@@ -49,7 +49,10 @@ export function EditAgencyAdminModal({
 }: EditAgencyAdminModalProps) {
     return (
         <Dialog open={Boolean(user)} onOpenChange={onOpenChange}>
-            <DialogContent className="rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[520px]">
+            <DialogContent
+                busy={isSaving}
+                className="max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[520px]"
+            >
                 <DialogHeader>
                     <DialogTitle className="text-xl text-[#111827]">
                         Edit User
@@ -96,6 +99,10 @@ function EditAgencyAdminForm({
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
 
+        if (isSaving) {
+            return;
+        }
+
         if (!fullName.trim()) {
             setError('Full Name is required.');
 
@@ -120,7 +127,9 @@ function EditAgencyAdminForm({
             return;
         }
 
+        setError(null);
         onSubmit(user.id, {
+            editVersion: user.editVersion,
             fullName,
             email,
             agencyId,
@@ -212,6 +221,7 @@ function EditAgencyAdminForm({
                 <button
                     type="button"
                     onClick={() => onOpenChange(false)}
+                    disabled={isSaving}
                     className="h-10 rounded-[8px] border border-[#e5e7eb] px-4 text-sm font-medium text-[#4a5565] transition hover:bg-[#f9fafb]"
                 >
                     Cancel

@@ -20,6 +20,10 @@ $user = User::query()->findOrFail((int) $userId);
 $input = $action === ResearchModerationTransitionService::REJECT
     ? ['notes' => 'Concurrent rejection with complete revision guidance.']
     : ['notes' => 'Concurrent approval after complete moderation review.'];
+if ($action === ResearchModerationTransitionService::APPROVE) {
+    $pdf = $research->documentTypeFiles()->where('file_type', 'research_document')->sole();
+    $input += ['reviewed_pdf_id' => $pdf->id, 'reviewed_pdf_checksum' => $pdf->checksum];
+}
 $request = Request::create('/concurrent-moderation-test', 'POST', $input);
 $request->setUserResolver(fn (): User => $user);
 

@@ -369,7 +369,9 @@ test('remaining agency admin can recover archives after the original admin is re
     [$legacy] = governanceArchivedResearch($agency, $departing, 'handover-legacy');
 
     $this->actingAs($departing)->postJson("/api/agency/research/{$research->id}/archive")->assertOk();
-    $this->actingAs($superAdmin)->deleteJson("/api/admin/agency-admin-users/{$departing->id}")->assertOk();
+    $this->actingAs($superAdmin)->deleteJson("/api/admin/agency-admin-users/{$departing->id}", [
+        'edit_version' => $departing->fresh()->agencyAdminEditVersion(),
+    ])->assertOk();
 
     $this->actingAs($foreign)->postJson("/api/agency/research/{$research->id}/restore")->assertForbidden();
 

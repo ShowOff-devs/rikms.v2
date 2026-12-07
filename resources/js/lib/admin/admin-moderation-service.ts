@@ -21,9 +21,9 @@ export type AdminResearchApiRecord = {
     moderation_issue_type?: string | null;
     moderation_note?: string | null;
     moderated_at?: string | null;
+    submitted_at?: string | null;
     agency?: { short_name?: string | null; name?: string | null };
     uploader?: { name?: string | null; role?: string | null };
-    created_at?: string | null;
 };
 
 type ModerationResearchMeta = {
@@ -102,7 +102,7 @@ export async function approveAdminResearch(
         `/api/admin/research/${id}/approve`,
         {
             method: 'POST',
-            body: JSON.stringify({ notes: payload.note }),
+            body: JSON.stringify(reviewedPdfPayload(payload)),
         },
     );
 
@@ -135,7 +135,7 @@ export async function publishAdminResearch(
         `/api/admin/research/${id}/publish`,
         {
             method: 'POST',
-            body: JSON.stringify({ notes: payload.note }),
+            body: JSON.stringify(reviewedPdfPayload(payload)),
         },
     );
 
@@ -150,11 +150,19 @@ export async function approveAndPublishAdminResearch(
         `/api/admin/research/${id}/approve-and-publish`,
         {
             method: 'POST',
-            body: JSON.stringify({ notes: payload.note }),
+            body: JSON.stringify(reviewedPdfPayload(payload)),
         },
     );
 
     return mapModerationRecordFromApi(data);
+}
+
+function reviewedPdfPayload(payload: ModerationActionPayload) {
+    return {
+        notes: payload.note,
+        reviewed_pdf_id: payload.reviewedPdf?.id,
+        reviewed_pdf_checksum: payload.reviewedPdf?.checksum,
+    };
 }
 
 export async function returnAdminResearch(
@@ -212,10 +220,7 @@ function mapModerationRecordFromApi(
         issueType,
         year: record.publication_year ?? undefined,
         status,
-        dateFlagged:
-            record.moderated_at?.slice(0, 10) ??
-            record.created_at?.slice(0, 10) ??
-            new Date().toISOString().slice(0, 10),
+        lastWorkflowEvent: getLastWorkflowEvent(record),
         abstract: record.abstract ?? undefined,
         authors: record.authors ?? [],
         missingMetadataFields: metadataAssessment.missingFields,
@@ -226,6 +231,28 @@ function mapModerationRecordFromApi(
             metadataAssessment.missingFields,
         ),
     };
+}
+
+function getLastWorkflowEvent({
+    submitted_at: submitted,
+    moderated_at: moderated,
+}: AdminResearchApiRecord): FlaggedResearchRecord['lastWorkflowEvent'] {
+    const submittedTime = Date.parse(submitted ?? '');
+    const moderatedTime = Date.parse(moderated ?? '');
+
+    if (
+        moderated &&
+        Number.isFinite(moderatedTime) &&
+        (!Number.isFinite(submittedTime) || moderatedTime >= submittedTime)
+    ) {
+        return { label: 'Last moderated', timestamp: moderated };
+    }
+
+    if (submitted && Number.isFinite(submittedTime)) {
+        return { label: 'Submitted', timestamp: submitted };
+    }
+
+    return undefined;
 }
 
 const knownIssueTypes = new Set<ModerationIssueType>([

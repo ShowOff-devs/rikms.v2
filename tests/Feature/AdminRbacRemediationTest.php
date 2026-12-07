@@ -400,6 +400,35 @@ test('agency scoped custom admin cannot read another agency research', function 
         ->getJson("/api/admin/research/{$otherResearch->id}")
         ->assertForbidden();
 
+    AuditLog::query()->create([
+        'event' => 'research.duplicate.flagged',
+        'auditable_type' => $ownResearch->getMorphClass(),
+        'auditable_id' => $ownResearch->id,
+        'metadata' => [
+            'pair_key' => "{$ownResearch->id}:{$otherResearch->id}",
+            'original_research_id' => $otherResearch->id,
+            'notes' => 'Confidential cross-agency comparison',
+        ],
+        'created_at' => now(),
+    ]);
+    $this->getJson("/api/admin/research/{$ownResearch->id}/moderation-evidence")
+        ->assertOk()
+        ->assertJsonPath('data.decisions.0.action', 'Flagged for duplicate review')
+        ->assertJsonPath('data.decisions.0.remarks_restricted', true)
+        ->assertJsonPath('data.decisions.0.remarks', null)
+        ->assertDontSee('Confidential cross-agency comparison');
+    $this->getJson("/api/admin/research/{$otherResearch->id}/moderation-evidence")
+        ->assertForbidden();
+    $this->getJson('/api/admin/research-moderation/duplicate-investigations')
+        ->assertOk()
+        ->assertJsonCount(0, 'data');
+    $otherResearch->update(['title' => $ownResearch->title]);
+    $this->getJson("/api/admin/research/{$ownResearch->id}/moderation-duplicates")
+        ->assertOk()
+        ->assertJsonCount(0, 'data');
+    $this->getJson("/api/admin/research/{$otherResearch->id}/moderation-duplicates")
+        ->assertForbidden();
+
     $this->actingAs($reviewer)
         ->getJson('/api/admin/research')
         ->assertOk()

@@ -78,6 +78,10 @@ export function CreateAgencyAdminModal({
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
 
+        if (isSaving) {
+            return;
+        }
+
         if (!form.fullName.trim()) {
             setError('Full Name is required.');
 
@@ -133,7 +137,10 @@ export function CreateAgencyAdminModal({
 
     return (
         <Dialog open={open} onOpenChange={handleOpenChange}>
-            <DialogContent className="rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[560px]">
+            <DialogContent
+                busy={isSaving}
+                className="max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[560px]"
+            >
                 <DialogHeader>
                     <DialogTitle className="text-xl text-[#111827]">
                         Create Agency Admin
@@ -219,6 +226,9 @@ export function CreateAgencyAdminModal({
                                     setForm((current) => ({
                                         ...current,
                                         status: value as AgencyAdminUserStatus,
+                                        sendInvite:
+                                            value === 'active' &&
+                                            current.sendInvite,
                                     }))
                                 }
                             >
@@ -275,6 +285,7 @@ export function CreateAgencyAdminModal({
                         <input
                             type="checkbox"
                             checked={form.sendInvite}
+                            disabled={form.status === 'inactive' || isSaving}
                             onChange={(event) =>
                                 setForm((current) => ({
                                     ...current,
@@ -286,11 +297,18 @@ export function CreateAgencyAdminModal({
                         <Send className="size-4 text-[#1e3a8a]" />
                         Send invitation email
                     </label>
+                    {form.status === 'inactive' && (
+                        <p className="text-sm text-[#4a5565]">
+                            Activate the account before sending a password setup
+                            link.
+                        </p>
+                    )}
 
                     <DialogFooter>
                         <button
                             type="button"
                             onClick={() => onOpenChange(false)}
+                            disabled={isSaving}
                             className="h-10 rounded-[8px] border border-[#e5e7eb] px-4 text-sm font-medium text-[#4a5565] transition hover:bg-[#f9fafb]"
                         >
                             Cancel

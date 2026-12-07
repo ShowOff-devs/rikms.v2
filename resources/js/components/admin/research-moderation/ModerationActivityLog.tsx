@@ -56,9 +56,13 @@ function formatTimestamp(value: string) {
 export function ModerationActivityLog({
     activities,
     isLoading,
+    error,
+    onRetry,
 }: {
     activities: ModerationActivity[];
     isLoading: boolean;
+    error: string | null;
+    onRetry: () => void;
 }) {
     return (
         <section className="overflow-hidden rounded-[14px] border border-[#e5e7eb] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.1),0_1px_2px_-1px_rgba(0,0,0,0.1)]">
@@ -86,49 +90,68 @@ export function ModerationActivityLog({
             </div>
 
             <div>
-                {isLoading
-                    ? Array.from({ length: 5 }, (_, index) => (
-                          <div
-                              key={index}
-                              className="flex h-[61px] items-center gap-4 border-b border-[#f9fafb] px-6 last:border-b-0"
-                          >
-                              <div className="size-8 rounded-full bg-[#f3f4f6]" />
-                              <div className="h-3 flex-1 rounded bg-[#f3f4f6]" />
-                              <div className="h-3 w-32 rounded bg-[#f3f4f6]" />
-                          </div>
-                      ))
-                    : activities.slice(0, 5).map((activity) => {
-                          const style = activityStyles[activity.type];
-                          const Icon = style.icon;
+                {error ? (
+                    <div className="px-6 py-4 text-sm">
+                        <p role="alert" className="text-red-700">
+                            {error}
+                        </p>
+                        <button
+                            type="button"
+                            className="mt-2 font-semibold underline"
+                            onClick={onRetry}
+                        >
+                            Retry activity
+                        </button>
+                    </div>
+                ) : !isLoading && activities.length === 0 ? (
+                    <p className="px-6 py-4 text-sm text-slate-600">
+                        No moderation activity yet.
+                    </p>
+                ) : isLoading ? (
+                    Array.from({ length: 5 }, (_, index) => (
+                        <div
+                            key={index}
+                            className="flex h-[61px] items-center gap-4 border-b border-[#f9fafb] px-6 last:border-b-0"
+                        >
+                            <div className="size-8 rounded-full bg-[#f3f4f6]" />
+                            <div className="h-3 flex-1 rounded bg-[#f3f4f6]" />
+                            <div className="h-3 w-32 rounded bg-[#f3f4f6]" />
+                        </div>
+                    ))
+                ) : (
+                    activities.slice(0, 5).map((activity) => {
+                        const style = activityStyles[activity.type];
+                        const Icon = style.icon;
 
-                          return (
-                              <article
-                                  key={activity.id}
-                                  className="flex flex-col gap-2 border-b border-[#f9fafb] px-6 py-4 last:border-b-0 sm:flex-row sm:items-center sm:gap-4"
-                              >
-                                  <span
-                                      className={`flex size-8 shrink-0 items-center justify-center rounded-full ${style.className}`}
-                                  >
-                                      <Icon
-                                          className="size-3.5"
-                                          aria-hidden="true"
-                                      />
-                                  </span>
-                                  <p className="min-w-0 flex-1 text-sm leading-5 text-[#99a1af]">
-                                      <span className="font-semibold text-[#364153]">
-                                          {activity.actor}
-                                      </span>{' '}
-                                      {activity.action}{' '}
-                                      <span className="text-[#4a5565]">
-                                          {activity.researchTitle}
-                                      </span>
-                                  </p>
-                                  <time className="shrink-0 text-xs text-[#99a1af]">
-                                      {formatTimestamp(activity.timestamp)}
-                                  </time>
-                              </article>
-                          );
-                      })}
+                        return (
+                            <article
+                                key={activity.id}
+                                className="flex flex-col gap-2 border-b border-[#f9fafb] px-6 py-4 last:border-b-0 sm:flex-row sm:items-center sm:gap-4"
+                            >
+                                <span
+                                    className={`flex size-8 shrink-0 items-center justify-center rounded-full ${style.className}`}
+                                >
+                                    <Icon
+                                        className="size-3.5"
+                                        aria-hidden="true"
+                                    />
+                                </span>
+                                <p className="min-w-0 flex-1 text-sm leading-5 text-[#99a1af]">
+                                    <span className="font-semibold text-[#364153]">
+                                        {activity.actor}
+                                    </span>{' '}
+                                    {activity.action}{' '}
+                                    <span className="text-[#4a5565]">
+                                        {activity.researchTitle}
+                                    </span>
+                                </p>
+                                <time className="shrink-0 text-xs text-[#99a1af]">
+                                    {formatTimestamp(activity.timestamp)}
+                                </time>
+                            </article>
+                        );
+                    })
+                )}
             </div>
         </section>
     );

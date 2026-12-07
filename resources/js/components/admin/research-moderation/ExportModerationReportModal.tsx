@@ -215,7 +215,7 @@ export function ExportModerationReportModal({
                                 htmlFor="moderation-export-range"
                                 className="text-sm font-semibold text-[#1e2939]"
                             >
-                                Date Range
+                                Record creation date range
                             </label>
                             <Select
                                 value={form.dateRange}

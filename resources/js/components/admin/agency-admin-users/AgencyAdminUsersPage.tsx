@@ -22,7 +22,7 @@ import {
     resetAgencyAdminPassword,
     updateAgencyAdminUser,
 } from '@/lib/admin/agency-admin-users-service';
-import { apiMessage } from '@/lib/api-client';
+import { ApiError, apiMessage } from '@/lib/api-client';
 import { toast } from '@/lib/toast';
 import type {
     Agency,
@@ -66,6 +66,7 @@ export function AgencyAdminUsersPage() {
         totalUsers: 0,
         activeUsers: 0,
         inactiveUsers: 0,
+        pendingActivationUsers: 0,
         recentlyCreated: 0,
     });
     const [isCreateOpen, setIsCreateOpen] = useState(false);
@@ -185,6 +186,15 @@ export function AgencyAdminUsersPage() {
         setSelectedRole('all');
     };
 
+    const refreshOnConflict = (error: unknown) => {
+        if (
+            error instanceof ApiError &&
+            [404, 409, 422].includes(error.status)
+        ) {
+            setReloadVersion((version) => version + 1);
+        }
+    };
+
     const handleCreateUser = async (payload: CreateAgencyAdminUserPayload) => {
         setIsSaving(true);
         setCreateError(null);
@@ -231,6 +241,7 @@ export function AgencyAdminUsersPage() {
             setFeedback(`${updatedUser.fullName} has been updated.`);
         } catch (error) {
             setEditError(apiMessage(error, 'Unable to update agency admin.'));
+            refreshOnConflict(error);
         } finally {
             setIsSaving(false);
         }
@@ -248,8 +259,14 @@ export function AgencyAdminUsersPage() {
         try {
             const updatedUser =
                 statusUser.status !== 'inactive'
-                    ? await deactivateAgencyAdminUser(statusUser.id)
-                    : await activateAgencyAdminUser(statusUser.id);
+                    ? await deactivateAgencyAdminUser(
+                          statusUser.id,
+                          statusUser.editVersion,
+                      )
+                    : await activateAgencyAdminUser(
+                          statusUser.id,
+                          statusUser.editVersion,
+                      );
             setUsers((currentUsers) =>
                 currentUsers.map((user) =>
                     user.id === updatedUser.id ? updatedUser : user,
@@ -264,6 +281,7 @@ export function AgencyAdminUsersPage() {
             setStatusError(
                 apiMessage(error, 'Unable to update account status.'),
             );
+            refreshOnConflict(error);
         } finally {
             setIsSaving(false);
         }
@@ -279,15 +297,19 @@ export function AgencyAdminUsersPage() {
         setError(null);
 
         try {
-            await resetAgencyAdminPassword(resetUser.id);
+            const { sentTo } = await resetAgencyAdminPassword(
+                resetUser.id,
+                resetUser.editVersion,
+            );
             setFeedback(
                 resetUser.status === 'pending_activation'
-                    ? `Invitation sent to ${resetUser.email}.`
-                    : `Password reset instructions were sent to ${resetUser.email}.`,
+                    ? `Invitation sent to ${sentTo}.`
+                    : `Password reset instructions were sent to ${sentTo}.`,
             );
             setResetUser(null);
         } catch (error) {
             setResetError(apiMessage(error, 'Unable to send password reset.'));
+            refreshOnConflict(error);
         } finally {
             setIsSaving(false);
         }
@@ -303,7 +325,7 @@ export function AgencyAdminUsersPage() {
         setError(null);
 
         try {
-            await removeAgencyAdminUser(removeUser.id);
+            await removeAgencyAdminUser(removeUser.id, removeUser.editVersion);
 
             if (users.length === 1 && currentPage > 1) {
                 setCurrentPage((page) => page - 1);
@@ -315,6 +337,7 @@ export function AgencyAdminUsersPage() {
             setRemoveUser(null);
         } catch (error) {
             setRemoveError(apiMessage(error, 'Unable to remove agency admin.'));
+            refreshOnConflict(error);
         } finally {
             setIsSaving(false);
         }

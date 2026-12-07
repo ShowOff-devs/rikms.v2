@@ -1,9 +1,7 @@
 import {
     Archive,
-    CheckCircle2,
     Flag,
     Loader2,
-    Send,
     Undo2,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -25,8 +23,6 @@ import type {
 } from '@/types/research-moderation';
 
 export type ModerationConfirmationAction =
-    | 'resolve'
-    | 'publish'
     | 'flag'
     | 'return_to_draft'
     | 'archive';
@@ -37,26 +33,10 @@ const actionCopy: Record<
         title: string;
         description: string;
         confirmLabel: string;
-        icon: typeof CheckCircle2;
+        icon: typeof Flag;
         buttonClass: string;
     }
 > = {
-    resolve: {
-        title: 'Approve Research?',
-        description:
-            'This will approve the submitted research record and add a moderation activity entry.',
-        confirmLabel: 'Approve Research',
-        icon: CheckCircle2,
-        buttonClass: 'bg-[#008236] text-white hover:bg-[#016630]',
-    },
-    publish: {
-        title: 'Publish Research?',
-        description:
-            'This will publish the approved research record to the public repository.',
-        confirmLabel: 'Publish Research',
-        icon: Send,
-        buttonClass: 'bg-[#1e3a8a] text-white hover:bg-[#172554]',
-    },
     flag: {
         title: 'Request Research Revision?',
         description:

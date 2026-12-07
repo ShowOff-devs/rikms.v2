@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import {
+    formatModerationDate,
     moderationIssueTypeLabels,
     moderationStatusLabels,
 } from '@/data/research-moderation-options';
@@ -28,18 +29,10 @@ type FlaggedResearchTableProps = {
     onPageChange: (page: number) => void;
     onView: (record: FlaggedResearchRecord) => void;
     onReview: (record: FlaggedResearchRecord) => void;
-    onResolve: (record: FlaggedResearchRecord) => void;
-    onPublish: (record: FlaggedResearchRecord) => void;
     onFlag: (record: FlaggedResearchRecord) => void;
     onReturnToDraft: (record: FlaggedResearchRecord) => void;
     onArchive: (record: FlaggedResearchRecord) => void;
 };
-
-const dateFormatter = new Intl.DateTimeFormat('en-US', {
-    month: 'short',
-    day: 'numeric',
-    year: 'numeric',
-});
 
 const issueStyles: Record<
     ModerationIssueType,
@@ -98,10 +91,6 @@ const statusStyles: Record<ModerationStatus, { badge: string; dot: string }> = {
     },
 };
 
-function formatDate(value: string) {
-    return dateFormatter.format(new Date(value));
-}
-
 function IssueBadge({ issueType }: { issueType: ModerationIssueType }) {
     const styles = issueStyles[issueType];
     const Icon = styles.icon;
@@ -159,8 +148,6 @@ export function FlaggedResearchTable({
     onPageChange,
     onView,
     onReview,
-    onResolve,
-    onPublish,
     onFlag,
     onReturnToDraft,
     onArchive,
@@ -190,7 +177,7 @@ export function FlaggedResearchTable({
                                 Status
                             </th>
                             <th scope="col" className="px-6">
-                                Date Flagged
+                                Latest workflow date
                             </th>
                             <th scope="col" className="px-6 text-right">
                                 Actions
@@ -272,7 +259,29 @@ export function FlaggedResearchTable({
                                         <StatusBadge status={record.status} />
                                     </td>
                                     <td className="px-6 text-xs leading-4 text-[#99a1af]">
-                                        {formatDate(record.dateFlagged)}
+                                        {record.lastWorkflowEvent ? (
+                                            <>
+                                                <span className="block text-slate-600">
+                                                    {
+                                                        record.lastWorkflowEvent
+                                                            .label
+                                                    }
+                                                </span>
+                                                <time
+                                                    dateTime={
+                                                        record.lastWorkflowEvent
+                                                            .timestamp
+                                                    }
+                                                >
+                                                    {formatModerationDate(
+                                                        record.lastWorkflowEvent
+                                                            .timestamp,
+                                                    )}
+                                                </time>
+                                            </>
+                                        ) : (
+                                            '—'
+                                        )}
                                     </td>
                                     <td className="px-6">
                                         <div className="flex justify-end">
@@ -280,8 +289,6 @@ export function FlaggedResearchTable({
                                                 record={record}
                                                 onView={onView}
                                                 onReview={onReview}
-                                                onResolve={onResolve}
-                                                onPublish={onPublish}
                                                 onFlag={onFlag}
                                                 onReturnToDraft={
                                                     onReturnToDraft

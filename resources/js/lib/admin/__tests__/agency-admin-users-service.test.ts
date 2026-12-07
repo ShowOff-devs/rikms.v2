@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     getAgencies,
     getAgencyAdminUsers,
+    updateAgencyAdminUser,
 } from '@/lib/admin/agency-admin-users-service';
 
 function response(data: unknown, meta: unknown) {
@@ -26,6 +27,7 @@ describe('agency admin users service', () => {
                         name: 'Ada Admin',
                         email: 'ada@example.test',
                         role: 'agency_admin',
+                        edit_version: 'user-version',
                         status: 'active',
                         last_login_at: '2026-09-23T01:30:00.000000Z',
                     },
@@ -41,6 +43,7 @@ describe('agency admin users service', () => {
                         total_users: 1,
                         active_users: 1,
                         inactive_users: 0,
+                        pending_activation_users: 0,
                         recently_created: 0,
                     },
                 },
@@ -51,6 +54,7 @@ describe('agency admin users service', () => {
         const result = await getAgencyAdminUsers();
 
         expect(result.users[0].lastLogin).toBe('2026-09-23T01:30:00.000000Z');
+        expect(result.users[0].editVersion).toBe('user-version');
     });
 
     it('passes list filters and keeps full summary metadata', async () => {
@@ -63,9 +67,10 @@ describe('agency admin users service', () => {
                     last_page: 2,
                 },
                 summary: {
-                    total_users: 20,
+                    total_users: 22,
                     active_users: 15,
                     inactive_users: 5,
+                    pending_activation_users: 2,
                     recently_created: 3,
                 },
             }),
@@ -86,9 +91,10 @@ describe('agency admin users service', () => {
         );
         expect(result.pagination.total).toBe(13);
         expect(result.summary).toEqual({
-            totalUsers: 20,
+            totalUsers: 22,
             activeUsers: 15,
             inactiveUsers: 5,
+            pendingActivationUsers: 2,
             recentlyCreated: 3,
         });
     });
@@ -119,5 +125,34 @@ describe('agency admin users service', () => {
             '/api/admin/agencies?per_page=100&status=active&page=2',
             expect.any(Object),
         );
+    });
+
+    it('submits the edit version of the account shown in the form', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(
+            response(
+                {
+                    id: 1,
+                    name: 'Ada Admin',
+                    email: 'ada@example.test',
+                    status: 'active',
+                    edit_version: 'new-version',
+                },
+                {},
+            ),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        const updated = await updateAgencyAdminUser('1', {
+            fullName: 'Ada Admin',
+            email: 'ada@example.test',
+            agencyId: '7',
+            status: 'active',
+            editVersion: 'original-version',
+        });
+
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
+            edit_version: 'original-version',
+        });
+        expect(updated.editVersion).toBe('new-version');
     });
 });

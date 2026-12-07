@@ -11,6 +11,7 @@ use App\Models\ResearchAnalyticsEvent;
 use App\Models\ResearchFile;
 use App\Models\SecurityEvent;
 use App\Models\User;
+use App\Services\AdminResearchFilters;
 use App\Services\Reports\DocumentTypeResolver;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
@@ -174,11 +175,12 @@ class AdminAnalyticsController extends Controller
 
     private function researchExportQuery(Request $request, bool $moderation = false): Builder
     {
-        $query = $this->researchQuery($request);
-
-        if ($moderation) {
-            $query->whereIn('status', ['submitted', 'under_review', 'approved', 'rejected']);
-        }
+        $query = $moderation
+            ? app(AdminResearchFilters::class)->apply(Research::query(), $request->duplicate(query: [
+                ...$request->query(),
+                'moderation' => true,
+            ]))
+            : $this->researchQuery($request);
 
         if ($request->filled('statuses')) {
             $statuses = collect(explode(',', $request->string('statuses')->toString()))

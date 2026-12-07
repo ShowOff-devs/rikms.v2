@@ -149,7 +149,7 @@ class Research extends Model
 
     public function latestModerationDecision()
     {
-        return $this->hasOne(ResearchApproval::class)->latestOfMany();
+        return $this->hasOne(ResearchApproval::class)->ofMany(['id' => 'max'], fn ($query) => $query->whereNull('closed_at'));
     }
 
     public function files()

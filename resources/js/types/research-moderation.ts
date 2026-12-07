@@ -24,7 +24,10 @@ export type FlaggedResearchRecord = {
     issueType: ModerationIssueType;
     year?: number;
     status: ModerationStatus;
-    dateFlagged: string;
+    lastWorkflowEvent?: {
+        label: 'Submitted' | 'Last moderated';
+        timestamp: string;
+    };
     abstract?: string;
     issueDescription?: string;
     recommendedAction?: string;
@@ -49,6 +52,13 @@ export type DuplicateResearchMatch = {
     originalYear?: number;
     matchingYear?: number;
     matchReason?: string;
+    signals?: {
+        exactTitle: boolean;
+        titleSimilarity: number;
+        titlePoints: number;
+        sameYear: boolean;
+        sharedAuthorKeys: string[];
+    };
     originalAbstract?: string;
     matchingAbstract?: string;
 };
@@ -108,10 +118,16 @@ export type ModerationSummary = {
     flaggedResearchRecords: number;
     pendingReview: number;
     resolvedIssues: number;
-    duplicateResearchAlerts: number;
+    duplicateResearchAlerts: number | null;
 };
 
+export type DuplicatePublicationBlock =
+    | 'investigating'
+    | 'confirmed_duplicate'
+    | null;
+
 export type ModerationActionPayload = {
+    reviewedPdf?: { id: number; checksum: string };
     note?: string;
     actor?: string;
     issueType?: ModerationIssueType;
