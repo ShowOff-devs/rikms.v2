@@ -22,6 +22,7 @@ import type {
     DuplicateResearchMatch,
     FlaggedResearchRecord,
     ModerationActivity,
+    ModerationActionPayload,
     ModerationFilters,
     ModerationIssueType,
     ModerationReportExportOptions,
@@ -29,11 +30,13 @@ import type {
 } from '@/types/research-moderation';
 import { DuplicateComparisonModal } from './DuplicateComparisonModal';
 import { DuplicateDetectionPanel } from './DuplicateDetectionPanel';
+import { DuplicateInvestigationPanel } from './DuplicateInvestigationPanel';
 import { ExportModerationReportModal } from './ExportModerationReportModal';
 import { FlaggedResearchTable } from './FlaggedResearchTable';
 import { ModerationActivityLog } from './ModerationActivityLog';
 import type { ModerationConfirmationAction } from './ModerationConfirmationModal';
 import { ModerationConfirmationModal } from './ModerationConfirmationModal';
+import type { SaveModerationDecision } from './ModerationDecisionPanel';
 import { ModerationFilters as ModerationFilterControls } from './ModerationFilters';
 import { ModerationHeader } from './ModerationHeader';
 import { ModerationSummaryCards } from './ModerationSummaryCards';
@@ -55,21 +58,6 @@ const initialFilters: ModerationFilters = {
     status: 'all',
 };
 
-function createActivity(
-    type: ModerationActivity['type'],
-    action: string,
-    researchTitle: string,
-): ModerationActivity {
-    return {
-        id: `activity-${Date.now()}-${Math.random().toString(16).slice(2)}`,
-        actor: 'Super Admin',
-        action,
-        researchTitle,
-        timestamp: new Date().toISOString(),
-        type,
-    };
-}
-
 function makeDuplicateModerationRecord(
     match: DuplicateResearchMatch,
 ): FlaggedResearchRecord {
@@ -83,7 +71,6 @@ function makeDuplicateModerationRecord(
         year: match.matchingYear ?? new Date(match.detectedAt).getFullYear(),
         status: 'pending-review',
         officialStatus: match.matchingStatus,
-        dateFlagged: new Date().toISOString().slice(0, 10),
         authors: match.matchingAuthors,
         abstract: match.matchingAbstract,
         issueDescription: `Potential duplicate of "${match.originalTitle}" from ${match.originalAgency}. Similarity score: ${match.similarityScore}%.`,
@@ -98,12 +85,24 @@ export function ResearchModerationPage() {
     const [records, setRecords] = useState<FlaggedResearchRecord[]>([]);
     const [duplicates, setDuplicates] = useState<DuplicateResearchMatch[]>([]);
     const [activities, setActivities] = useState<ModerationActivity[]>([]);
+    const [duplicatePage, setDuplicatePage] = useState(1);
+    const [duplicatePagination, setDuplicatePagination] = useState({
+        current_page: 1,
+        last_page: 1,
+        total: 0,
+    });
+    const [duplicateRetry, setDuplicateRetry] = useState(0);
+    const [activityRetry, setActivityRetry] = useState(0);
+    const [duplicatesLoading, setDuplicatesLoading] = useState(true);
+    const [activityLoading, setActivityLoading] = useState(true);
+    const [duplicatesError, setDuplicatesError] = useState<string | null>(null);
+    const [activityError, setActivityError] = useState<string | null>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const setFeedback = (feedback: ModerationFeedback) => {
         if (!feedback) {
-return;
-}
+            return;
+        }
 
         toast.show({
             type: feedback.type,
@@ -140,6 +139,7 @@ return;
     const [totalPages, setTotalPages] = useState(1);
     const [totalResults, setTotalResults] = useState(0);
     const [reloadVersion, setReloadVersion] = useState(0);
+    const [queueRetry, setQueueRetry] = useState(0);
 
     useEffect(() => {
         let isCurrent = true;
@@ -164,7 +164,13 @@ return;
                     setSummaryCounts(result.summary);
                     setAgencies(result.filterOptions.agencies);
                     setYears(result.filterOptions.years);
-                    setTotalPages(Math.max(1, result.pagination.last_page));
+                    const lastPage = Math.max(1, result.pagination.last_page);
+                    setTotalPages(lastPage);
+
+                    if (currentPage > lastPage) {
+                        setCurrentPage(lastPage);
+                    }
+
                     setTotalResults(result.pagination.total);
                     setError(null);
                 })
@@ -189,33 +195,67 @@ return;
             isCurrent = false;
             window.clearTimeout(timeout);
         };
-    }, [currentPage, filters, reloadVersion, topbarSearch]);
+    }, [currentPage, filters, queueRetry, reloadVersion, topbarSearch]);
 
     useEffect(() => {
         let isCurrent = true;
-
-        Promise.all([getDuplicateResearchMatches(), getModerationActivityLog()])
-            .then(([loadedDuplicates, loadedActivities]) => {
+        setDuplicatesLoading(true);
+        setDuplicatesError(null);
+        getDuplicateResearchMatches(duplicatePage)
+            .then(({ matches, pagination }) => {
                 if (isCurrent) {
-                    setDuplicates(loadedDuplicates);
-                    setActivities(loadedActivities);
+                    setDuplicates(matches);
+                    setDuplicatePagination(pagination);
                 }
             })
-            .catch((caughtError: unknown) => {
+            .catch((caught: unknown) => {
                 if (isCurrent) {
-                    setError(
-                        apiMessage(
-                            caughtError,
-                            'Unable to load moderation alerts and activity.',
-                        ),
+                    setDuplicatesError(
+                        apiMessage(caught, 'Unable to load duplicate alerts.'),
                     );
+                }
+            })
+            .finally(() => {
+                if (isCurrent) {
+                    setDuplicatesLoading(false);
                 }
             });
 
         return () => {
             isCurrent = false;
         };
-    }, []);
+    }, [duplicatePage, duplicateRetry, reloadVersion]);
+
+    useEffect(() => {
+        let isCurrent = true;
+        setActivityLoading(true);
+        setActivityError(null);
+        getModerationActivityLog()
+            .then((result) => {
+                if (isCurrent) {
+                    setActivities(result);
+                }
+            })
+            .catch((caught: unknown) => {
+                if (isCurrent) {
+                    setActivityError(
+                        apiMessage(
+                            caught,
+                            'Unable to load moderation activity.',
+                        ),
+                    );
+                }
+            })
+            .finally(() => {
+                if (isCurrent) {
+                    setActivityLoading(false);
+                }
+            });
+
+        return () => {
+            isCurrent = false;
+        };
+    }, [activityRetry, reloadVersion]);
 
     useEffect(() => {
         setCurrentPage(1);
@@ -223,7 +263,10 @@ return;
 
     const summary: ModerationSummary = {
         ...summaryCounts,
-        duplicateResearchAlerts: duplicates.length,
+        duplicateResearchAlerts:
+            duplicatesLoading || duplicatesError
+                ? null
+                : duplicatePagination.total,
     };
     const effectiveCurrentPage = Math.min(currentPage, totalPages);
 
@@ -242,40 +285,11 @@ return;
             return;
         }
 
-        try {
-            const [researchResult, loadedDuplicates, loadedActivities] =
-                await Promise.all([
-                    getFlaggedResearchRecords(
-                        {
-                            ...filters,
-                            search: [filters.search, topbarSearch]
-                                .filter(Boolean)
-                                .join(' ')
-                                .trim(),
-                        },
-                        currentPage,
-                        rowsPerPage,
-                    ),
-                    getDuplicateResearchMatches(),
-                    getModerationActivityLog(),
-                ]);
-
-            setRecords(researchResult.records);
-            setSummaryCounts(researchResult.summary);
-            setTotalPages(Math.max(1, researchResult.pagination.last_page));
-            setTotalResults(researchResult.pagination.total);
-            setDuplicates(loadedDuplicates);
-            setActivities(loadedActivities);
-            setSelectedDetailsRecord(null);
-            setSelectedReviewRecord(null);
-            closeConfirmation(true);
-            setReloadVersion((version) => version + 1);
-            setError(null);
-        } catch {
-            setError(
-                'The research changed, but the moderation data could not be refreshed. Reload the page before trying again.',
-            );
-        }
+        setSelectedDetailsRecord(null);
+        setSelectedReviewRecord(null);
+        setComparisonMatch(null);
+        closeConfirmation(true);
+        setReloadVersion((version) => version + 1);
     };
 
     const openConfirmation = (
@@ -287,8 +301,6 @@ return;
             ModerationConfirmationAction,
             ResearchModerationAction
         > = {
-            resolve: 'approve',
-            publish: 'publish',
             flag: 'flag_for_review',
             return_to_draft: 'return_to_draft',
             archive: 'archive',
@@ -311,15 +323,35 @@ return;
         setConfirmationDuplicate(duplicate ?? null);
     };
 
+    const reportDecisionFailure = async (
+        record: FlaggedResearchRecord,
+        caught: unknown,
+        fallback: string,
+    ) => {
+        const message = apiMessage(caught, fallback);
+        await refreshAfterModerationConflict(caught);
+
+        if (
+            selectedReviewRecord?.id !== record.id ||
+            (caught instanceof ApiError && caught.status === 409)
+        ) {
+            setFeedback({ type: 'error', message });
+        }
+
+        return message;
+    };
+
     const approveRecord = async (
         record: FlaggedResearchRecord,
         note?: string,
+        reviewedPdf?: ModerationActionPayload['reviewedPdf'],
     ) => {
         setIsActionLoading(true);
 
         try {
             const updatedRecord = await markResearchIssueResolved(record.id, {
                 note,
+                reviewedPdf,
             });
             setRecords((current) =>
                 current.map((item) =>
@@ -328,10 +360,6 @@ return;
                         : item,
                 ),
             );
-            setActivities((current) => [
-                createActivity('approved', 'Approved research:', record.title),
-                ...current,
-            ]);
             setFeedback({
                 type: 'success',
                 message: `${record.title} was approved.`,
@@ -340,14 +368,11 @@ return;
             closeConfirmation(true);
             setReloadVersion((version) => version + 1);
         } catch (caught) {
-            await refreshAfterModerationConflict(caught);
-            setFeedback({
-                type: 'error',
-                message:
-                    caught instanceof Error
-                        ? caught.message
-                        : 'Unable to complete moderation action.',
-            });
+            return await reportDecisionFailure(
+                record,
+                caught,
+                'Unable to complete moderation action.',
+            );
         } finally {
             setIsActionLoading(false);
         }
@@ -356,22 +381,18 @@ return;
     const approveAndPublishRecord = async (
         record: FlaggedResearchRecord,
         note?: string,
+        reviewedPdf?: ModerationActionPayload['reviewedPdf'],
     ) => {
         setIsActionLoading(true);
 
         try {
-            await approveAndPublishResearchRecord(record.id, { note });
+            await approveAndPublishResearchRecord(record.id, {
+                note,
+                reviewedPdf,
+            });
             setRecords((current) =>
                 current.filter((item) => item.id !== record.id),
             );
-            setActivities((current) => [
-                createActivity(
-                    'version-approved',
-                    'Approved and published research:',
-                    record.title,
-                ),
-                ...current,
-            ]);
             setFeedback({
                 type: 'success',
                 message: `${record.title} was approved and published.`,
@@ -380,14 +401,11 @@ return;
             closeConfirmation(true);
             setReloadVersion((version) => version + 1);
         } catch (caught) {
-            await refreshAfterModerationConflict(caught);
-            setFeedback({
-                type: 'error',
-                message:
-                    caught instanceof Error
-                        ? caught.message
-                        : 'Unable to approve and publish research.',
-            });
+            return await reportDecisionFailure(
+                record,
+                caught,
+                'Unable to approve and publish research.',
+            );
         } finally {
             setIsActionLoading(false);
         }
@@ -396,22 +414,15 @@ return;
     const publishRecord = async (
         record: FlaggedResearchRecord,
         note?: string,
+        reviewedPdf?: ModerationActionPayload['reviewedPdf'],
     ) => {
         setIsActionLoading(true);
 
         try {
-            await publishResearchRecord(record.id, { note });
+            await publishResearchRecord(record.id, { note, reviewedPdf });
             setRecords((current) =>
                 current.filter((item) => item.id !== record.id),
             );
-            setActivities((current) => [
-                createActivity(
-                    'version-approved',
-                    'Published research:',
-                    record.title,
-                ),
-                ...current,
-            ]);
             setFeedback({
                 type: 'success',
                 message: `${record.title} was published.`,
@@ -420,14 +431,11 @@ return;
             closeConfirmation(true);
             setReloadVersion((version) => version + 1);
         } catch (caught) {
-            await refreshAfterModerationConflict(caught);
-            setFeedback({
-                type: 'error',
-                message:
-                    caught instanceof Error
-                        ? caught.message
-                        : 'Unable to publish research.',
-            });
+            return await reportDecisionFailure(
+                record,
+                caught,
+                'Unable to publish research.',
+            );
         } finally {
             setIsActionLoading(false);
         }
@@ -467,30 +475,19 @@ return;
                 setComparisonMatch(null);
             }
 
-            setActivities((current) => [
-                createActivity(
-                    'revision-requested',
-                    'Flagged for review:',
-                    record.title,
-                ),
-                ...current,
-            ]);
             setFeedback({
                 type: 'success',
-                message: `${record.title} was flagged for review.`,
+                message: `${record.title} was returned to the agency for revision.`,
             });
             setSelectedReviewRecord(null);
             closeConfirmation(true);
             setReloadVersion((version) => version + 1);
         } catch (caught) {
-            await refreshAfterModerationConflict(caught);
-            setFeedback({
-                type: 'error',
-                message:
-                    caught instanceof Error
-                        ? caught.message
-                        : 'Unable to complete moderation action.',
-            });
+            return await reportDecisionFailure(
+                record,
+                caught,
+                'Unable to complete moderation action.',
+            );
         } finally {
             setIsActionLoading(false);
         }
@@ -509,14 +506,6 @@ return;
                 current.filter((item) => item.id !== duplicate.id),
             );
             setComparisonMatch(null);
-            setActivities((current) => [
-                createActivity(
-                    'revision-requested',
-                    'Flagged duplicate for review:',
-                    record.title,
-                ),
-                ...current,
-            ]);
             setFeedback({
                 type: 'success',
                 message: `${record.title} was flagged for duplicate review.`,
@@ -548,10 +537,6 @@ return;
             setRecords((current) =>
                 current.filter((item) => item.id !== record.id),
             );
-            setActivities((current) => [
-                createActivity('archived', 'Archived research:', record.title),
-                ...current,
-            ]);
             setFeedback({
                 type: 'success',
                 message: `${record.title} was archived.`,
@@ -560,14 +545,11 @@ return;
             closeConfirmation(true);
             setReloadVersion((version) => version + 1);
         } catch (caught) {
-            await refreshAfterModerationConflict(caught);
-            setFeedback({
-                type: 'error',
-                message:
-                    caught instanceof Error
-                        ? caught.message
-                        : 'Unable to archive research.',
-            });
+            return await reportDecisionFailure(
+                record,
+                caught,
+                'Unable to archive research.',
+            );
         } finally {
             setIsActionLoading(false);
         }
@@ -584,14 +566,6 @@ return;
             setRecords((current) =>
                 current.filter((item) => item.id !== record.id),
             );
-            setActivities((current) => [
-                createActivity(
-                    'revision-requested',
-                    'Returned research to draft:',
-                    record.title,
-                ),
-                ...current,
-            ]);
             setFeedback({
                 type: 'success',
                 message: `${record.title} was returned to draft.`,
@@ -600,61 +574,43 @@ return;
             closeConfirmation(true);
             setReloadVersion((version) => version + 1);
         } catch (caught) {
-            await refreshAfterModerationConflict(caught);
-            setFeedback({
-                type: 'error',
-                message:
-                    caught instanceof Error
-                        ? caught.message
-                        : 'Unable to return research to draft.',
-            });
+            return await reportDecisionFailure(
+                record,
+                caught,
+                'Unable to return research to draft.',
+            );
         } finally {
             setIsActionLoading(false);
         }
     };
 
-    const handleReviewSave = async (
-        action:
-            | 'approved'
-            | 'published'
-            | 'approved-published'
-            | 'flagged'
-            | 'returned'
-            | 'archived',
-        note: string,
-        issueType?: ModerationIssueType,
+    const handleReviewSave: SaveModerationDecision = async (
+        action,
+        note,
+        issueType,
+        reviewedPdf,
     ) => {
         if (!selectedReviewRecord) {
             return;
         }
 
-        if (action === 'approved') {
-            await approveRecord(selectedReviewRecord, note);
-        }
-
-        if (action === 'approved-published') {
-            await approveAndPublishRecord(selectedReviewRecord, note);
-        }
-
-        if (action === 'published') {
-            await publishRecord(selectedReviewRecord, note);
-        }
-
-        if (action === 'flagged') {
-            await flagRecord(
-                selectedReviewRecord,
-                null,
-                note,
-                issueType ?? 'other_manual_review',
-            );
-        }
-
-        if (action === 'returned') {
-            await returnRecordToDraft(selectedReviewRecord, note);
-        }
-
-        if (action === 'archived') {
-            await archiveRecord(selectedReviewRecord, note);
+        switch (action) {
+            case 'approved':
+                return approveRecord(selectedReviewRecord, note, reviewedPdf);
+            case 'approved-published':
+                return approveAndPublishRecord(
+                    selectedReviewRecord,
+                    note,
+                    reviewedPdf,
+                );
+            case 'published':
+                return publishRecord(selectedReviewRecord, note, reviewedPdf);
+            case 'flagged':
+                return flagRecord(selectedReviewRecord, null, note, issueType);
+            case 'returned':
+                return returnRecordToDraft(selectedReviewRecord, note);
+            case 'archived':
+                return archiveRecord(selectedReviewRecord, note);
         }
     };
 
@@ -664,14 +620,6 @@ return;
     ) => {
         if (!confirmationRecord || !confirmationAction) {
             return;
-        }
-
-        if (confirmationAction === 'resolve') {
-            await approveRecord(confirmationRecord);
-        }
-
-        if (confirmationAction === 'publish') {
-            await publishRecord(confirmationRecord);
         }
 
         if (confirmationAction === 'flag') {
@@ -701,6 +649,7 @@ return;
     };
 
     const handleDuplicateFlag = (match: DuplicateResearchMatch) => {
+        setComparisonMatch(null);
         setConfirmationRecord(makeDuplicateModerationRecord(match));
         setConfirmationAction('flag');
         setConfirmationDuplicate(match);
@@ -714,21 +663,15 @@ return;
             setDuplicates((current) =>
                 current.filter((item) => item.id !== match.id),
             );
-            setActivities((current) => [
-                createActivity(
-                    'duplicate-resolved',
-                    'Marked not duplicate:',
-                    match.matchingTitle,
-                ),
-                ...current,
-            ]);
 
             setComparisonMatch(null);
+            setReloadVersion((version) => version + 1);
             setFeedback({
                 type: 'success',
                 message: `${match.matchingTitle} was removed from duplicate alerts.`,
             });
         } catch (caught) {
+            await refreshAfterModerationConflict(caught);
             setFeedback({
                 type: 'error',
                 message:
@@ -778,7 +721,16 @@ return;
 
                     {error ? (
                         <div className="rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#b91c1c]">
-                            {error}
+                            <p role="alert">{error}</p>
+                            <button
+                                type="button"
+                                className="mt-2 font-semibold underline"
+                                onClick={() =>
+                                    setQueueRetry((version) => version + 1)
+                                }
+                            >
+                                Retry queue
+                            </button>
                         </div>
                     ) : null}
 
@@ -813,12 +765,6 @@ return;
                                 setSelectedDetailsRecord(null);
                                 setSelectedReviewRecord(record);
                             }}
-                            onResolve={(record) =>
-                                openConfirmation(record, 'resolve')
-                            }
-                            onPublish={(record) =>
-                                openConfirmation(record, 'publish')
-                            }
                             onFlag={(record) =>
                                 openConfirmation(record, 'flag')
                             }
@@ -833,14 +779,30 @@ return;
 
                     <DuplicateDetectionPanel
                         matches={duplicates}
-                        isLoading={isLoading}
+                        pagination={duplicatePagination}
+                        onPageChange={setDuplicatePage}
+                        isLoading={duplicatesLoading}
+                        error={duplicatesError}
+                        onRetry={() =>
+                            setDuplicateRetry((version) => version + 1)
+                        }
                         onViewComparison={setComparisonMatch}
                         onFlagForReview={handleDuplicateFlag}
                     />
 
+                    <DuplicateInvestigationPanel
+                        revision={reloadVersion}
+                        onResolved={() =>
+                            setReloadVersion((version) => version + 1)
+                        }
+                    />
                     <ModerationActivityLog
-                        activities={activities}
-                        isLoading={isLoading}
+                        activities={activityError ? [] : activities}
+                        isLoading={activityLoading}
+                        error={activityError}
+                        onRetry={() =>
+                            setActivityRetry((version) => version + 1)
+                        }
                     />
                 </div>
             </main>
@@ -896,6 +858,7 @@ return;
                     }
                 }}
                 onFlagForReview={handleDuplicateFlag}
+                isSaving={isActionLoading}
                 onMarkNotDuplicate={handleMarkNotDuplicate}
             />
 

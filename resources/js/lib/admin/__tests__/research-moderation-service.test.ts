@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { getAllowedResearchModerationActions } from '@/lib/admin/research-moderation-actions';
 import {
+    approveAndPublishResearchRecord,
     flagDuplicateResearchMatch,
+    getDuplicateResearchMatches,
     getFlaggedResearchRecords,
 } from '@/lib/admin/research-moderation-service';
 import type { DuplicateResearchMatch } from '@/types/research-moderation';
@@ -11,6 +14,37 @@ afterEach(() => {
 });
 
 describe('research moderation service', () => {
+    it('sends the reviewed PDF identity with a publication decision', async () => {
+        const reviewedPdf = { id: 121, checksum: 'a'.repeat(64) };
+        const fetchMock = vi.fn().mockResolvedValue(
+            Response.json({
+                data: {
+                    id: 145,
+                    title: 'Reviewed research',
+                    status: 'published',
+                },
+            }),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        await approveAndPublishResearchRecord('145', {
+            note: 'Reviewed',
+            reviewedPdf,
+        });
+
+        expect(fetchMock).toHaveBeenCalledWith(
+            '/api/admin/research/145/approve-and-publish',
+            expect.objectContaining({
+                method: 'POST',
+                body: JSON.stringify({
+                    notes: 'Reviewed',
+                    reviewed_pdf_id: reviewedPdf.id,
+                    reviewed_pdf_checksum: reviewedPdf.checksum,
+                }),
+            }),
+        );
+    });
+
     it('uses complete server-side moderation filters and summary metadata', async () => {
         const fetchMock = vi.fn().mockResolvedValue(
             new Response(
@@ -83,6 +117,100 @@ describe('research moderation service', () => {
             status: 'flagged',
             issueType: 'policy_noncompliance',
         });
+        expect(
+            getAllowedResearchModerationActions(result.records[0]).has(
+                'return_to_draft',
+            ),
+        ).toBe(true);
+        expect(
+            getAllowedResearchModerationActions({
+                officialStatus: 'submitted',
+            }).has('return_to_draft'),
+        ).toBe(false);
+    });
+
+    it('uses recorded workflow events and leaves records with only a creation date undated', async () => {
+        const earlier = '2026-09-21T01:00:00Z';
+        const later = '2026-09-22T08:00:00Z';
+        vi.stubGlobal(
+            'fetch',
+            vi.fn().mockResolvedValue(
+                Response.json({
+                    data: [
+                        { id: 1, status: 'submitted', submitted_at: later },
+                        {
+                            id: 2,
+                            status: 'rejected',
+                            moderated_at: later,
+                            submitted_at: earlier,
+                        },
+                        {
+                            id: 3,
+                            status: 'submitted',
+                            moderated_at: earlier,
+                            submitted_at: later,
+                        },
+                        { id: 4, status: 'submitted', created_at: earlier },
+                    ].map((record) => ({
+                        title: 'Research record',
+                        ...record,
+                    })),
+                    meta: { summary: {} },
+                }),
+            ),
+        );
+
+        const { records } = await getFlaggedResearchRecords();
+
+        expect(records.map((record) => record.lastWorkflowEvent)).toEqual([
+            { label: 'Submitted', timestamp: later },
+            { label: 'Last moderated', timestamp: later },
+            { label: 'Submitted', timestamp: later },
+            undefined,
+        ]);
+    });
+
+    it('loads record-specific duplicate evidence with the score components', async () => {
+        const signals = {
+            exactTitle: true,
+            titleSimilarity: 100,
+            titlePoints: 90,
+            sameYear: false,
+            sharedAuthorKeys: ['test author'],
+        };
+        const fetchMock = vi.fn().mockResolvedValue(
+            Response.json({
+                data: [
+                    {
+                        id: '10:20',
+                        original_research_id: 10,
+                        matching_research_id: 20,
+                        similarityScore: 95,
+                        signals,
+                    },
+                ],
+                meta: {
+                    pagination: { current_page: 2, last_page: 2, total: 6 },
+                },
+            }),
+        );
+        vi.stubGlobal('fetch', fetchMock);
+
+        const { matches, pagination } = await getDuplicateResearchMatches(2, {
+            researchId: '20',
+        });
+
+        expect(fetchMock).toHaveBeenCalledWith(
+            '/api/admin/research/20/moderation-duplicates?page=2',
+            expect.any(Object),
+        );
+        expect(matches[0]).toMatchObject({
+            originalResearchId: '10',
+            matchingResearchId: '20',
+            similarityScore: 95,
+            signals,
+        });
+        expect(pagination.current_page).toBe(2);
     });
 
     it('flags a duplicate pair through the dedicated review endpoint', async () => {

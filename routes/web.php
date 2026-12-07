@@ -1,5 +1,6 @@
 <?php
 
+use App\Http\Controllers\Api\AdminResearchModerationController;
 use App\Http\Controllers\ApprovedAccessController;
 use App\Models\Agency;
 use App\Models\Research;
@@ -158,6 +159,11 @@ Route::prefix('admin')->name('admin.')->group(function () use ($turnstilePageCon
         Route::get('/research/{research}', fn (string $research) => Inertia::render('admin/system-research/show', [
             'recordId' => $research,
         ]))->name('research.show');
+        Route::get('/research/{research}/moderation-document/{fileId}', [AdminResearchModerationController::class, 'document'])
+            ->whereNumber('fileId')
+            ->name('research.moderation-document');
+        Route::get('/research/{research}/version-document', [AdminResearchModerationController::class, 'versionDocument'])
+            ->name('research.version-document');
         Route::inertia('/system-research', 'admin/system-research')->name('system-research');
         Route::get('/system-research/{research}', fn (string $research) => Inertia::render('admin/system-research/show', [
             'recordId' => $research,

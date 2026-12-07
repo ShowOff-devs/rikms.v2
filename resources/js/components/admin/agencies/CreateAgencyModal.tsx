@@ -85,9 +85,6 @@ export function CreateAgencyModal({
 }: CreateAgencyModalProps) {
     const [form, setForm] = useState<AgencyFormState>(initialForm);
     const [error, setError] = useState<string | null>(null);
-    const availableAdminOptions = adminOptions.filter(
-        (admin) => admin.status === 'active' && !admin.assignedAgencyId,
-    );
 
     const handleOpenChange = (nextOpen: boolean) => {
         if (!nextOpen) {
@@ -100,6 +97,10 @@ export function CreateAgencyModal({
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
+
+        if (isSaving) {
+            return;
+        }
 
         if (!form.name.trim()) {
             setError('Agency Name is required.');
@@ -163,7 +164,10 @@ export function CreateAgencyModal({
 
     return (
         <Dialog open={open} onOpenChange={handleOpenChange}>
-            <DialogContent className="max-h-[90vh] overflow-y-auto rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[680px]">
+            <DialogContent
+                busy={isSaving}
+                className="max-h-[90vh] overflow-y-auto rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[680px]"
+            >
                 <DialogHeader>
                     <DialogTitle className="text-xl text-[#111827]">
                         Create New Agency
@@ -347,7 +351,7 @@ export function CreateAgencyModal({
                                 <SelectItem value="none">
                                     Unassigned at creation
                                 </SelectItem>
-                                {availableAdminOptions.map((admin) => (
+                                {adminOptions.map((admin) => (
                                     <SelectItem key={admin.id} value={admin.id}>
                                         {admin.fullName} - {admin.email}
                                     </SelectItem>
@@ -359,6 +363,7 @@ export function CreateAgencyModal({
                     <DialogFooter>
                         <button
                             type="button"
+                            disabled={isSaving}
                             onClick={() => onOpenChange(false)}
                             className="h-10 rounded-[8px] border border-[#e5e7eb] px-4 text-sm font-medium text-[#4a5565] transition hover:bg-[#f9fafb]"
                         >

@@ -17,7 +17,7 @@ function projectSeriesAgency(string $suffix): Agency
     return Agency::create([
         'slug' => "project-series-{$suffix}-".str()->random(6),
         'name' => "Project Series {$suffix}",
-        'short_name' => str($suffix)->upper()->limit(12, '')->toString(),
+        'short_name' => str($suffix)->upper()->toString(),
         'type' => 'Government Agency',
         'status' => 'active',
     ]);

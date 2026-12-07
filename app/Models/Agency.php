@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Services\PublicResponseCache;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletes;
 use Illuminate\Support\Facades\Storage;
@@ -11,6 +12,8 @@ use Illuminate\Support\Str;
 class Agency extends Model
 {
     use SoftDeletes;
+
+    protected $hidden = ['current_name', 'current_short_name'];
 
     protected $fillable = [
         'slug',
@@ -52,6 +55,18 @@ class Agency extends Model
         static::saved($invalidate);
         static::deleted($invalidate);
         static::restored($invalidate);
+    }
+
+    public function scopeCurrent(Builder $query): Builder
+    {
+        return $query->whereNull('agencies.archived_at');
+    }
+
+    public function editVersion(): string
+    {
+        return hash('sha256', serialize($this->only([
+            'name', 'short_name', 'type', 'description', 'website', 'email', 'address', 'status',
+        ])));
     }
 
     public function getLogoUrlAttribute(): ?string

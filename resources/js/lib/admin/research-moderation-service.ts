@@ -37,6 +37,7 @@ type ApiDuplicateResearchMatch = {
     originalYear?: number;
     matchingYear?: number;
     matchReason?: string;
+    signals?: DuplicateResearchMatch['signals'];
     originalAbstract?: string | null;
     matchingAbstract?: string | null;
 };
@@ -58,14 +59,85 @@ export async function getFlaggedResearchRecords(
     return getAdminModerationResearchRecords(filters, page, perPage);
 }
 
-export async function getDuplicateResearchMatches(): Promise<
-    DuplicateResearchMatch[]
-> {
-    const { data } = await fetchApi<ApiDuplicateResearchMatch[]>(
-        '/api/admin/research-moderation/duplicates',
-    );
+type DuplicatePagination = {
+    current_page: number;
+    last_page: number;
+    total: number;
+};
 
-    return data.map((match) => ({
+type ApiDuplicateInvestigation = {
+    id: number;
+    opened_at: string | null;
+    notes: string | null;
+    match: ApiDuplicateResearchMatch;
+};
+
+export type DuplicateInvestigation = Omit<
+    ApiDuplicateInvestigation,
+    'match'
+> & { match: DuplicateResearchMatch };
+export type DuplicateOutcome = 'not_duplicate' | 'confirmed_duplicate';
+
+export async function getDuplicateInvestigations(
+    page: number,
+    signal: AbortSignal,
+) {
+    const { data, meta } = await fetchApi<
+        ApiDuplicateInvestigation[],
+        { pagination: DuplicatePagination }
+    >(`/api/admin/research-moderation/duplicate-investigations?page=${page}`, {
+        signal,
+    });
+
+    return {
+        investigations: data.map(
+            (item): DuplicateInvestigation => ({
+                ...item,
+                match: mapDuplicateMatch(item.match),
+            }),
+        ),
+        pagination: meta.pagination,
+    };
+}
+
+export async function resolveDuplicateInvestigation(
+    id: number,
+    outcome: DuplicateOutcome,
+    notes: string,
+) {
+    await fetchApi(
+        `/api/admin/research-moderation/duplicate-investigations/${id}/resolve`,
+        {
+            method: 'POST',
+            body: JSON.stringify({ outcome, notes }),
+        },
+    );
+}
+
+export async function getDuplicateResearchMatches(
+    page: number,
+    { researchId, signal }: { researchId?: string; signal?: AbortSignal } = {},
+) {
+    const path = researchId
+        ? `/api/admin/research/${encodeURIComponent(researchId)}/moderation-duplicates`
+        : '/api/admin/research-moderation/duplicates';
+    const { data, meta } = await fetchApi<
+        ApiDuplicateResearchMatch[],
+        {
+            pagination: DuplicatePagination;
+        }
+    >(`${path}?page=${page}`, { signal });
+
+    return {
+        matches: data.map(mapDuplicateMatch),
+        pagination: meta.pagination,
+    };
+}
+
+function mapDuplicateMatch(
+    match: ApiDuplicateResearchMatch,
+): DuplicateResearchMatch {
+    return {
         id: match.id,
         originalResearchId: String(match.original_research_id),
         matchingResearchId: String(match.matching_research_id),
@@ -82,9 +154,10 @@ export async function getDuplicateResearchMatches(): Promise<
         originalYear: match.originalYear,
         matchingYear: match.matchingYear,
         matchReason: match.matchReason,
+        signals: match.signals,
         originalAbstract: match.originalAbstract ?? undefined,
         matchingAbstract: match.matchingAbstract ?? undefined,
-    }));
+    };
 }
 
 export async function getModerationActivityLog(): Promise<

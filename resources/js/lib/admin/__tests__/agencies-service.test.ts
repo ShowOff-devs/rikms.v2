@@ -1,7 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+    archiveAgency,
     getAgencies,
     getAgencyAdminOptions,
+    updateAgency,
 } from '@/lib/admin/agencies-service';
 import { getUnreadSystemNotificationCount } from '@/lib/admin/system-activity-service';
 
@@ -24,6 +26,7 @@ describe('agency management service', () => {
                 [
                     {
                         id: 10,
+                        edit_version: 'latest-edit-version',
                         name: 'Research Office',
                         short_name: 'RO',
                         type: 'Government Agency',
@@ -70,49 +73,64 @@ describe('agency management service', () => {
             totalResearchRecords: 120,
         });
         expect(result.agencies[0]?.shortName).toBe('RO');
+        expect(result.agencies[0]?.editVersion).toBe('latest-edit-version');
     });
 
-    it('loads every page of agency administrator options', async () => {
+    it('includes the original edit version when saving an agency', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ id: 10 }));
+        vi.stubGlobal('fetch', fetchMock);
+
+        await updateAgency('10', {
+            editVersion: 'original-edit-version',
+            name: 'Renamed office',
+            shortName: 'RO',
+            type: 'government-agency',
+            status: 'inactive',
+        });
+        expect(fetchMock).toHaveBeenCalledWith(
+            '/api/admin/agencies/10',
+            expect.objectContaining({
+                method: 'PATCH',
+                body: expect.stringContaining(
+                    '"edit_version":"original-edit-version"',
+                ),
+            }),
+        );
+    });
+
+    it('uses the dedicated assignment-options endpoint', async () => {
         const fetchMock = vi
             .fn()
-            .mockResolvedValueOnce(
-                jsonResponse(
-                    [
-                        {
-                            id: 1,
-                            name: 'First Admin',
-                            email: 'first@example.test',
-                            status: 'active',
-                        },
-                    ],
-                    { pagination: { last_page: 2 } },
-                ),
-            )
-            .mockResolvedValueOnce(
-                jsonResponse(
-                    [
-                        {
-                            id: 2,
-                            name: 'Second Admin',
-                            email: 'second@example.test',
-                            status: 'active',
-                        },
-                    ],
-                    { pagination: { last_page: 2 } },
-                ),
+            .mockResolvedValue(
+                jsonResponse([
+                    { id: 1, name: 'First Admin', email: 'first@example.test' },
+                ]),
             );
         vi.stubGlobal('fetch', fetchMock);
 
-        await expect(getAgencyAdminOptions()).resolves.toHaveLength(2);
-        expect(fetchMock).toHaveBeenNthCalledWith(
-            1,
-            '/api/admin/agency-admin-users?per_page=100&page=1',
+        await expect(getAgencyAdminOptions()).resolves.toEqual([
+            { id: '1', fullName: 'First Admin', email: 'first@example.test' },
+        ]);
+        expect(fetchMock).toHaveBeenCalledWith(
+            '/api/admin/agencies/admin-options',
             expect.any(Object),
         );
-        expect(fetchMock).toHaveBeenNthCalledWith(
-            2,
-            '/api/admin/agency-admin-users?per_page=100&page=2',
-            expect.any(Object),
+    });
+
+    it('sends the archive reason with the archive request', async () => {
+        const fetchMock = vi
+            .fn()
+            .mockResolvedValue(
+                jsonResponse({ id: 1, archived_at: '2026-12-06' }),
+            );
+        vi.stubGlobal('fetch', fetchMock);
+
+        await archiveAgency('1', '  Reorganization  ');
+        expect(fetchMock).toHaveBeenCalledWith(
+            '/api/admin/agencies/1/archive',
+            expect.objectContaining({
+                body: JSON.stringify({ reason: 'Reorganization' }),
+            }),
         );
     });
 });

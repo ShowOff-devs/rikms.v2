@@ -4,13 +4,13 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Api\Concerns\RespondsWithApiPagination;
 use App\Http\Controllers\Controller;
-use App\Http\Resources\UserResource;
+use App\Http\Resources\AgencyAdminUserResource;
 use App\Models\Agency;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\PrivilegedCredentialSessions;
+use App\Services\RequiredAuditWriter;
 use App\Support\ApiResponse;
-use App\Support\AuditLogger;
 use App\Support\Statuses;
 use App\Support\UserName;
 use Illuminate\Database\Eloquent\Builder;
@@ -22,6 +22,7 @@ use Illuminate\Support\Facades\Password;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Exists;
+use Illuminate\Validation\ValidationException;
 use Throwable;
 
 class AdminAgencyAdminUserController extends Controller
@@ -30,24 +31,19 @@ class AdminAgencyAdminUserController extends Controller
 
     public function index(Request $request): JsonResponse
     {
-        $agencyAdminScope = fn (Builder $query) => $query
-            ->whereNull('archived_at')
-            ->where(function (Builder $query): void {
-                $query->where('role', 'agency_admin')
-                    ->orWhereHas('roles', fn (Builder $query) => $query->where('slug', 'agency_admin'));
-            });
-        $summaryQuery = $agencyAdminScope(User::query());
+        $summaryQuery = $this->manageableUsers();
         $summary = [
             'total_users' => (clone $summaryQuery)->count(),
             'active_users' => (clone $summaryQuery)->where('status', 'active')->count(),
             'inactive_users' => (clone $summaryQuery)->where('status', 'inactive')->count(),
+            'pending_activation_users' => (clone $summaryQuery)->where('status', Statuses::USER_PENDING_ACTIVATION)->count(),
             'recently_created' => (clone $summaryQuery)->where('created_at', '>=', now()->subDays(30))->count(),
         ];
-        $query = $agencyAdminScope(User::query()
+        $query = $this->manageableUsers()
             ->with(['agency' => fn ($agency) => $agency->withCount('usableAgencyAdmins'), 'roles'])
             ->withMax([
                 'securityEvents as last_login_at' => fn (Builder $query) => $query->where('event_type', 'login.success'),
-            ], 'created_at'))
+            ], 'created_at')
             ->when($request->filled('agency_id'), fn (Builder $query) => $query->where('agency_id', $request->integer('agency_id')))
             ->when($request->filled('status'), fn (Builder $query) => $query->where('status', $request->string('status')))
             ->when($request->filled('keyword'), function (Builder $query) use ($request): void {
@@ -71,7 +67,7 @@ class AdminAgencyAdminUserController extends Controller
 
         return ApiResponse::success(
             'Agency admin users retrieved.',
-            UserResource::collection($paginator->getCollection())->resolve($request),
+            AgencyAdminUserResource::collection($paginator->getCollection())->resolve($request),
             [
                 'pagination' => [
                     'current_page' => $paginator->currentPage(),
@@ -96,7 +92,7 @@ class AdminAgencyAdminUserController extends Controller
 
         return ApiResponse::success(
             'Agency admin user retrieved.',
-            (new UserResource($user->load(['agency', 'roles'])))->resolve($request),
+            (new AgencyAdminUserResource($user->load(['agency', 'roles'])))->resolve($request),
         );
     }
 
@@ -116,6 +112,12 @@ class AdminAgencyAdminUserController extends Controller
             ],
             'send_invite' => ['sometimes', 'boolean'],
         ]);
+
+        if ($validated['status'] === Statuses::USER_INACTIVE && $request->boolean('send_invite')) {
+            throw ValidationException::withMessages([
+                'send_invite' => ['Create the account as active to send an invitation, or send a setup link after activating it.'],
+            ]);
+        }
 
         $user = DB::transaction(function () use ($request, $validated): User {
             Agency::query()->whereKey($validated['agency_id'])->whereNull('archived_at')->where('status', 'active')->lockForUpdate()->firstOrFail();
@@ -139,7 +141,7 @@ class AdminAgencyAdminUserController extends Controller
                 ],
             ]);
 
-            AuditLogger::record($request, 'agency_admin_user.created', $user, null, $user->only([
+            app(RequiredAuditWriter::class)->record($request, 'agency_admin_user.created', $user, null, $user->only([
                 'id', 'agency_id', 'name', 'email', 'role', 'status',
             ]));
 
@@ -151,10 +153,12 @@ class AdminAgencyAdminUserController extends Controller
 
         if ($request->boolean('send_invite')) {
             try {
-                $status = Password::broker('users')->sendResetLink(['email' => $user->email]);
-                $inviteSent = $status === Password::RESET_LINK_SENT;
-                $inviteMessage = $inviteSent ? null : __($status);
-            } catch (Throwable) {
+                $this->sendAuditedLink($request, $user, $user->agencyAdminEditVersion(), 'agency_admin_user.invitation_sent');
+                $inviteSent = true;
+            } catch (ValidationException $exception) {
+                $inviteMessage = $exception->errors()['email'][0];
+            } catch (Throwable $exception) {
+                report($exception);
                 $inviteMessage = 'Invitation email could not be delivered.';
             }
         }
@@ -163,7 +167,7 @@ class AdminAgencyAdminUserController extends Controller
             $inviteMessage
                 ? 'Agency admin user created, but the invitation email could not be sent.'
                 : 'Agency admin user created.',
-            (new UserResource($user->load(['agency', 'roles'])))->resolve($request),
+            (new AgencyAdminUserResource($user->load(['agency', 'roles'])))->resolve($request),
             [
                 'invite_sent' => $inviteSent,
                 'invite_message' => $inviteMessage,
@@ -177,6 +181,7 @@ class AdminAgencyAdminUserController extends Controller
         $this->abortUnlessAgencyAdmin($user);
 
         $validated = $request->validate([
+            'edit_version' => ['required', 'string', 'size:64'],
             'full_name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'email', 'max:255', Rule::unique('users', 'email')->ignore($user->id)],
             'agency_id' => ['required', 'integer', $this->activeAgencyRule()],
@@ -187,6 +192,7 @@ class AdminAgencyAdminUserController extends Controller
             Agency::query()->whereKey($validated['agency_id'])->whereNull('archived_at')->where('status', 'active')->lockForUpdate()->firstOrFail();
             $user = User::query()->lockForUpdate()->findOrFail($user->id);
             $this->abortUnlessAgencyAdmin($user);
+            $this->ensureCurrentVersion($user, $validated['edit_version']);
             $oldValues = $user->only(['agency_id', 'name', 'first_name', 'last_name', 'email', 'email_verified_at', 'status']);
             $email = str($validated['email'])->lower()->toString();
             $emailChanged = $user->email !== $email;
@@ -220,14 +226,14 @@ class AdminAgencyAdminUserController extends Controller
                 ],
             ]);
 
-            AuditLogger::record($request, 'agency_admin_user.updated', $user, $oldValues, $user->only(array_keys($oldValues)));
+            app(RequiredAuditWriter::class)->record($request, 'agency_admin_user.updated', $user, $oldValues, $user->only(array_keys($oldValues)));
 
             return $user;
         });
 
         return ApiResponse::success(
             'Agency admin user updated.',
-            (new UserResource($user->load(['agency', 'roles'])))->resolve($request),
+            (new AgencyAdminUserResource($user->load(['agency', 'roles'])))->resolve($request),
         );
     }
 
@@ -244,23 +250,13 @@ class AdminAgencyAdminUserController extends Controller
     public function sendPasswordReset(Request $request, User $user): JsonResponse
     {
         $this->abortUnlessAgencyAdmin($user);
-        abort_unless($user->isActive() || $user->status === Statuses::USER_PENDING_ACTIVATION, 404);
+        $version = $this->validatedVersion($request);
 
         try {
-            $status = Password::broker('users')->sendResetLink(['email' => $user->email]);
-        } catch (Throwable) {
-            return ApiResponse::error('Unable to send password reset instructions.', [
-                'email' => ['Password reset email could not be delivered.'],
-            ], 422);
+            $user = $this->sendAuditedLink($request, $user, $version, 'agency_admin_user.password_reset_sent', activeOnly: true);
+        } catch (ValidationException $exception) {
+            return ApiResponse::error('Unable to send password reset instructions.', $exception->errors(), 422);
         }
-
-        if ($status !== Password::RESET_LINK_SENT) {
-            return ApiResponse::error('Unable to send password reset instructions.', [
-                'email' => [__($status)],
-            ], 422);
-        }
-
-        AuditLogger::record($request, 'agency_admin_user.password_reset_sent', $user);
 
         return ApiResponse::success('Password reset instructions sent.', [
             'id' => $user->id,
@@ -269,13 +265,43 @@ class AdminAgencyAdminUserController extends Controller
         ]);
     }
 
+    private function sendAuditedLink(Request $request, User $user, string $version, string $event, bool $activeOnly = false): User
+    {
+        return DB::transaction(function () use ($request, $user, $version, $event, $activeOnly): User {
+            $locked = User::query()->lockForUpdate()->findOrFail($user->id);
+            $this->abortUnlessAgencyAdmin($locked);
+            $this->ensureCurrentVersion($locked, $version);
+            abort_if($activeOnly && ! $locked->isActive() && $locked->status !== Statuses::USER_PENDING_ACTIVATION, 404);
+
+            // Require the audit insert before delivering a credential link.
+            app(RequiredAuditWriter::class)->record($request, $event, $locked);
+
+            try {
+                $status = Password::broker('users')->sendResetLink(['email' => $locked->email]);
+            } catch (Throwable $exception) {
+                report($exception);
+                throw ValidationException::withMessages([
+                    'email' => [$activeOnly ? 'Password reset email could not be delivered.' : 'Invitation email could not be delivered.'],
+                ]);
+            }
+
+            if ($status !== Password::RESET_LINK_SENT) {
+                throw ValidationException::withMessages(['email' => [__($status)]]);
+            }
+
+            return $locked;
+        });
+    }
+
     public function destroy(Request $request, User $user): JsonResponse
     {
         $this->abortUnlessAgencyAdmin($user);
+        $version = $this->validatedVersion($request);
 
-        $user = DB::transaction(function () use ($request, $user): User {
+        $user = DB::transaction(function () use ($request, $user, $version): User {
             $user = User::query()->lockForUpdate()->findOrFail($user->id);
             $this->abortUnlessAgencyAdmin($user);
+            $this->ensureCurrentVersion($user, $version);
             $oldValues = $user->only(['agency_id', 'name', 'email', 'role', 'status']);
             $role = Role::query()->where('slug', 'agency_admin')->first();
 
@@ -293,7 +319,7 @@ class AdminAgencyAdminUserController extends Controller
             ]);
             app(PrivilegedCredentialSessions::class)->revoke($user);
 
-            AuditLogger::record(
+            app(RequiredAuditWriter::class)->record(
                 $request,
                 'agency_admin_user.removed',
                 $user,
@@ -313,10 +339,21 @@ class AdminAgencyAdminUserController extends Controller
     private function updateStatus(Request $request, User $user, string $status): JsonResponse
     {
         $this->abortUnlessAgencyAdmin($user);
+        $version = $this->validatedVersion($request);
 
-        $user = DB::transaction(function () use ($request, $status, $user): User {
+        $user = DB::transaction(function () use ($request, $status, $user, $version): User {
+            $activating = $status === Statuses::USER_ACTIVE;
+            $agency = $activating && $user->agency_id
+                ? $user->agency()->whereNull('archived_at')->where('status', 'active')->lockForUpdate()->first()
+                : null;
             $user = User::query()->lockForUpdate()->findOrFail($user->id);
             $this->abortUnlessAgencyAdmin($user);
+            $this->ensureCurrentVersion($user, $version);
+            if ($activating && (! $agency || (int) $agency->id !== (int) $user->agency_id)) {
+                throw ValidationException::withMessages([
+                    'agency_id' => ['Assign this account to an active agency before activating it.'],
+                ]);
+            }
             $oldValues = $user->only(['status', 'deactivation_requested_at']);
             $user->forceFill([
                 'status' => $status === Statuses::USER_ACTIVE && $user->status === Statuses::USER_PENDING_ACTIVATION
@@ -330,7 +367,7 @@ class AdminAgencyAdminUserController extends Controller
                 $user->save();
             }
 
-            AuditLogger::record(
+            app(RequiredAuditWriter::class)->record(
                 $request,
                 'agency_admin_user.status_updated',
                 $user,
@@ -343,7 +380,21 @@ class AdminAgencyAdminUserController extends Controller
 
         return ApiResponse::success(
             'Agency admin user status updated.',
-            (new UserResource($user->load(['agency', 'roles'])))->resolve($request),
+            (new AgencyAdminUserResource($user->load(['agency', 'roles'])))->resolve($request),
+        );
+    }
+
+    private function validatedVersion(Request $request): string
+    {
+        return $request->validate(['edit_version' => ['required', 'string', 'size:64']])['edit_version'];
+    }
+
+    private function ensureCurrentVersion(User $user, string $version): void
+    {
+        abort_unless(
+            hash_equals($user->agencyAdminEditVersion(), $version),
+            409,
+            'This account changed. Close and reopen the dialog to review the latest information.',
         );
     }
 
@@ -371,6 +422,14 @@ class AdminAgencyAdminUserController extends Controller
 
     private function abortUnlessAgencyAdmin(User $user): void
     {
-        abort_unless($user->isAgencyAdmin() && $user->archived_at === null, 404);
+        abort_unless($this->manageableUsers()->whereKey($user->id)->exists(), 404);
+    }
+
+    private function manageableUsers(): Builder
+    {
+        return User::query()
+            ->whereNull('archived_at')
+            ->whereHas('roles', fn (Builder $roles) => $roles->where('is_active', true)->where('slug', 'agency_admin'))
+            ->whereDoesntHave('roles', fn (Builder $roles) => $roles->where('is_active', true)->where('slug', '!=', 'agency_admin'));
     }
 }

@@ -11,6 +11,7 @@ use App\Services\ResearchModerationTransitionService;
 use Database\Seeders\PermissionSeeder;
 use Database\Seeders\RoleSeeder;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Symfony\Component\Process\Process;
 use Tests\TestCase;
@@ -129,6 +130,23 @@ test('conflicting moderation decisions cannot both commit on mysql', function ()
         'submitted_at' => now(),
     ]);
     $trigger = 'research_moderation_concurrency_delay';
+    $pdfPath = 'testing/moderation-concurrency-'.Str::uuid().'.pdf';
+    $pdf = testPdfContent(256);
+    Storage::disk('local')->put($pdfPath, $pdf);
+    $research->files()->create([
+        'agency_id' => $agency->id,
+        'uploaded_by' => $agencyAdmin->id,
+        'original_name' => 'main.pdf',
+        'stored_name' => basename($pdfPath),
+        'disk' => 'local',
+        'path' => $pdfPath,
+        'mime_type' => 'application/pdf',
+        'extension' => 'pdf',
+        'size_bytes' => strlen($pdf),
+        'checksum' => hash('sha256', $pdf),
+        'file_type' => 'research_document',
+        'status' => 'active',
+    ]);
     $directory = sys_get_temp_dir().DIRECTORY_SEPARATOR.'rikms-moderation-'.Str::uuid();
     mkdir($directory, 0700, true);
     $goPath = $directory.DIRECTORY_SEPARATOR.'go';
@@ -136,6 +154,7 @@ test('conflicting moderation decisions cannot both commit on mysql', function ()
 
     try {
         DB::unprepared("DROP TRIGGER IF EXISTS {$trigger}");
+        Storage::disk('local')->delete($pdfPath);
         DB::unprepared("CREATE TRIGGER {$trigger} BEFORE UPDATE ON research FOR EACH ROW DO SLEEP(1)");
 
         foreach ([ResearchModerationTransitionService::APPROVE, ResearchModerationTransitionService::REJECT] as $index => $action) {

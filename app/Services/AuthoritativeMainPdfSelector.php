@@ -18,12 +18,22 @@ class AuthoritativeMainPdfSelector
      */
     public function select(Research $research, ?int $expectedAgencyId = null, bool $lock = false): ResearchFile
     {
+        return $this->resolve($research, $expectedAgencyId, $lock, historical: false);
+    }
+
+    public function selectForReview(Research $research): ResearchFile
+    {
+        return $this->resolve($research, null, false, historical: true);
+    }
+
+    private function resolve(Research $research, ?int $expectedAgencyId, bool $lock, bool $historical): ResearchFile
+    {
         if ($research->trashed()
             || $research->agency_id === null
             || ($expectedAgencyId !== null && (int) $research->agency_id !== $expectedAgencyId)
-            || $research->archived_at !== null
-            || $research->status === 'archived'
-            || $research->superseded_by_id !== null
+            || (! $historical && ($research->archived_at !== null
+                || $research->status === 'archived'
+                || $research->superseded_by_id !== null))
         ) {
             throw new AuthoritativeMainPdfException(
                 'STALE_RESEARCH_VERSION',

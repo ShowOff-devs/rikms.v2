@@ -22,6 +22,8 @@ class PublishResearchRequest extends FormRequest
     {
         return [
             'notes' => ['nullable', 'string', 'max:2000'],
+            'reviewed_pdf_id' => ['nullable', 'required_with:reviewed_pdf_checksum', 'integer', 'min:1'],
+            'reviewed_pdf_checksum' => ['nullable', 'required_with:reviewed_pdf_id', 'string', 'size:64', 'regex:/\A[a-fA-F0-9]+\z/'],
         ];
     }
 }

@@ -63,7 +63,7 @@ function createPhase8Agency(string $slug = 'phase8-agency'): Agency
     return Agency::query()->create([
         'slug' => $slug,
         'name' => str($slug)->replace('-', ' ')->title()->toString(),
-        'short_name' => str($slug)->upper()->limit(12, '')->toString(),
+        'short_name' => str($slug)->upper()->toString(),
         'type' => 'Government Agency',
         'status' => 'active',
     ]);
@@ -402,6 +402,7 @@ test('agency admin user management APIs use relational users instead of mock rec
 
     $this->actingAs($superAdmin)
         ->patchJson("/api/admin/agency-admin-users/{$createdId}", [
+            'edit_version' => $createdUser->agencyAdminEditVersion(),
             'full_name' => 'Updated Database Admin',
             'email' => 'updated-database-admin@example.test',
             'agency_id' => $agency->id,
@@ -412,17 +413,17 @@ test('agency admin user management APIs use relational users instead of mock rec
         ->assertJsonPath('data.status', 'inactive');
 
     $this->actingAs($superAdmin)
-        ->postJson("/api/admin/agency-admin-users/{$createdId}/activate")
+        ->postJson("/api/admin/agency-admin-users/{$createdId}/activate", ['edit_version' => $createdUser->fresh()->agencyAdminEditVersion()])
         ->assertOk()
         ->assertJsonPath('data.status', 'active');
 
     $this->actingAs($superAdmin)
-        ->postJson("/api/admin/agency-admin-users/{$createdId}/password-reset")
+        ->postJson("/api/admin/agency-admin-users/{$createdId}/password-reset", ['edit_version' => $createdUser->fresh()->agencyAdminEditVersion()])
         ->assertOk()
         ->assertJsonPath('data.sent_to', 'updated-database-admin@example.test');
 
     $this->actingAs($superAdmin)
-        ->deleteJson("/api/admin/agency-admin-users/{$createdId}")
+        ->deleteJson("/api/admin/agency-admin-users/{$createdId}", ['edit_version' => $createdUser->fresh()->agencyAdminEditVersion()])
         ->assertOk();
 
     $removedUser = User::query()->findOrFail($createdId);
@@ -506,6 +507,7 @@ test('agency admin users reject inactive or archived agency assignments and expo
 
     $this->actingAs($superAdmin)
         ->patchJson("/api/admin/agency-admin-users/{$existingAdmin->id}", [
+            'edit_version' => $existingAdmin->agencyAdminEditVersion(),
             'full_name' => 'Should Not Change',
             'email' => 'should-not-change@example.test',
             'agency_id' => $inactiveAgency->id,
@@ -528,6 +530,115 @@ test('agency admin users reject inactive or archived agency assignments and expo
         ->assertJsonPath('meta.summary.inactive_users', 1);
 });
 
+test('agency admin users only lists accounts with a sole active agency role', function () {
+    $agency = createPhase8Agency();
+    $superAdmin = createPhase8User('super_admin');
+    $role = createPhase8Role('agency_admin');
+    $superAdmin->roles()->attach($role->id);
+    $legacyOnly = User::factory()->create(['agency_id' => $agency->id, 'role' => 'agency_admin']);
+    $legacyOnly->roles()->detach();
+    $pending = createPhase8User('agency_admin', $agency);
+    $pending->update(['status' => 'pending_activation']);
+
+    $this->actingAs($superAdmin)->getJson('/api/admin/agency-admin-users')
+        ->assertOk()->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.id', $pending->id)
+        ->assertJsonPath('meta.summary.pending_activation_users', 1);
+    $this->getJson("/api/admin/agency-admin-users/{$legacyOnly->id}")->assertNotFound();
+    $this->getJson("/api/admin/agency-admin-users/{$superAdmin->id}")->assertNotFound();
+    $role->update(['is_active' => false]);
+    $this->getJson('/api/admin/agency-admin-users')->assertOk()->assertJsonCount(0, 'data');
+});
+
+test('agency admin user edits reject a stale version after a status change', function () {
+    $agency = createPhase8Agency();
+    $target = createPhase8User('agency_admin', $agency);
+    $this->actingAs(createPhase8User('super_admin'));
+    $url = "/api/admin/agency-admin-users/{$target->id}";
+    $version = $this->getJson($url)->assertOk()->json('data.edit_version');
+    $this->postJson($url.'/deactivate', ['edit_version' => $version])->assertOk();
+
+    $this->patchJson($url, [
+        'edit_version' => $version,
+        'full_name' => 'Stale edit',
+        'email' => $target->email,
+        'agency_id' => $agency->id,
+        'status' => 'active',
+    ])->assertConflict();
+
+    expect($target->fresh()->status)->toBe('inactive');
+});
+
+test('agency admin user changes roll back when required audit fails', function () {
+    $target = createPhase8User('agency_admin', createPhase8Agency());
+    $this->mock(RequiredAuditWriter::class, function ($audit): void {
+        $audit->shouldReceive('record')->once()->andThrow(new RuntimeException('Audit unavailable'));
+    });
+
+    $this->actingAs(createPhase8User('super_admin'))
+        ->postJson("/api/admin/agency-admin-users/{$target->id}/deactivate", ['edit_version' => $target->agencyAdminEditVersion()])
+        ->assertServerError();
+
+    expect($target->fresh()->status)->toBe('active')
+        ->and($target->fresh()->credential_session_version)->toBe($target->credential_session_version);
+});
+
+test('agency admin confirmation actions reject stale accounts', function () {
+    Notification::fake();
+    $target = createPhase8User('agency_admin', createPhase8Agency());
+    $this->actingAs(createPhase8User('super_admin'));
+    $url = "/api/admin/agency-admin-users/{$target->id}";
+    $version = $this->getJson($url)->assertOk()->json('data.edit_version');
+    $target->update(['email' => 'updated-confirmation@example.test']);
+    $payload = ['edit_version' => $version];
+
+    foreach (['activate', 'deactivate', 'password-reset'] as $action) {
+        $this->postJson("$url/$action", $payload)->assertConflict();
+    }
+    $this->deleteJson($url, $payload)->assertConflict();
+    $this->deleteJson($url)->assertUnprocessable()->assertJsonValidationErrors('edit_version');
+
+    Notification::assertNothingSent();
+    expect($target->fresh()->status)->toBe('active')
+        ->and($target->fresh()->archived_at)->toBeNull();
+});
+
+test('agency admin activation requires an active agency and inactive creations cannot send invites', function () {
+    Notification::fake();
+    $agency = createPhase8Agency();
+    $inactiveAgency = createPhase8Agency('inactive-for-activation');
+    $inactiveAgency->update(['status' => 'inactive']);
+    $archivedAgency = createPhase8Agency('archived-for-activation');
+    $archivedAgency->update(['archived_at' => now()]);
+    $this->actingAs(createPhase8User('super_admin'));
+
+    foreach ([null, $inactiveAgency, $archivedAgency, $agency] as $assignment) {
+        $target = createPhase8User('agency_admin', $assignment);
+        $target->update(['status' => 'inactive']);
+        $response = $this->postJson("/api/admin/agency-admin-users/{$target->id}/activate", [
+            'edit_version' => $target->agencyAdminEditVersion(),
+        ]);
+
+        if ($assignment === $agency) {
+            $response->assertOk()->assertJsonPath('data.status', 'active');
+        } else {
+            $response->assertUnprocessable()->assertJsonValidationErrors('agency_id');
+            expect($target->fresh()->status)->toBe('inactive');
+        }
+    }
+
+    $this->postJson('/api/admin/agency-admin-users', [
+        'full_name' => 'Inactive Invite',
+        'email' => 'inactive-invite@example.test',
+        'agency_id' => $agency->id,
+        'status' => 'inactive',
+        'send_invite' => true,
+    ])->assertUnprocessable()->assertJsonValidationErrors('send_invite');
+
+    $this->assertDatabaseMissing('users', ['email' => 'inactive-invite@example.test']);
+    Notification::assertNothingSent();
+});
+
 test('admin can send agency admin password reset instructions and audit the send', function () {
     Notification::fake();
 
@@ -536,7 +647,7 @@ test('admin can send agency admin password reset instructions and audit the send
     $agencyAdmin = createPhase8User('agency_admin', $agency);
 
     $this->actingAs($superAdmin)
-        ->postJson("/api/admin/agency-admin-users/{$agencyAdmin->id}/password-reset")
+        ->postJson("/api/admin/agency-admin-users/{$agencyAdmin->id}/password-reset", ['edit_version' => $agencyAdmin->agencyAdminEditVersion()])
         ->assertOk()
         ->assertJsonPath('data.id', $agencyAdmin->id)
         ->assertJsonPath('data.sent_to', $agencyAdmin->email)
@@ -548,6 +659,21 @@ test('admin can send agency admin password reset instructions and audit the send
         ->where('event', 'agency_admin_user.password_reset_sent')
         ->where('user_id', $superAdmin->id)
         ->exists())->toBeTrue();
+});
+
+test('agency admin password reset requires audit before issuing a link', function () {
+    Notification::fake();
+    $target = createPhase8User('agency_admin', createPhase8Agency());
+    $this->mock(RequiredAuditWriter::class, function ($audit): void {
+        $audit->shouldReceive('record')->once()->andThrow(new RuntimeException('Audit unavailable'));
+    });
+
+    $this->actingAs(createPhase8User('super_admin'))
+        ->postJson("/api/admin/agency-admin-users/{$target->id}/password-reset", ['edit_version' => $target->agencyAdminEditVersion()])
+        ->assertServerError();
+
+    Notification::assertNothingSent();
+    $this->assertDatabaseMissing('password_reset_tokens', ['email' => $target->email]);
 });
 
 test('admin password reset rejects non active agency admin targets without audit', function () {
@@ -567,7 +693,7 @@ test('admin password reset rejects non active agency admin targets without audit
         ->assertNotFound();
 
     $this->actingAs($superAdmin)
-        ->postJson("/api/admin/agency-admin-users/{$inactiveAgencyAdmin->id}/password-reset")
+        ->postJson("/api/admin/agency-admin-users/{$inactiveAgencyAdmin->id}/password-reset", ['edit_version' => $inactiveAgencyAdmin->agencyAdminEditVersion()])
         ->assertNotFound();
 
     $this->actingAs($superAdmin)
@@ -668,7 +794,7 @@ test('an invite-only second agency admin can recover failed delivery, activate a
         ->assertJsonPath('data.0.agency.usable_agency_admins_count', 1);
     $this->travel(2)->minutes();
     Notification::fake();
-    $this->postJson("/api/admin/agency-admin-users/{$id}/password-reset")->assertOk();
+    $this->postJson("/api/admin/agency-admin-users/{$id}/password-reset", ['edit_version' => User::findOrFail($id)->agencyAdminEditVersion()])->assertOk();
     $backup = User::findOrFail($id);
     $token = Notification::sent($backup, ResetPassword::class)->sole()->token;
 
@@ -701,6 +827,7 @@ test('agency admin email edits clear verification and agency transfers invalidat
     $superAdmin = createPhase8User('super_admin');
     $target = createPhase8User('agency_admin', $oldAgency);
     $payload = [
+        'edit_version' => $target->agencyAdminEditVersion(),
         'full_name' => $target->name,
         'email' => $target->email,
         'agency_id' => $newAgency->id,
@@ -719,6 +846,7 @@ test('agency admin email edits clear verification and agency transfers invalidat
 
     Password::broker('users')->createToken($target);
     $payload['email'] = 'changed-agency-admin@example.test';
+    $payload['edit_version'] = $target->fresh()->agencyAdminEditVersion();
     $this->actingAs($superAdmin)->patchJson("/api/admin/agency-admin-users/{$target->id}", $payload)
         ->assertOk()->assertJsonPath('data.email_verified_at', null);
     $this->assertDatabaseMissing('password_reset_tokens', ['email' => $target->email]);
@@ -733,11 +861,11 @@ test('admin initiated agency password resets are rate limited and logged', funct
 
     foreach (range(1, 6) as $_) {
         $target = createPhase8User('agency_admin', $agency);
-        $this->postJson("/api/admin/agency-admin-users/{$target->id}/password-reset")->assertOk();
+        $this->postJson("/api/admin/agency-admin-users/{$target->id}/password-reset", ['edit_version' => $target->agencyAdminEditVersion()])->assertOk();
     }
 
     $target = createPhase8User('agency_admin', $agency);
-    $this->postJson("/api/admin/agency-admin-users/{$target->id}/password-reset")
+    $this->postJson("/api/admin/agency-admin-users/{$target->id}/password-reset", ['edit_version' => $target->agencyAdminEditVersion()])
         ->assertTooManyRequests()->assertHeader('Retry-After');
     Notification::assertNotSentTo($target, ResetPassword::class);
     $this->assertDatabaseHas('security_events', [
@@ -804,12 +932,13 @@ test('agency management create update status and archive write relational agenci
         ->assertJsonPath('data.status', 'active');
 
     $this->actingAs($superAdmin)
-        ->postJson("/api/admin/agencies/{$createdId}/archive")
+        ->postJson("/api/admin/agencies/{$createdId}/archive", ['reason' => 'Agency was reorganized.'])
         ->assertOk();
 
     $agency = Agency::query()->findOrFail($createdId);
 
     expect($agency->archived_at)->not->toBeNull()
+        ->and($agency->archive_reason)->toBe('Agency was reorganized.')
         ->and($agencyAdmin->fresh()->agency_id)->toBeNull()
         ->and(AuditLog::query()->where('event', 'agency.archived')->exists())->toBeTrue();
 
@@ -828,6 +957,87 @@ test('agency management create update status and archive write relational agenci
         ->assertCreated()
         ->assertJsonPath('data.name', 'Relational Agency Management Office Updated')
         ->assertJsonPath('data.short_name', 'RAMOU');
+
+    $this->postJson("/api/admin/agencies/{$createdId}/restore")->assertConflict();
+    expect($agency->fresh()->archived_at)->not->toBeNull();
+    $this->assertDatabaseMissing('audit_logs', ['event' => 'admin.agency.restored', 'agency_id' => $createdId]);
+
+    $this->getJson('/api/admin/dashboard')
+        ->assertJsonPath('data.metrics.total_agencies', 1)
+        ->assertJsonPath('data.metrics.inactive_agencies', 0);
+});
+
+test('only agency managers can list eligible unassigned administrators', function () {
+    $viewer = createPhase8User('agency_directory_viewer');
+    $role = createPhase8Role('agency_directory_viewer');
+    $grant = function (string $slug) use ($role): void {
+        $permission = Permission::query()->firstOrCreate(['slug' => $slug], [
+            'name' => $slug, 'display_name' => $slug, 'module' => 'agencies',
+        ]);
+        $role->permissions()->attach($permission);
+    };
+    $grant('agencies.view');
+
+    $available = createPhase8User('agency_admin');
+    $agency = createPhase8Agency();
+    createPhase8User('agency_admin', $agency);
+    createPhase8User('agency_admin')->update(['status' => 'inactive']);
+    createPhase8User('researcher');
+
+    $this->actingAs($viewer)->getJson('/api/admin/agencies')->assertOk();
+    $this->getJson('/api/admin/agencies/admin-options')->assertForbidden();
+
+    $grant('agencies.manage');
+    $this->actingAs($viewer->fresh())->getJson('/api/admin/agency-admin-users')->assertForbidden();
+    $this->getJson('/api/admin/agencies/admin-options')->assertOk()->assertExactJson([
+        'message' => 'Available agency administrators retrieved.',
+        'data' => [['id' => $available->id, 'name' => $available->name, 'email' => $available->email]],
+        'meta' => [],
+    ]);
+});
+
+test('an edit opened before deactivation cannot overwrite the current agency status', function () {
+    $this->freezeTime();
+    $agency = createPhase8Agency();
+    $this->actingAs(createPhase8User('super_admin'));
+
+    $version = $this->getJson('/api/admin/agencies')->assertOk()->json('data.0.edit_version');
+    expect($version)->toBeString()->toHaveLength(64);
+
+    $this->postJson("/api/admin/agencies/{$agency->id}/deactivate")->assertOk();
+    $payload = [
+        'edit_version' => $version,
+        'name' => 'New agency name',
+        'short_name' => $agency->short_name,
+        'type' => 'government-agency',
+        'status' => 'active',
+    ];
+    $this->patchJson("/api/admin/agencies/{$agency->id}", $payload)->assertConflict();
+    $this->assertDatabaseHas('agencies', ['id' => $agency->id, 'name' => $agency->name, 'status' => 'inactive']);
+    $this->assertDatabaseMissing('audit_logs', ['event' => 'agency.updated', 'agency_id' => $agency->id]);
+
+    $latest = $this->getJson("/api/admin/agencies/{$agency->id}")->assertOk()->json('data');
+    $payload['edit_version'] = $latest['edit_version'];
+    $payload['status'] = $latest['status'];
+    $this->patchJson("/api/admin/agencies/{$agency->id}", $payload)
+        ->assertOk()->assertJsonPath('data.name', 'New agency name')->assertJsonPath('data.status', 'inactive');
+});
+
+test('unknown agency types fail validation on create and update', function () {
+    $agency = createPhase8Agency();
+    $payload = [
+        'name' => $agency->name,
+        'short_name' => $agency->short_name,
+        'type' => 'goverment-agency',
+        'status' => 'active',
+    ];
+
+    $this->actingAs(createPhase8User('super_admin'))
+        ->postJson('/api/admin/agencies', array_replace($payload, ['name' => 'New agency', 'short_name' => 'NEW']))
+        ->assertUnprocessable()->assertJsonValidationErrors('type');
+    $this->patchJson("/api/admin/agencies/{$agency->id}", $payload)
+        ->assertUnprocessable()->assertJsonValidationErrors('type');
+    expect($agency->fresh()->type)->toBe('Government Agency');
 });
 
 test('agency management rejects ineligible admins without partial agency writes', function () {

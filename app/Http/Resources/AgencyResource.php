@@ -33,6 +33,10 @@ class AgencyResource extends JsonResource
             'archived_at' => $this->archived_at?->toISOString(),
             'created_at' => $this->created_at?->toISOString(),
             'updated_at' => $this->updated_at?->toISOString(),
+            'edit_version' => $this->when(
+                $request->routeIs('api.admin.agencies.*'),
+                fn () => $this->resource->editVersion(),
+            ),
         ];
     }
 }

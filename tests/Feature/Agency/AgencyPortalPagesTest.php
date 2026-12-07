@@ -6,10 +6,11 @@ use Inertia\Testing\AssertableInertia as Assert;
 
 function createAgencyPortalUser(string $role = 'agency_admin'): User
 {
+    $suffix = str()->random(8);
     $agency = Agency::create([
-        'slug' => 'agency-portal-'.str()->random(8),
-        'name' => 'Agency Portal Test Agency',
-        'short_name' => 'APT',
+        'slug' => 'agency-portal-'.$suffix,
+        'name' => 'Agency Portal Test Agency '.$suffix,
+        'short_name' => 'APT-'.$suffix,
         'type' => 'Government Agency',
         'status' => 'active',
     ]);

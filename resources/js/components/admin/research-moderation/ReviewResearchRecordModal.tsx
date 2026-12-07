@@ -1,50 +1,30 @@
-import {
-    Archive,
-    CheckCircle2,
-    Flag,
-    Loader2,
-    Send,
-    SearchCheck,
-    Undo2,
-} from 'lucide-react';
-import { useState } from 'react';
+import { usePage } from '@inertiajs/react';
+import { useCallback, useRef, useState } from 'react';
+import { Button } from '@/components/ui/button';
 import {
     Dialog,
     DialogContent,
     DialogDescription,
-    DialogFooter,
     DialogHeader,
     DialogTitle,
 } from '@/components/ui/dialog';
-import {
-    moderationIssueTypeLabels,
-    moderationStatusLabels,
-    moderatorSelectableIssueTypes,
-} from '@/data/research-moderation-options';
+import { moderationIssueTypeLabels } from '@/data/research-moderation-options';
 import { getAllowedResearchModerationActions } from '@/lib/admin/research-moderation-actions';
 import type {
+    DuplicatePublicationBlock,
     FlaggedResearchRecord,
-    ModerationIssueType,
+    ModerationActionPayload,
 } from '@/types/research-moderation';
-
-type ReviewAction =
-    | 'approved'
-    | 'published'
-    | 'approved-published'
-    | 'flagged'
-    | 'returned'
-    | 'archived';
+import { ModerationDecisionPanel } from './ModerationDecisionPanel';
+import type { SaveModerationDecision } from './ModerationDecisionPanel';
+import { ModerationEvidence } from './ModerationEvidence';
 
 type ReviewResearchRecordModalProps = {
     record: FlaggedResearchRecord | null;
     open: boolean;
     isSaving: boolean;
     onOpenChange: (open: boolean) => void;
-    onSave: (
-        action: ReviewAction,
-        note: string,
-        issueType?: ModerationIssueType,
-    ) => Promise<void>;
+    onSave: SaveModerationDecision;
 };
 
 export function ReviewResearchRecordModal({
@@ -54,305 +34,146 @@ export function ReviewResearchRecordModal({
     onOpenChange,
     onSave,
 }: ReviewResearchRecordModalProps) {
-    const [note, setNote] = useState('');
-    const [issueType, setIssueType] = useState<ModerationIssueType | null>(
-        null,
+    const { auth } = usePage().props;
+    const [activePane, setActivePane] = useState<'evidence' | 'decision'>(
+        'evidence',
     );
-    const [error, setError] = useState<string | null>(null);
+    const [documentOpened, setDocumentOpened] =
+        useState<ModerationActionPayload['reviewedPdf']>();
+    const [publicationBlock, setPublicationBlock] =
+        useState<DuplicatePublicationBlock>(null);
+    const evidencePane = useRef<HTMLDivElement>(null);
+    const markDocumentOpened = useCallback(
+        (file: ModerationActionPayload['reviewedPdf']) =>
+            setDocumentOpened(file),
+        [],
+    );
 
     if (!record) {
         return null;
     }
 
-    const handleOpenChange = (nextOpen: boolean) => {
-        if (!nextOpen) {
-            setNote('');
-            setIssueType(null);
-            setError(null);
-        }
+    const permissions = auth.adminPermissions ?? [];
+    const canModerate =
+        permissions.includes('*') ||
+        permissions.includes('research_moderation.manage');
+    const allowed = getAllowedResearchModerationActions(record);
 
-        onOpenChange(nextOpen);
-    };
-
-    const handleSave = async (action: ReviewAction) => {
-        const trimmedNote = note.trim();
-        const minimumRationaleLength =
-            action === 'flagged' &&
-            (effectiveIssueType === 'policy_noncompliance' ||
-                effectiveIssueType === 'incomplete_metadata')
-                ? 20
-                : 10;
-
-        if (
-            (action === 'archived' || action === 'flagged') &&
-            trimmedNote.length < minimumRationaleLength
-        ) {
-            setError(
-                action === 'flagged' &&
-                    effectiveIssueType === 'policy_noncompliance'
-                    ? 'Identify the applicable policy provision or provide a specific policy noncompliance explanation.'
-                    : action === 'flagged' &&
-                        effectiveIssueType === 'incomplete_metadata'
-                      ? 'List the missing or invalid metadata fields in the revision instructions.'
-                      : `${action === 'archived' ? 'Archive rationale' : 'Revision instructions'} must be at least 10 characters.`,
-            );
-
-            return;
-        }
-
-        setError(null);
-
-        await onSave(
-            action,
-            trimmedNote,
-            action === 'flagged' ? effectiveIssueType : undefined,
-        );
-    };
-
-    const allowedActions = getAllowedResearchModerationActions(record);
-    const effectiveIssueType =
-        issueType ??
-        (moderatorSelectableIssueTypes.includes(record.issueType)
-            ? record.issueType
-            : 'other_manual_review');
+    function showDocumentEvidence() {
+        setActivePane('evidence');
+        requestAnimationFrame(() => {
+            evidencePane.current?.focus();
+            evidencePane.current?.scrollTo({ top: 0 });
+        });
+    }
 
     return (
-        <Dialog open={open} onOpenChange={handleOpenChange}>
-            <DialogContent className="rounded-[14px] border-[#e5e7eb] bg-white sm:max-w-[760px]">
-                <DialogHeader>
-                    <DialogTitle className="flex items-center gap-2 text-xl text-[#111827]">
-                        <SearchCheck
-                            className="size-5 text-[#1e3a8a]"
-                            aria-hidden="true"
-                        />
-                        Review Research Record
-                    </DialogTitle>
-                    <DialogDescription className="text-[#6a7282]">
-                        Add moderation notes and select the appropriate
-                        governance action.
-                    </DialogDescription>
-                </DialogHeader>
-
-                <div className="max-h-[68vh] overflow-y-auto pr-1">
-                    <div className="grid gap-4 lg:grid-cols-[1fr_280px]">
-                        <section className="rounded-[12px] border border-[#e5e7eb] bg-[#f9fafb] p-4">
-                            <p className="text-base leading-6 font-bold text-[#1e2939]">
-                                {record.title}
-                            </p>
-                            <p className="mt-2 text-sm leading-6 text-[#4a5565]">
-                                {record.issueDescription}
-                            </p>
-                            <div className="mt-4 rounded-[10px] border border-[#ffedd4] bg-white p-3">
-                                <p className="text-xs font-semibold text-[#9f2d00]">
-                                    Recommended action
-                                </p>
-                                <p className="mt-1 text-sm leading-5 text-[#4a5565]">
-                                    {record.recommendedAction}
-                                </p>
-                            </div>
-                        </section>
-
-                        <dl className="grid gap-3 rounded-[12px] border border-[#e5e7eb] bg-white p-4 text-sm">
-                            <div>
-                                <dt className="text-xs font-semibold text-[#99a1af]">
-                                    Agency
-                                </dt>
-                                <dd className="mt-1 font-medium text-[#1e2939]">
-                                    {record.agency}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs font-semibold text-[#99a1af]">
-                                    Uploaded By
-                                </dt>
-                                <dd className="mt-1 font-medium text-[#1e2939]">
-                                    {record.uploadedBy}
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs font-semibold text-[#99a1af]">
-                                    Concern Type
-                                </dt>
-                                <dd className="mt-1 font-medium text-[#1e2939]">
-                                    {
-                                        moderationIssueTypeLabels[
-                                            record.issueType
-                                        ]
-                                    }
-                                </dd>
-                            </div>
-                            <div>
-                                <dt className="text-xs font-semibold text-[#99a1af]">
-                                    Status
-                                </dt>
-                                <dd className="mt-1 font-medium text-[#1e2939]">
-                                    {moderationStatusLabels[record.status]}
-                                </dd>
-                            </div>
-                        </dl>
-                    </div>
-
-                    <div className="mt-4">
-                        <label
-                            htmlFor="review-issue-type"
-                            className="text-sm font-semibold text-[#1e2939]"
-                        >
-                            Reason if flagged for review
-                        </label>
-                        <select
-                            id="review-issue-type"
-                            value={effectiveIssueType}
-                            onChange={(event) =>
-                                setIssueType(
-                                    event.target.value as ModerationIssueType,
-                                )
+        <Dialog open={open} onOpenChange={onOpenChange}>
+            <DialogContent
+                busy={isSaving}
+                className="h-[calc(100dvh-1.5rem)] max-w-[calc(100%-1.5rem)] grid-rows-[auto_minmax(0,1fr)] gap-0 overflow-hidden p-0 sm:h-[min(92dvh,900px)] sm:max-w-[1280px]"
+            >
+                <div className="border-b border-slate-200">
+                    <DialogHeader className="px-5 pt-4 pr-12 pb-3 text-left">
+                        <DialogTitle className="text-base font-semibold text-slate-900">
+                            Review Research Record
+                        </DialogTitle>
+                        <DialogDescription className="line-clamp-2 break-words text-slate-700">
+                            {record.title}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <div
+                        role="group"
+                        aria-label="Review view"
+                        className="flex gap-2 px-5 pb-3 lg:hidden"
+                    >
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant={
+                                activePane === 'evidence'
+                                    ? 'default'
+                                    : 'outline'
                             }
-                            disabled={isSaving}
-                            className="mt-2 h-10 w-full rounded-[10px] border border-[#e5e7eb] bg-white px-3 text-sm text-[#1e2939] outline-none focus:border-[#1e3a8a]/40 focus:ring-2 focus:ring-[#1e3a8a]/10 disabled:opacity-60"
+                            aria-pressed={activePane === 'evidence'}
+                            aria-controls="moderation-evidence-pane"
+                            onClick={() => setActivePane('evidence')}
                         >
-                            {moderatorSelectableIssueTypes.map((value) => (
-                                <option key={value} value={value}>
-                                    {moderationIssueTypeLabels[value]}
-                                </option>
-                            ))}
-                        </select>
-                        {effectiveIssueType === 'policy_noncompliance' ? (
-                            <p className="mt-1 text-xs leading-5 text-[#b91c1c]">
-                                Use only when a documented policy or governance
-                                rule has been breached.
-                            </p>
-                        ) : null}
-                    </div>
-
-                    <div className="mt-4">
-                        <label
-                            htmlFor="moderation-note"
-                            className="text-sm font-semibold text-[#1e2939]"
+                            Evidence
+                        </Button>
+                        <Button
+                            type="button"
+                            size="sm"
+                            variant={
+                                activePane === 'decision'
+                                    ? 'default'
+                                    : 'outline'
+                            }
+                            aria-pressed={activePane === 'decision'}
+                            aria-controls="moderation-decision-pane"
+                            onClick={() => setActivePane('decision')}
                         >
-                            Moderation Notes
-                        </label>
-                        <textarea
-                            id="moderation-note"
-                            value={note}
-                            onChange={(event) => {
-                                setNote(event.target.value);
-                                setError(null);
-                            }}
-                            className="mt-2 min-h-28 w-full resize-y rounded-[12px] border border-[#e5e7eb] bg-white px-3 py-2 text-sm leading-6 text-[#1e2939] transition outline-none placeholder:text-[#99a1af] focus:border-[#1e3a8a]/40 focus:ring-2 focus:ring-[#1e3a8a]/10"
-                            placeholder="Document the decision and give the agency specific, actionable revision instructions."
-                        />
-                        {error ? (
-                            <p className="mt-2 text-xs text-[#dc2626]">
-                                {error}
-                            </p>
-                        ) : null}
+                            Decision
+                        </Button>
                     </div>
                 </div>
 
-                <DialogFooter className="gap-2 sm:justify-between">
-                    <button
-                        type="button"
-                        onClick={() => onOpenChange(false)}
-                        disabled={isSaving}
-                        className="h-10 rounded-[10px] border border-[#e5e7eb] bg-white px-4 text-sm font-medium text-[#4a5565] transition hover:bg-[#f9fafb] disabled:opacity-60"
+                <div className="grid min-h-0 min-w-0 grid-rows-[minmax(0,1fr)] lg:grid-cols-[minmax(0,1fr)_350px] xl:grid-cols-[minmax(0,1fr)_380px]">
+                    <div
+                        id="moderation-evidence-pane"
+                        ref={evidencePane}
+                        tabIndex={0}
+                        role="region"
+                        aria-label="Research evidence"
+                        className={`min-h-0 min-w-0 overflow-y-auto overscroll-contain p-4 sm:p-5 ${activePane === 'evidence' ? 'block' : 'hidden lg:block'}`}
                     >
-                        Cancel
-                    </button>
-                    <div className="flex flex-wrap justify-end gap-2">
-                        {allowedActions.has('approve') ? (
-                            <button
-                                type="button"
-                                onClick={() => handleSave('approved')}
-                                disabled={isSaving}
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-[#008236] px-4 text-sm font-semibold text-white transition hover:bg-[#016630] disabled:cursor-wait disabled:opacity-70"
-                            >
-                                {isSaving ? (
-                                    <Loader2 className="size-4 animate-spin" />
-                                ) : (
-                                    <CheckCircle2 className="size-4" />
-                                )}
-                                Approve Research
-                            </button>
-                        ) : null}
-                        {allowedActions.has('approve_and_publish') ? (
-                            <button
-                                type="button"
-                                onClick={() => handleSave('approved-published')}
-                                disabled={isSaving}
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-[#1e3a8a] px-4 text-sm font-semibold text-white transition hover:bg-[#172554] disabled:cursor-wait disabled:opacity-70"
-                            >
-                                {isSaving ? (
-                                    <Loader2 className="size-4 animate-spin" />
-                                ) : (
-                                    <Send
-                                        className="size-4"
-                                        aria-hidden="true"
-                                    />
-                                )}
-                                Approve & Publish
-                            </button>
-                        ) : null}
-                        {allowedActions.has('publish') ? (
-                            <button
-                                type="button"
-                                onClick={() => handleSave('published')}
-                                disabled={isSaving}
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-[#1e3a8a] px-4 text-sm font-semibold text-white transition hover:bg-[#172554] disabled:cursor-wait disabled:opacity-70"
-                            >
-                                {isSaving ? (
-                                    <Loader2 className="size-4 animate-spin" />
-                                ) : (
-                                    <Send
-                                        className="size-4"
-                                        aria-hidden="true"
-                                    />
-                                )}
-                                Publish Research
-                            </button>
-                        ) : null}
-                        {allowedActions.has('flag_for_review') ? (
-                            <button
-                                type="button"
-                                onClick={() => handleSave('flagged')}
-                                disabled={isSaving}
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] border border-[#ffd6a8] bg-[#fff7ed] px-4 text-sm font-semibold text-[#ca3500] transition hover:bg-[#ffedd4] disabled:cursor-wait disabled:opacity-70"
-                            >
-                                <Flag className="size-4" aria-hidden="true" />
-                                Flag for Review
-                            </button>
-                        ) : null}
-                        {allowedActions.has('keep_flagged') ? (
-                            <p className="self-center text-sm font-medium text-[#ca3500]">
-                                Record remains flagged for review.
+                        <ModerationEvidence
+                            id={record.id}
+                            requiresReview={
+                                canModerate &&
+                                (allowed.has('approve') ||
+                                    allowed.has('publish'))
+                            }
+                            onDocumentOpened={markDocumentOpened}
+                            onPublicationBlock={setPublicationBlock}
+                        />
+                        <section
+                            className="space-y-2 rounded-lg border border-slate-200 bg-white p-4 text-sm text-slate-700"
+                            aria-label="Queue context"
+                        >
+                            <h3 className="font-semibold text-slate-900">
+                                Queue context
+                            </h3>
+                            <p className="text-xs text-slate-600">
+                                {moderationIssueTypeLabels[record.issueType]} ·
+                                Uploaded by {record.uploadedBy}
                             </p>
-                        ) : null}
-                        {allowedActions.has('return_to_draft') ? (
-                            <button
-                                type="button"
-                                onClick={() => handleSave('returned')}
-                                disabled={isSaving}
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] border border-[#dbeafe] bg-[#eff6ff] px-4 text-sm font-semibold text-[#1e3a8a] transition hover:bg-[#dbeafe] disabled:cursor-wait disabled:opacity-70"
-                            >
-                                <Undo2 className="size-4" aria-hidden="true" />
-                                Return to Draft
-                            </button>
-                        ) : null}
-                        {allowedActions.has('archive') ? (
-                            <button
-                                type="button"
-                                onClick={() => handleSave('archived')}
-                                disabled={isSaving}
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] bg-[#dc2626] px-4 text-sm font-semibold text-white transition hover:bg-[#b91c1c] disabled:cursor-wait disabled:opacity-70"
-                            >
-                                <Archive
-                                    className="size-4"
-                                    aria-hidden="true"
-                                />
-                                Archive Research
-                            </button>
-                        ) : null}
+                            {record.issueDescription && (
+                                <p>{record.issueDescription}</p>
+                            )}
+                            {record.recommendedAction && (
+                                <p className="text-xs text-slate-600">
+                                    {record.recommendedAction}
+                                </p>
+                            )}
+                        </section>
                     </div>
-                </DialogFooter>
+
+                    <div
+                        id="moderation-decision-pane"
+                        className={`min-h-0 min-w-0 lg:border-l lg:border-slate-200 ${activePane === 'decision' ? 'flex' : 'hidden lg:flex'}`}
+                    >
+                        <ModerationDecisionPanel
+                            record={record}
+                            canModerate={canModerate}
+                            isSaving={isSaving}
+                            documentOpened={documentOpened}
+                            publicationBlock={publicationBlock}
+                            showEvidence={showDocumentEvidence}
+                            onSave={onSave}
+                        />
+                    </div>
+                </div>
             </DialogContent>
         </Dialog>
     );

@@ -1,3 +1,4 @@
+import { usePage } from '@inertiajs/react';
 import { useEffect, useMemo, useState } from 'react';
 import { AdminDashboardDialog } from '@/components/admin/dashboard/AdminDashboardDialog';
 import { AdminDashboardHeader } from '@/components/admin/dashboard/AdminDashboardHeader';
@@ -24,7 +25,6 @@ import { apiMessage } from '@/lib/api-client';
 import type {
     AdminDashboardMetric,
     ModerationItem,
-    QuickManagementAction,
     ResearchByAgency,
     ResearchUploadByYear,
     SecurityStatus,
@@ -38,7 +38,6 @@ type AdminDashboardState = {
     activityFeed: SystemActivity[];
     moderationItems: ModerationItem[];
     securityStatus: SecurityStatus | null;
-    quickActions: QuickManagementAction[];
     unreadNotificationsCount: number;
 };
 
@@ -49,7 +48,6 @@ const emptyAdminDashboardState: AdminDashboardState = {
     activityFeed: [],
     moderationItems: [],
     securityStatus: null,
-    quickActions: [],
     unreadNotificationsCount: 0,
 };
 
@@ -58,6 +56,12 @@ function matchesSearch(value: string, search: string) {
 }
 
 export function AdminDashboardPage() {
+    const { auth } = usePage().props;
+    const permissions = auth.adminPermissions ?? [];
+    const isSuperAdmin = permissions.includes('*');
+    const canView = (permission: string) =>
+        isSuperAdmin || permissions.includes(permission);
+    const quickActions = getQuickManagementActions(permissions);
     const [dashboard, setDashboard] = useState<AdminDashboardState>(
         emptyAdminDashboardState,
     );
@@ -80,7 +84,6 @@ export function AdminDashboardPage() {
             getSystemActivityFeed(),
             getPendingModerationItems(),
             getSecurityStatus(),
-            getQuickManagementActions(),
             getUnreadNotificationCount(),
         ])
             .then(
@@ -91,7 +94,6 @@ export function AdminDashboardPage() {
                     activityFeed,
                     moderationItems,
                     security,
-                    quickActions,
                     unreadNotificationsCount,
                 ]) => {
                     if (!isCurrent) {
@@ -105,7 +107,6 @@ export function AdminDashboardPage() {
                         activityFeed,
                         moderationItems,
                         securityStatus: security,
-                        quickActions,
                         unreadNotificationsCount,
                     });
                     setError(null);
@@ -208,6 +209,7 @@ export function AdminDashboardPage() {
         >
             <main className="px-4 py-8 lg:px-8">
                 <AdminDashboardHeader
+                    canExport={isSuperAdmin}
                     isExporting={isExporting}
                     onExport={handleExport}
                 />
@@ -253,27 +255,40 @@ export function AdminDashboardPage() {
                     />
                 </section>
 
-                <section className="mt-6 grid gap-6 2xl:grid-cols-[1.1fr_0.9fr]">
-                    <SystemActivityFeed
-                        activities={filteredActivityFeed}
-                        isLoading={isLoading}
-                    />
-                    <PendingModerationPanel
-                        items={filteredModerationItems}
-                        isLoading={isLoading}
-                        onViewDetails={setSelectedModerationItem}
-                    />
-                </section>
+                {(canView('audit_logs.view') ||
+                    canView('research_moderation.view')) && (
+                    <section
+                        className={`mt-6 grid gap-6 ${canView('audit_logs.view') && canView('research_moderation.view') ? '2xl:grid-cols-[1.1fr_0.9fr]' : ''}`}
+                    >
+                        {canView('audit_logs.view') && (
+                            <SystemActivityFeed
+                                activities={filteredActivityFeed}
+                                isLoading={isLoading}
+                            />
+                        )}
+                        {canView('research_moderation.view') && (
+                            <PendingModerationPanel
+                                items={filteredModerationItems}
+                                isLoading={isLoading}
+                                onViewDetails={setSelectedModerationItem}
+                            />
+                        )}
+                    </section>
+                )}
 
                 <section className="mt-6 space-y-6">
-                    <SecurityStatusPanel
-                        status={dashboard.securityStatus}
-                        isLoading={isLoading}
-                    />
-                    <QuickManagementActions
-                        actions={dashboard.quickActions}
-                        isLoading={isLoading}
-                    />
+                    {canView('security.view') && (
+                        <SecurityStatusPanel
+                            status={dashboard.securityStatus}
+                            isLoading={isLoading}
+                        />
+                    )}
+                    {quickActions.length > 0 && (
+                        <QuickManagementActions
+                            actions={quickActions}
+                            isLoading={isLoading}
+                        />
+                    )}
                 </section>
             </main>
 

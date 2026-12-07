@@ -10,6 +10,8 @@ use App\Models\User;
 use App\Services\PrivilegedCredentialSessions;
 use App\Services\RequiredAuditWriter;
 use App\Support\ApiResponse;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -20,12 +22,35 @@ use Illuminate\Validation\ValidationException;
 
 class AdminAgencyManagementController extends Controller
 {
+    private const TYPES = [
+        'government-agency' => 'Government Agency',
+        'higher-education-institution' => 'Higher Education Institution',
+        'research-consortium' => 'Research Consortium',
+        'industry-partner' => 'Industry Partner',
+        'other' => 'Other',
+    ];
+
+    public function adminOptions(): JsonResponse
+    {
+        $options = User::query()
+            ->whereNull('agency_id')
+            ->whereNull('archived_at')
+            ->where('status', 'active')
+            ->whereHas('roles', fn (Builder $roles) => $roles->where('slug', 'agency_admin')->where('is_active', true))
+            ->orderBy('name')
+            ->orderBy('id')
+            ->toBase()
+            ->get(['id', 'name', 'email']);
+
+        return ApiResponse::success('Available agency administrators retrieved.', $options);
+    }
+
     public function store(Request $request): JsonResponse
     {
         $validated = $request->validate([
             'name' => ['required', 'string', 'max:255', $this->uniqueAgencyRule('name')],
             'short_name' => ['required', 'string', 'max:255', $this->uniqueAgencyRule('short_name')],
-            'type' => ['required', 'string', 'max:255'],
+            'type' => ['required', 'string', Rule::in(array_keys(self::TYPES))],
             'description' => ['nullable', 'string'],
             'website' => ['nullable', 'url', 'max:255'],
             'email' => ['nullable', 'email', 'max:255'],
@@ -39,18 +64,19 @@ class AdminAgencyManagementController extends Controller
             : null;
 
         $agency = DB::transaction(function () use ($request, $validated, $admin): Agency {
-            $agency = Agency::query()->create([
+            $agency = new Agency([
                 'slug' => $this->uniqueSlug($validated['short_name'] ?: $validated['name']),
                 'name' => trim($validated['name']),
                 'short_name' => trim($validated['short_name']),
                 'full_name' => trim($validated['name']),
-                'type' => $this->displayType($validated['type']),
+                'type' => self::TYPES[$validated['type']],
                 'description' => $validated['description'] ?? null,
                 'website' => $validated['website'] ?? null,
                 'email' => $validated['email'] ?? null,
                 'address' => $validated['address'] ?? null,
                 'status' => $validated['status'],
             ]);
+            $this->saveAgency($agency);
 
             if ($admin) {
                 $this->assignAdminToAgency($request, $agency, $admin, 'agency_admin_id');
@@ -76,9 +102,10 @@ class AdminAgencyManagementController extends Controller
         abort_if($agency->archived_at !== null, 404);
 
         $validated = $request->validate([
+            'edit_version' => ['sometimes', 'required', 'string', 'size:64'],
             'name' => ['required', 'string', 'max:255', $this->uniqueAgencyRule('name')->ignore($agency->id)],
             'short_name' => ['required', 'string', 'max:255', $this->uniqueAgencyRule('short_name')->ignore($agency->id)],
-            'type' => ['required', 'string', 'max:255'],
+            'type' => ['required', 'string', Rule::in(array_keys(self::TYPES))],
             'description' => ['nullable', 'string'],
             'website' => ['nullable', 'url', 'max:255'],
             'email' => ['nullable', 'email', 'max:255'],
@@ -94,19 +121,25 @@ class AdminAgencyManagementController extends Controller
         $agency = DB::transaction(function () use ($request, $validated, $agency, $admin): Agency {
             $agency = Agency::query()->lockForUpdate()->findOrFail($agency->id);
             abort_if($agency->archived_at !== null, 404);
+            abort_if(
+                isset($validated['edit_version']) && ! hash_equals($agency->editVersion(), $validated['edit_version']),
+                409,
+                'This agency changed while you were editing. Close and reopen the form to review the latest information.',
+            );
             $oldValues = $agency->only(['name', 'short_name', 'type', 'description', 'website', 'email', 'address', 'status']);
 
             $agency->forceFill([
                 'name' => trim($validated['name']),
                 'short_name' => trim($validated['short_name']),
                 'full_name' => trim($validated['name']),
-                'type' => $this->displayType($validated['type']),
+                'type' => self::TYPES[$validated['type']],
                 'description' => $validated['description'] ?? null,
                 'website' => $validated['website'] ?? null,
                 'email' => $validated['email'] ?? null,
                 'address' => $validated['address'] ?? null,
                 'status' => $validated['status'],
-            ])->save();
+            ]);
+            $this->saveAgency($agency);
 
             if ($admin) {
                 $this->assignAdminToAgency($request, $agency, $admin, 'agency_admin_id');
@@ -281,11 +314,12 @@ class AdminAgencyManagementController extends Controller
     private function uniqueSlug(string $value): string
     {
         $baseSlug = Str::slug($value) ?: 'agency';
-        $slug = $baseSlug;
+        $slug = substr($baseSlug, 0, 255);
         $suffix = 2;
 
         while (Agency::query()->withTrashed()->where('slug', $slug)->exists()) {
-            $slug = "{$baseSlug}-{$suffix}";
+            $ending = "-{$suffix}";
+            $slug = substr($baseSlug, 0, 255 - strlen($ending)).$ending;
             $suffix++;
         }
 
@@ -294,19 +328,15 @@ class AdminAgencyManagementController extends Controller
 
     private function uniqueAgencyRule(string $column): Unique
     {
-        return Rule::unique('agencies', $column)
-            ->whereNull('deleted_at')
-            ->whereNull('archived_at');
+        return Rule::unique('agencies', 'current_'.$column);
     }
 
-    private function displayType(string $type): string
+    private function saveAgency(Agency $agency): void
     {
-        return match ($type) {
-            'government-agency' => 'Government Agency',
-            'higher-education-institution' => 'Higher Education Institution',
-            'research-consortium' => 'Research Consortium',
-            'industry-partner' => 'Industry Partner',
-            default => 'Other',
-        };
+        try {
+            $agency->save();
+        } catch (UniqueConstraintViolationException) {
+            abort(409, 'An agency with this name, short name, or URL was just saved. Refresh the list and try again.');
+        }
     }
 }

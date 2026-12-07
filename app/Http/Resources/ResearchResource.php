@@ -42,7 +42,10 @@ class ResearchResource extends JsonResource
             ),
             'moderation_note' => $this->whenLoaded(
                 'latestModerationDecision',
-                fn (): ?string => $this->latestModerationDecision?->remarks,
+                fn (): ?string => $this->latestModerationDecision?->status === 'flagged'
+                    && (! $request->user()?->canAccessAdminPortal() || $request->user()?->adminAccessScope() !== 'system')
+                        ? 'This record is being reviewed for a possible duplicate.'
+                        : $this->latestModerationDecision?->remarks,
             ),
             'moderated_at' => $this->whenLoaded(
                 'latestModerationDecision',

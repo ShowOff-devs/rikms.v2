@@ -62,7 +62,10 @@ export function EditAgencyModal({
 }: EditAgencyModalProps) {
     return (
         <Dialog open={Boolean(agency)} onOpenChange={onOpenChange}>
-            <DialogContent className="max-h-[90vh] overflow-y-auto rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[680px]">
+            <DialogContent
+                busy={isSaving}
+                className="max-h-[90vh] overflow-y-auto rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[680px]"
+            >
                 <DialogHeader>
                     <DialogTitle className="text-xl text-[#111827]">
                         Edit Agency
@@ -113,12 +116,13 @@ function EditAgencyForm({
     const [agencyAdminId, setAgencyAdminId] = useState('none');
     const [status, setStatus] = useState<AgencyStatus>(agency.status);
     const [error, setError] = useState<string | null>(null);
-    const availableAdminOptions = adminOptions.filter(
-        (admin) => admin.status === 'active' && !admin.assignedAgencyId,
-    );
 
     const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
         event.preventDefault();
+
+        if (isSaving) {
+            return;
+        }
 
         if (!name.trim()) {
             setError('Agency Name is required.');
@@ -158,6 +162,7 @@ function EditAgencyForm({
 
         setError(null);
         onSubmit(agency.id, {
+            editVersion: agency.editVersion,
             name,
             shortName,
             type,
@@ -290,7 +295,7 @@ function EditAgencyForm({
                         <SelectItem value="none">
                             Keep current assignments
                         </SelectItem>
-                        {availableAdminOptions.map((admin) => (
+                        {adminOptions.map((admin) => (
                             <SelectItem key={admin.id} value={admin.id}>
                                 {admin.fullName} - {admin.email}
                             </SelectItem>
@@ -302,6 +307,7 @@ function EditAgencyForm({
             <DialogFooter>
                 <button
                     type="button"
+                    disabled={isSaving}
                     onClick={() => onOpenChange(false)}
                     className="h-10 rounded-[8px] border border-[#e5e7eb] px-4 text-sm font-medium text-[#4a5565] transition hover:bg-[#f9fafb]"
                 >

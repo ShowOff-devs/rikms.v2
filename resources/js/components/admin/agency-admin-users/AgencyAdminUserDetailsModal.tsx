@@ -33,7 +33,7 @@ export function AgencyAdminUserDetailsModal({
 }: AgencyAdminUserDetailsModalProps) {
     return (
         <Dialog open={Boolean(user)} onOpenChange={onOpenChange}>
-            <DialogContent className="rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[520px]">
+            <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-[12px] border-[#e5e7eb] bg-white sm:max-w-[520px]">
                 <DialogHeader>
                     <DialogTitle className="text-xl text-[#111827]">
                         Agency Admin Details

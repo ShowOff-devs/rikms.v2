@@ -20,7 +20,7 @@ function governanceAgency(string $suffix): Agency
     return Agency::create([
         'slug' => 'governance-'.$suffix,
         'name' => 'Governance '.str($suffix)->headline(),
-        'short_name' => str($suffix)->upper()->limit(12, '')->toString(),
+        'short_name' => str($suffix)->upper()->toString(),
         'type' => 'Government Agency',
         'status' => 'active',
     ]);
@@ -369,7 +369,9 @@ test('remaining agency admin can recover archives after the original admin is re
     [$legacy] = governanceArchivedResearch($agency, $departing, 'handover-legacy');
 
     $this->actingAs($departing)->postJson("/api/agency/research/{$research->id}/archive")->assertOk();
-    $this->actingAs($superAdmin)->deleteJson("/api/admin/agency-admin-users/{$departing->id}")->assertOk();
+    $this->actingAs($superAdmin)->deleteJson("/api/admin/agency-admin-users/{$departing->id}", [
+        'edit_version' => $departing->fresh()->agencyAdminEditVersion(),
+    ])->assertOk();
 
     $this->actingAs($foreign)->postJson("/api/agency/research/{$research->id}/restore")->assertForbidden();
 

@@ -199,6 +199,14 @@ class User extends Authenticatable implements MustVerifyEmail
         return $this->hasRole('agency_admin');
     }
 
+    public function agencyAdminEditVersion(): string
+    {
+        return hash('sha256', serialize($this->only([
+            'id', 'name', 'first_name', 'last_name', 'email', 'agency_id', 'status',
+            'email_verified_at', 'credential_session_version',
+        ])));
+    }
+
     public function isActive(): bool
     {
         return $this->status === Statuses::USER_ACTIVE

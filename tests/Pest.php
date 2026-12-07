@@ -96,3 +96,11 @@ function testRestrictedMainPdf(Research $research): ResearchFile
         'status' => 'active',
     ]);
 }
+
+function testModerationReview(Research $research): array
+{
+    $file = $research->documentTypeFiles()->where('file_type', 'research_document')->first()
+        ?? testRestrictedMainPdf($research);
+
+    return ['reviewed_pdf_id' => $file->id, 'reviewed_pdf_checksum' => $file->checksum];
+}

@@ -10,6 +10,8 @@ type AdminAgencyApiRecord = {
     id: number;
     name: string;
     short_name?: string | null;
+    status?: string;
+    archived_at?: string | null;
     usable_agency_admins_count?: number;
 };
 
@@ -29,6 +31,7 @@ type AdminAgencyAdminUserApiRecord = {
     agency?: AdminAgencyApiRecord | null;
     created_at?: string | null;
     updated_at?: string | null;
+    edit_version: string;
 };
 
 type PasswordResetApiRecord = {
@@ -65,6 +68,7 @@ type AgencyAdminUsersMeta = {
         total_users: number;
         active_users: number;
         inactive_users: number;
+        pending_activation_users: number;
         recently_created: number;
     };
 };
@@ -141,6 +145,7 @@ export async function getAgencyAdminUsers(
             totalUsers: meta.summary.total_users,
             activeUsers: meta.summary.active_users,
             inactiveUsers: meta.summary.inactive_users,
+            pendingActivationUsers: meta.summary.pending_activation_users,
             recentlyCreated: meta.summary.recently_created,
         },
     };
@@ -191,6 +196,7 @@ export async function updateAgencyAdminUser(
         {
             method: 'PATCH',
             body: JSON.stringify({
+                edit_version: payload.editVersion,
                 full_name: payload.fullName.trim(),
                 email: payload.email.trim().toLowerCase(),
                 agency_id: Number(payload.agencyId),
@@ -202,28 +208,34 @@ export async function updateAgencyAdminUser(
     return mapAgencyAdminUserFromApi(data);
 }
 
-export async function activateAgencyAdminUser(id: string) {
+export async function activateAgencyAdminUser(id: string, editVersion: string) {
     const { data } = await fetchApi<AdminAgencyAdminUserApiRecord>(
         `/api/admin/agency-admin-users/${id}/activate`,
-        { method: 'POST' },
+        { method: 'POST', body: JSON.stringify({ edit_version: editVersion }) },
     );
 
     return mapAgencyAdminUserFromApi(data);
 }
 
-export async function deactivateAgencyAdminUser(id: string) {
+export async function deactivateAgencyAdminUser(
+    id: string,
+    editVersion: string,
+) {
     const { data } = await fetchApi<AdminAgencyAdminUserApiRecord>(
         `/api/admin/agency-admin-users/${id}/deactivate`,
-        { method: 'POST' },
+        { method: 'POST', body: JSON.stringify({ edit_version: editVersion }) },
     );
 
     return mapAgencyAdminUserFromApi(data);
 }
 
-export async function resetAgencyAdminPassword(id: string) {
+export async function resetAgencyAdminPassword(
+    id: string,
+    editVersion: string,
+) {
     const { data } = await fetchApi<PasswordResetApiRecord>(
         `/api/admin/agency-admin-users/${id}/password-reset`,
-        { method: 'POST' },
+        { method: 'POST', body: JSON.stringify({ edit_version: editVersion }) },
     );
 
     return {
@@ -233,10 +245,13 @@ export async function resetAgencyAdminPassword(id: string) {
     };
 }
 
-export async function removeAgencyAdminUser(id: string) {
+export async function removeAgencyAdminUser(id: string, editVersion: string) {
     const { data } = await fetchApi<RemovedAgencyAdminApiRecord>(
         `/api/admin/agency-admin-users/${id}`,
-        { method: 'DELETE' },
+        {
+            method: 'DELETE',
+            body: JSON.stringify({ edit_version: editVersion }),
+        },
     );
 
     return {
@@ -261,6 +276,8 @@ function mapAgencyAdminUserFromApi(
         agencyId: user.agency_id ? String(user.agency_id) : '',
         agencyName,
         agencyShortName,
+        hasActiveAgency:
+            user.agency?.status === 'active' && !user.agency.archived_at,
         role: 'Agency Admin',
         status:
             user.status === 'active' || user.status === 'pending_activation'
@@ -273,5 +290,6 @@ function mapAgencyAdminUserFromApi(
         avatarInitials: getInitials(fullName),
         createdAt: user.created_at ?? new Date().toISOString(),
         updatedAt: user.updated_at ?? undefined,
+        editVersion: user.edit_version,
     };
 }

@@ -3,6 +3,16 @@ import type {
     ModerationStatus,
 } from '@/types/research-moderation';
 
+const workflowDateFormatter = new Intl.DateTimeFormat('en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+});
+
+export function formatModerationDate(timestamp: string): string {
+    return workflowDateFormatter.format(new Date(timestamp));
+}
+
 export const moderationIssueTypeLabels: Record<ModerationIssueType, string> = {
     incomplete_metadata: 'Incomplete Metadata',
     metadata_inconsistency: 'Metadata Inconsistency',

@@ -1,9 +1,10 @@
-import { CircleCheck, CircleX, UserPlus, UsersRound } from 'lucide-react';
+import { CircleCheck, CircleX, Mail, UserPlus, UsersRound } from 'lucide-react';
 
 type AgencyAdminUserStatsProps = {
     totalUsers: number;
     activeUsers: number;
     inactiveUsers: number;
+    pendingActivationUsers: number;
     recentlyCreated: number;
 };
 
@@ -27,6 +28,12 @@ const cards = [
         iconClassName: 'bg-[#f3f4f6] text-[#6a7282]',
     },
     {
+        key: 'pendingActivationUsers',
+        label: 'Pending Activation',
+        icon: Mail,
+        iconClassName: 'bg-amber-50 text-amber-700',
+    },
+    {
         key: 'recentlyCreated',
         label: 'Recently Created',
         icon: UserPlus,
@@ -38,17 +45,19 @@ export function AgencyAdminUserStats({
     totalUsers,
     activeUsers,
     inactiveUsers,
+    pendingActivationUsers,
     recentlyCreated,
 }: AgencyAdminUserStatsProps) {
     const values = {
         totalUsers,
         activeUsers,
         inactiveUsers,
+        pendingActivationUsers,
         recentlyCreated,
     };
 
     return (
-        <section className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
+        <section className="mt-5 grid gap-4 md:grid-cols-2 xl:grid-cols-5">
             {cards.map((card) => {
                 const Icon = card.icon;
 

@@ -26,7 +26,7 @@ function uploadTestAgency(string $suffix = 'main'): Agency
     return Agency::create([
         'slug' => 'upload-security-'.$suffix,
         'name' => 'Upload security '.$suffix,
-        'short_name' => 'USA',
+        'short_name' => 'USA-'.$suffix,
         'type' => 'Government Agency',
         'status' => 'active',
     ]);

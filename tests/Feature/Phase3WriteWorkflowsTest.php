@@ -22,7 +22,7 @@ function createPhase3Agency(string $slug): Agency
     return Agency::create([
         'slug' => $slug,
         'name' => str($slug)->replace('-', ' ')->title()->toString(),
-        'short_name' => str($slug)->upper()->limit(12, '')->toString(),
+        'short_name' => str($slug)->upper()->toString(),
         'type' => 'Government Agency',
         'status' => 'active',
     ]);
@@ -438,12 +438,12 @@ test('publishing a revision supersedes the previous published version', function
         ->assertJsonPath('data.status', 'submitted');
 
     $this->actingAs($superAdmin)
-        ->postJson("/api/admin/research/{$revisionId}/approve")
+        ->postJson("/api/admin/research/{$revisionId}/approve", testModerationReview(Research::findOrFail($revisionId)))
         ->assertOk()
         ->assertJsonPath('data.status', 'approved');
 
     $this->actingAs($superAdmin)
-        ->postJson("/api/admin/research/{$revisionId}/publish")
+        ->postJson("/api/admin/research/{$revisionId}/publish", testModerationReview(Research::findOrFail($revisionId)))
         ->assertOk()
         ->assertJsonPath('data.status', 'published');
 
@@ -597,12 +597,13 @@ test('super admin can moderate research and invalid transitions fail', function 
     $research = createPhase3Research($agency, $agencyAdmin, 'submitted');
 
     $this->actingAs($superAdmin)->postJson("/api/admin/research/{$research->id}/approve", [
+        ...testModerationReview($research),
         'notes' => 'Meets moderation requirements.',
     ])
         ->assertOk()
         ->assertJsonPath('data.status', 'approved');
 
-    $this->actingAs($superAdmin)->postJson("/api/admin/research/{$research->id}/publish")
+    $this->actingAs($superAdmin)->postJson("/api/admin/research/{$research->id}/publish", testModerationReview($research))
         ->assertOk()
         ->assertJsonPath('data.status', 'published');
 
@@ -844,6 +845,7 @@ test('approve and publish is one protected atomic moderation action', function (
 
     $this->actingAs($superAdmin)
         ->postJson("/api/admin/research/{$research->id}/approve-and-publish", [
+            ...testModerationReview($research),
             'notes' => 'Approved for immediate public release.',
         ])
         ->assertOk()
@@ -897,7 +899,7 @@ test('publishing research backfills a missing slug from title', function () {
     ]);
 
     $this->actingAs($superAdmin)
-        ->postJson("/api/admin/research/{$research->id}/publish")
+        ->postJson("/api/admin/research/{$research->id}/publish", testModerationReview($research))
         ->assertOk()
         ->assertJsonPath('data.status', 'published')
         ->assertJsonPath('data.slug', 'legacy-imported-research');

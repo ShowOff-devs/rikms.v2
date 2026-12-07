@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Exceptions\AuthoritativeMainPdfException;
 use App\Exceptions\ResearchModerationTransitionException;
 use App\Models\ArchiveRecord;
 use App\Models\Notification;
@@ -14,6 +15,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
 class ResearchModerationTransitionService
@@ -52,7 +54,11 @@ class ResearchModerationTransitionService
         self::RESTORE => 'Only archived research can be restored.',
     ];
 
-    public function __construct(private readonly ModerationAuditWriter $auditWriter) {}
+    public function __construct(
+        private readonly ModerationAuditWriter $auditWriter,
+        private readonly AuthoritativeMainPdfSelector $pdfSelector,
+        private readonly ResearchDuplicateInvestigations $duplicateInvestigations,
+    ) {}
 
     public function transition(Request $request, Research $expectedResearch, string $action): Research
     {
@@ -73,20 +79,29 @@ class ResearchModerationTransitionService
                 $this->assertAuthorized($actor, $research, $action);
                 $this->assertLegalTransition($research, $action);
 
+                if (in_array($action, [self::APPROVE_AND_PUBLISH, self::PUBLISH], true)
+                    && $this->duplicateInvestigations->publicationBlock($research) !== null) {
+                    throw new ResearchModerationTransitionException('Resolve the duplicate investigation before publishing. A confirmed duplicate cannot be published.', $research->status);
+                }
+
+                $reviewedPdf = in_array($action, [self::APPROVE, self::APPROVE_AND_PUBLISH, self::PUBLISH], true)
+                    ? $this->verifyReviewedPdf($request, $research)
+                    : [];
+
                 $result = match ($action) {
                     self::APPROVE => $this->decide($request, $research, $transitionId, $action, 'approved', 'research.approved', [
                         'approved_at' => now(),
                         'approved_by' => $actor->id,
-                    ]),
+                    ], $reviewedPdf),
                     self::APPROVE_AND_PUBLISH => $this->decide($request, $research, $transitionId, $action, Statuses::RESEARCH_PUBLISHED, 'research.approved_published', [
                         'approved_at' => now(),
                         'approved_by' => $actor->id,
                         'published_at' => now(),
-                    ]),
+                    ], $reviewedPdf),
                     self::REJECT => $this->decide($request, $research, $transitionId, $action, 'rejected', 'research.rejected'),
                     self::PUBLISH => $this->decide($request, $research, $transitionId, $action, Statuses::RESEARCH_PUBLISHED, 'research.published', [
                         'published_at' => now(),
-                    ]),
+                    ], $reviewedPdf),
                     self::RETURN_TO_DRAFT => $this->decide($request, $research, $transitionId, $action, Statuses::RESEARCH_DRAFT, 'research.returned'),
                     self::ARCHIVE => $this->archive($request, $research, $transitionId),
                     self::RESTORE => $this->restore($request, $research, $transitionId),
@@ -122,6 +137,27 @@ class ResearchModerationTransitionService
         if (! $actor->isActive() || ! $actor->can($ability, $research)) {
             throw new AuthorizationException;
         }
+    }
+
+    private function verifyReviewedPdf(Request $request, Research $research): array
+    {
+        try {
+            $file = $this->pdfSelector->select($research, lock: true);
+        } catch (AuthoritativeMainPdfException $exception) {
+            throw new ResearchModerationTransitionException($exception->getMessage(), $research->status);
+        }
+
+        $checksum = strtolower((string) $file->checksum);
+        if ($checksum === '' || ! Storage::disk($file->disk)->exists($file->path)) {
+            throw new ResearchModerationTransitionException('A stored main PDF with a verified checksum is required.', $research->status);
+        }
+
+        if ((int) $request->input('reviewed_pdf_id') !== (int) $file->id
+            || ! hash_equals($checksum, strtolower((string) $request->input('reviewed_pdf_checksum')))) {
+            throw new ResearchModerationTransitionException('Review the current main PDF before proceeding.', $research->status, $request->filled('reviewed_pdf_id'));
+        }
+
+        return ['reviewed_pdf_id' => $file->id, 'reviewed_pdf_checksum' => $checksum];
     }
 
     private function isActiveRevisionConflict(QueryException $exception): bool
@@ -180,6 +216,7 @@ class ResearchModerationTransitionService
         string $status,
         string $event,
         array $extraValues = [],
+        array $reviewedPdf = [],
     ): array {
         $oldValues = $research->only(['status', 'approved_at', 'approved_by', 'published_at', 'slug']);
         $nextValues = array_merge(['status' => $status], $extraValues);
@@ -217,6 +254,7 @@ class ResearchModerationTransitionService
             $oldValues,
             $research->fresh()->only(['status', 'approved_at', 'approved_by', 'published_at', 'slug']),
             [
+                ...$reviewedPdf,
                 'moderation_action' => $action,
                 'decision_id' => $decision->id,
                 'notes' => $request->input('notes'),
@@ -332,6 +370,9 @@ class ResearchModerationTransitionService
             ->lockForUpdate()
             ->first();
         $previousStatus = $archiveRecord?->metadata['previous_status'] ?? Statuses::RESEARCH_PUBLISHED;
+        if ($previousStatus === Statuses::RESEARCH_PUBLISHED && $this->duplicateInvestigations->publicationBlock($research) !== null) {
+            throw new ResearchModerationTransitionException('This record cannot return to the published repository while it has an open or confirmed duplicate investigation.', $research->status);
+        }
         $oldValues = $research->only(['status', 'archived_at', 'archived_by', 'archive_reason', 'restored_at', 'restored_by']);
 
         $research->update([

@@ -158,6 +158,32 @@ function aiSecurityApplyPayload(Research $research, array $fields = ['title']): 
     ];
 }
 
+test('admin metadata comparison verifies the extraction against the authoritative PDF checksum', function () {
+    $agency = aiSecurityAgency('moderation-comparison');
+    $uploader = aiSecurityUser($agency, 'moderation-comparison@example.test');
+    $research = aiSecurityResearch($agency, $uploader, 'moderation-comparison', 'submitted');
+    $file = aiSecurityFile($research, $agency, $uploader, 'moderation-comparison');
+    $result = aiSecurityResult($research, $file, $uploader);
+    $admin = User::factory()->create([
+        'role' => 'super_admin',
+        'status' => 'active',
+        'two_factor_secret' => encrypt('test-moderation-secret'),
+        'two_factor_recovery_codes' => encrypt(json_encode(['test-recovery-code'])),
+        'two_factor_confirmed_at' => now(),
+    ]);
+
+    $url = "/api/admin/research/{$research->id}/ai-results";
+    $this->actingAs($admin)->getJson($url)
+        ->assertOk()
+        ->assertJsonPath('data.ai_metadata.current_pdf_verified', true)
+        ->assertJsonPath('data.ai_metadata.extracted_title', $result->title);
+
+    $result->update(['file_checksum' => str_repeat('f', 64)]);
+
+    $this->getJson($url)->assertOk()
+        ->assertJsonPath('data.ai_metadata.current_pdf_verified', false);
+})->group('agency-ai-mongodb');
+
 test('accepted current-file metadata applies to an editable draft and duplicate application is rejected', function () {
     $agency = aiSecurityAgency('apply');
     $admin = aiSecurityUser($agency, 'ai-apply@example.test');

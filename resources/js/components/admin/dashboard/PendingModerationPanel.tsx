@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { Link, router } from '@inertiajs/react';
 import { AlertTriangle } from 'lucide-react';
 import type { ModerationItem } from '@/types/admin-dashboard';
 
@@ -30,9 +30,12 @@ export function PendingModerationPanel({
                         Pending Moderation
                     </h2>
                 </div>
-                <span className="inline-flex size-5 items-center justify-center rounded-full bg-[#fef3c7] text-[11px] font-semibold text-[#bb4d00]">
-                    {items.length}
-                </span>
+                <Link
+                    href="/admin/moderation"
+                    className="text-xs font-medium text-[#1e3a8a] hover:underline"
+                >
+                    View Queue
+                </Link>
             </div>
 
             <div className="divide-y divide-[#f1f5f9]">
@@ -45,7 +48,7 @@ export function PendingModerationPanel({
                     ))
                 ) : items.length === 0 ? (
                     <div className="px-6 py-10 text-center text-sm text-[#64748b]">
-                        No moderation items need attention.
+                        No items in this moderation preview.
                     </div>
                 ) : (
                     items.map((item) => (

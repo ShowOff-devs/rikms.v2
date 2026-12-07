@@ -144,7 +144,7 @@ Route::prefix('admin')
     ->middleware(['auth:sanctum', 'verified', 'admin.portal', 'admin.scope', 'super_admin.2fa', 'admin.authorize'])
     ->group(function () {
         Route::get('/dashboard', AdminDashboardController::class)->name('dashboard');
-        Route::get('/dashboard/export', [AdminDashboardController::class, 'export'])->name('dashboard.export');
+        Route::get('/dashboard/export', [AdminDashboardController::class, 'export'])->middleware('role:super_admin')->name('dashboard.export');
         Route::get('/agency-admin-users', [AdminAgencyAdminUserController::class, 'index'])->middleware('permission:users.view')->name('agency-admin-users.index');
         Route::post('/agency-admin-users', [AdminAgencyAdminUserController::class, 'store'])->middleware('permission:users.manage')->name('agency-admin-users.store');
         Route::get('/agency-admin-users/{user}', [AdminAgencyAdminUserController::class, 'show'])->middleware('permission:users.view')->name('agency-admin-users.show');
@@ -155,6 +155,7 @@ Route::prefix('admin')
         Route::delete('/agency-admin-users/{user}', [AdminAgencyAdminUserController::class, 'destroy'])->name('agency-admin-users.destroy');
         Route::get('/agencies', [AdminReadController::class, 'agencies'])->middleware('permission:agencies.view')->name('agencies.index');
         Route::post('/agencies', [AdminAgencyManagementController::class, 'store'])->middleware('permission:agencies.manage')->name('agencies.store');
+        Route::get('/agencies/admin-options', [AdminAgencyManagementController::class, 'adminOptions'])->name('agencies.admin-options');
         Route::get('/agencies/{agency}', [AdminReadController::class, 'agencyShow'])->middleware('permission:agencies.view')->name('agencies.show');
         Route::patch('/agencies/{agency}', [AdminAgencyManagementController::class, 'update'])->middleware('permission:agencies.manage')->name('agencies.update');
         Route::post('/agencies/{agency}/activate', [AdminAgencyManagementController::class, 'activate'])->name('agencies.activate');
@@ -166,9 +167,14 @@ Route::prefix('admin')
         Route::get('/research-moderation/duplicates', [AdminResearchModerationController::class, 'duplicates'])->name('research-moderation.duplicates');
         Route::post('/research-moderation/duplicates/flag', [AdminResearchModerationController::class, 'flagDuplicate'])->name('research-moderation.duplicates.flag');
         Route::post('/research-moderation/duplicates/dismiss', [AdminResearchModerationController::class, 'dismissDuplicate'])->name('research-moderation.duplicates.dismiss');
+        Route::get('/research-moderation/duplicate-investigations', [AdminResearchModerationController::class, 'duplicateInvestigations'])->name('research-moderation.duplicate-investigations');
+        Route::post('/research-moderation/duplicate-investigations/{flag}/resolve', [AdminResearchModerationController::class, 'resolveDuplicateInvestigation'])->name('research-moderation.duplicate-investigations.resolve');
         Route::get('/research-moderation/activity', [AdminResearchModerationController::class, 'activity'])->name('research-moderation.activity');
         Route::get('/research', [AdminReadController::class, 'research'])->name('research.index');
         Route::get('/research/{research}', [AdminReadController::class, 'researchShow'])->name('research.show');
+        Route::get('/research/{research}/moderation-evidence', [AdminResearchModerationController::class, 'evidence'])->name('research.moderation-evidence');
+        Route::get('/research/{research}/moderation-duplicates', [AdminResearchModerationController::class, 'researchDuplicates'])->name('research.moderation-duplicates');
+        Route::get('/research/{research}/moderation-document/{fileId}', [AdminResearchModerationController::class, 'document'])->whereNumber('fileId')->name('research.moderation-document');
         Route::get('/research/{research}/pdf-parsing-result', [AiResultController::class, 'adminPdfParsingResult'])->name('research.pdf-parsing-result');
         Route::get('/research/{research}/ai-metadata', [AiResultController::class, 'adminAiMetadata'])->name('research.ai-metadata');
         Route::get('/research/{research}/sdg-classification', [AiResultController::class, 'adminSdgClassification'])->name('research.sdg-classification');

@@ -8,7 +8,6 @@ export type ResearchModerationAction =
     | 'return_to_draft'
     | 'archive'
     | 'flag_for_review'
-    | 'keep_flagged'
     | 'view';
 
 type ResearchModerationRecord = Pick<FlaggedResearchRecord, 'officialStatus'>;
@@ -31,7 +30,7 @@ const actionsByStatus: Record<string, ResearchModerationAction[]> = {
     ],
     approved: ['view', 'publish', 'archive'],
     published: ['view', 'archive'],
-    rejected: ['view', 'archive', 'keep_flagged'],
+    rejected: ['view', 'return_to_draft', 'archive'],
     archived: ['view'],
     superseded: ['view'],
     draft: ['view'],

@@ -350,7 +350,7 @@ class AiResultController extends Controller
     /**
      * @return array<string, mixed>
      */
-    private function aiResultsData(Research $research, ?Request $request = null): array
+    private function aiResultsData(Research $research, ?Request $request = null, bool $includeMetadataSource = false): array
     {
         $startedAt = microtime(true);
         $selectionError = null;
@@ -372,6 +372,13 @@ class AiResultController extends Controller
         $metadataEvidence = $file?->file_type === 'project-accomplishment'
             ? $this->verifiedPARMetadataEvidence($research, $file, $metadataPayload)
             : null;
+        if ($includeMetadataSource) {
+            $checksum = strtolower((string) $file?->checksum);
+            $metadataPayload['current_pdf_verified'] = $file !== null
+                && $checksum !== ''
+                && (int) ($metadataPayload['file_id'] ?? 0) === (int) $file->id
+                && hash_equals($checksum, strtolower((string) ($metadataPayload['file_checksum'] ?? '')));
+        }
         unset($metadataPayload['result_id'], $metadataPayload['file_checksum']);
         $currentRun = $file?->file_type === 'project-accomplishment'
             ? $this->pipelineDispatcher->reconcilePAR($file)
@@ -517,7 +524,7 @@ class AiResultController extends Controller
 
     public function adminAiResults(Request $request, Research $research): JsonResponse
     {
-        return ApiResponse::success('Admin AI results retrieved.', $this->aiResultsData($research, $request));
+        return ApiResponse::success('Admin AI results retrieved.', $this->aiResultsData($research, $request, includeMetadataSource: true));
     }
 
     public function adminReview(Request $request, Research $research, string $result): JsonResponse

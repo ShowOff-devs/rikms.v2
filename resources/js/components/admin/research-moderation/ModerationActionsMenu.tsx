@@ -1,10 +1,8 @@
 import {
     Archive,
-    CheckCircle2,
     Eye,
     Flag,
     MoreVertical,
-    Send,
     Undo2,
     SearchCheck,
 } from 'lucide-react';
@@ -22,8 +20,6 @@ type ModerationActionsMenuProps = {
     record: FlaggedResearchRecord;
     onView: (record: FlaggedResearchRecord) => void;
     onReview: (record: FlaggedResearchRecord) => void;
-    onResolve: (record: FlaggedResearchRecord) => void;
-    onPublish: (record: FlaggedResearchRecord) => void;
     onFlag: (record: FlaggedResearchRecord) => void;
     onReturnToDraft: (record: FlaggedResearchRecord) => void;
     onArchive: (record: FlaggedResearchRecord) => void;
@@ -33,8 +29,6 @@ export function ModerationActionsMenu({
     record,
     onView,
     onReview,
-    onResolve,
-    onPublish,
     onFlag,
     onReturnToDraft,
     onArchive,
@@ -62,18 +56,6 @@ export function ModerationActionsMenu({
                     Review Record
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
-                {allowedActions.has('approve') ? (
-                    <DropdownMenuItem onSelect={() => onResolve(record)}>
-                        <CheckCircle2 className="size-4" aria-hidden="true" />
-                        Approve Research
-                    </DropdownMenuItem>
-                ) : null}
-                {allowedActions.has('publish') ? (
-                    <DropdownMenuItem onSelect={() => onPublish(record)}>
-                        <Send className="size-4" aria-hidden="true" />
-                        Publish Research
-                    </DropdownMenuItem>
-                ) : null}
                 {allowedActions.has('flag_for_review') ? (
                     <DropdownMenuItem onSelect={() => onFlag(record)}>
                         <Flag className="size-4" aria-hidden="true" />
