@@ -104,6 +104,17 @@ test('backup readiness API is protected and never exposes secrets or full paths'
         ->not->toContain('Sensitive');
 });
 
+test('PDF watermark readiness checks the web runtime and keeps implementation details private', function () {
+    $url = '/api/admin/platform-settings/pdf-watermark-readiness';
+    $this->getJson($url)->assertUnauthorized();
+
+    $this->actingAs(backupPreparationSuperAdmin())->getJson($url)
+        ->assertOk()->assertExactJson(['status' => 'ready']);
+
+    config(['pdf.qpdf_binary' => 'rikms-nonexistent-qpdf']);
+    $this->getJson($url)->assertServiceUnavailable()->assertExactJson(['status' => 'failed']);
+});
+
 test('backup preparation settings save valid schedule label and retention only', function () {
     $admin = backupPreparationSuperAdmin();
 

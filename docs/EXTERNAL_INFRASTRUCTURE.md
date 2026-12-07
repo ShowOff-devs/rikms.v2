@@ -35,7 +35,7 @@ php artisan rikms:clamav-check
 php artisan optimize
 ```
 
-`rikms:infrastructure-check` verifies the relational database, migration state, MongoDB connectivity and required AI-result index definitions, selected Redis usage, queue/failed-job storage, both upload disks, and the required backup destination. `--write` creates missing MongoDB indexes and performs temporary cache, object-storage, and backup-destination write/read/delete probes. A conflicting MongoDB index definition fails closed and must be reviewed instead of being replaced automatically. Use `--json` for deployment automation. A nonzero exit code must block the release.
+`rikms:infrastructure-check` verifies the relational database, migration state, MongoDB connectivity and required AI-result index definitions, selected Redis usage, queue/failed-job storage, both upload disks, QPDF, and the required backup destination. `--write` creates missing MongoDB indexes, performs temporary cache, object-storage, and backup-destination write/read/delete probes, and stamps and validates a sample PDF. A conflicting MongoDB index definition fails closed and must be reviewed instead of being replaced automatically. Use `--json` for deployment automation. A nonzero exit code must block the release. Separately, check the authenticated `/api/admin/platform-settings/pdf-watermark-readiness` endpoint through the deployed web server to verify the web PHP runtime.
 
 The write probe requires delete permission. If cleanup is interrupted, the object remains under `.rikms-health/` and will be reported by storage reconciliation.
 

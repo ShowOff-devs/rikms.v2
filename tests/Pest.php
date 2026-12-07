@@ -3,6 +3,7 @@
 use App\Models\Research;
 use App\Models\ResearchFile;
 use App\Services\PlatformSettingsService;
+use Dompdf\Dompdf;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
@@ -73,10 +74,20 @@ function testPdfUpload(string $name = 'document.pdf', int $kilobytes = 128): Upl
     return UploadedFile::fake()->createWithContent($name, testPdfContent($kilobytes * 1024));
 }
 
-function testRestrictedMainPdf(Research $research): ResearchFile
+function testWatermarkSourcePdf(): string
+{
+    $pdf = new Dompdf;
+    $pdf->setPaper('letter');
+    $pdf->loadHtml('<p>Original first page</p><p style="page-break-before: always">Original second page</p>');
+    $pdf->render();
+
+    return $pdf->output();
+}
+
+function testRestrictedMainPdf(Research $research, ?string $contents = null): ResearchFile
 {
     $path = "research/{$research->id}/restricted.pdf";
-    $contents = testPdfContent(256);
+    $contents ??= testPdfContent(256);
     Storage::fake('local')->put($path, $contents);
 
     return $research->files()->create([

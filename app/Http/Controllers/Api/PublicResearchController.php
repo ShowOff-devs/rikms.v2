@@ -6,12 +6,14 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\PublicResearchResource;
 use App\Models\Research;
 use App\Models\ResearchFile;
+use App\Services\PdfWatermarkService;
 use App\Services\PublicResearchQueryService;
 use App\Services\PublicResponseCache;
 use App\Support\ResearchAnalyticsTracker;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -50,7 +52,7 @@ class PublicResearchController extends Controller
         return new PublicResearchResource($research);
     }
 
-    public function download(Request $request, string $identifier): JsonResponse|StreamedResponse
+    public function download(Request $request, string $identifier, PdfWatermarkService $watermarks): JsonResponse|StreamedResponse
     {
         $research = $this->resolvePublicResearch($identifier);
 
@@ -68,10 +70,36 @@ class PublicResearchController extends Controller
             return response()->json(['message' => 'The stored research file could not be found.'], 404);
         }
 
-        $research->increment('downloads');
+        $response = $file->mime_type === 'application/pdf' || strtolower((string) $file->extension) === 'pdf'
+            ? $watermarks->download($file)
+            : Storage::disk($file->disk)->download($file->path, $file->original_name);
+
+        $denial = DB::transaction(function () use ($research, $file): ?JsonResponse {
+            $current = $this->queries->baseQuery()->whereKey($research->id)->lockForUpdate()->firstOrFail();
+
+            if ($this->publicAccessLevel((string) $current->access_level) !== 'public') {
+                return response()->json(['message' => 'This research record is not available for public download.'], 403);
+            }
+
+            $currentFile = $this->publicDownloadFile($current, lock: true);
+            $identity = ['id', 'disk', 'path', 'checksum', 'size_bytes', 'original_name', 'mime_type', 'extension'];
+
+            if ($currentFile?->only($identity) !== $file->only($identity)) {
+                return response()->json(['message' => 'The public file changed. Please retry the download.'], 404);
+            }
+
+            $current->increment('downloads');
+
+            return null;
+        }, 3);
+
+        if ($denial) {
+            return $denial;
+        }
+
         ResearchAnalyticsTracker::recordDownload($request, $research, $file, 'public');
 
-        return Storage::disk($file->disk)->download($file->path, $file->original_name);
+        return $response;
     }
 
     public function summary(Request $request): JsonResponse
@@ -105,7 +133,7 @@ class PublicResearchController extends Controller
         };
     }
 
-    private function publicDownloadFile(Research $research): ?ResearchFile
+    private function publicDownloadFile(Research $research, bool $lock = false): ?ResearchFile
     {
         return $research->files()
             ->whereNull('archived_at')
@@ -113,6 +141,8 @@ class PublicResearchController extends Controller
             ->where(function (Builder $query): void {
                 $query->where('access_level', 'public')->orWhere('visibility', 'public');
             })
-            ->orderByDesc('uploaded_at')->orderByDesc('id')->first();
+            ->orderByDesc('uploaded_at')->orderByDesc('id')
+            ->when($lock, fn ($query) => $query->lockForUpdate())
+            ->first();
     }
 }

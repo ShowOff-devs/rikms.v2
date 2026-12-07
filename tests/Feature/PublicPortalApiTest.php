@@ -5,9 +5,11 @@ use App\Models\Research;
 use App\Models\ResearchAnalyticsEvent;
 use App\Models\ResearchFile;
 use App\Models\User;
+use App\Services\PdfWatermarkService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Smalot\PdfParser\Parser;
 
 uses(RefreshDatabase::class);
 
@@ -217,11 +219,13 @@ test('public research detail supports slug and numeric id fallback', function ()
         ->assertJsonPath('data.public_identifier', (string) $numericFallbackResearch->id);
 });
 
-test('public research download streams the latest public file', function () {
+function createPublicDownloadFixture(): array
+{
     Storage::fake('local');
 
     [, $research] = createPublicPortalResearch('downloadable-public-study');
-    Storage::disk('local')->put("research/{$research->id}/public.pdf", 'PDF contents');
+    $original = testWatermarkSourcePdf();
+    Storage::disk('local')->put("research/{$research->id}/public.pdf", $original);
 
     $file = ResearchFile::create([
         'research_id' => $research->id,
@@ -233,8 +237,8 @@ test('public research download streams the latest public file', function () {
         'path' => "research/{$research->id}/public.pdf",
         'mime_type' => 'application/pdf',
         'extension' => 'pdf',
-        'size_bytes' => 12,
-        'checksum' => hash('sha256', 'PDF contents'),
+        'size_bytes' => strlen($original),
+        'checksum' => hash('sha256', $original),
         'file_type' => 'research_document',
         'visibility' => 'public',
         'access_level' => 'public',
@@ -242,13 +246,23 @@ test('public research download streams the latest public file', function () {
         'uploaded_at' => now(),
     ]);
 
+    return [$research, $file, $original];
+}
+
+test('public research download watermarks every page of the latest public PDF', function () {
+    [$research, $file, $original] = createPublicDownloadFixture();
+
     $response = $this->get('/api/public/research/downloadable-public-study/download');
 
     $response
         ->assertOk()
         ->assertDownload('public-study.pdf');
 
-    expect($response->streamedContent())->toBe('PDF contents');
+    $pages = (new Parser)->parseContent($response->streamedContent())->getPages();
+    expect($pages)->toHaveCount(2)
+        ->and($pages[0]->getText())->toContain('Original first page', 'Downloaded from RIKMS')
+        ->and($pages[1]->getText())->toContain('Original second page', 'Downloaded from RIKMS')
+        ->and(Storage::disk('local')->get($file->path))->toBe($original);
     expect($research->fresh()->downloads)->toBe(13);
     expect(ResearchAnalyticsEvent::query()
         ->where('research_id', $research->id)
@@ -257,6 +271,33 @@ test('public research download streams the latest public file', function () {
         ->where('source', 'public')
         ->exists())->toBeTrue();
 });
+
+test('a public download is denied when access changes while the copy is prepared', function (string $change, int $status) {
+    [$research, $file] = createPublicDownloadFixture();
+
+    $watermarks = Mockery::mock(PdfWatermarkService::class);
+    $watermarks->shouldReceive('download')->once()->andReturnUsing(function () use ($change, $research, $file) {
+        match ($change) {
+            'restricted' => $research->update(['access_level' => 'restricted']),
+            'archived' => $research->update(['archived_at' => now()]),
+            'file changed' => $file->update(['checksum' => str_repeat('0', 64)]),
+        };
+
+        return response()->streamDownload(fn () => print 'should never be sent', $file->original_name);
+    });
+    app()->instance(PdfWatermarkService::class, $watermarks);
+
+    $this->getJson('/api/public/research/downloadable-public-study/download')
+        ->assertStatus($status)
+        ->assertHeaderMissing('Content-Disposition');
+
+    expect($research->fresh()->downloads)->toBe(12)
+        ->and(ResearchAnalyticsEvent::query()->where('research_id', $research->id)->where('event_type', 'download')->exists())->toBeFalse();
+})->with([
+    'research restricted' => ['restricted', 403],
+    'research archived' => ['archived', 404],
+    'file changed' => ['file changed', 404],
+]);
 
 test('public research download rejects non public records and files', function () {
     Storage::fake('local');

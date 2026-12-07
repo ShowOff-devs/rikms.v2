@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Http\Resources\PlatformSettingResource;
 use App\Models\PlatformSetting;
 use App\Services\BackupReadinessService;
+use App\Services\PdfWatermarkService;
 use App\Services\PlatformSettingsService;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
@@ -18,6 +19,14 @@ use Illuminate\Validation\ValidationException;
 
 class AdminPlatformSettingController extends Controller
 {
+    public function pdfWatermarkReadiness(PdfWatermarkService $watermarks): JsonResponse
+    {
+        $ready = $watermarks->ready(roundTrip: true);
+
+        return response()->json(['status' => $ready ? 'ready' : 'failed'], $ready ? 200 : 503)
+            ->header('Cache-Control', 'private, no-store');
+    }
+
     public function backupReadiness(BackupReadinessService $readiness): JsonResponse
     {
         return ApiResponse::success(

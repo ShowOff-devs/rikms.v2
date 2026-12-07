@@ -229,15 +229,17 @@ test('report analytics prefer explicit classification while retaining legacy rec
     $legacyTerminal = legacyClassificationResearch($agency, $user, 'analytics-legacy', 'Terminal Report');
 
     $ids = app(ProjectReportAnalyticsService::class)
-        ->filteredQuery(['report_type' => DocumentTypes::TERMINAL_REPORT], $agency->id)
-        ->pluck('research.id')
+        ->records(['report_type' => DocumentTypes::TERMINAL_REPORT], $agency->id)
+        ->getCollection()
+        ->pluck('id')
         ->all();
 
     expect($ids)->toContain($explicitTerminal->id, $legacyTerminal->id);
 
     $parIds = app(ProjectReportAnalyticsService::class)
-        ->filteredQuery(['report_type' => DocumentTypes::PROJECT_ACCOMPLISHMENT], $agency->id)
-        ->pluck('research.id')
+        ->records(['report_type' => DocumentTypes::PROJECT_ACCOMPLISHMENT], $agency->id)
+        ->getCollection()
+        ->pluck('id')
         ->all();
 
     expect($parIds)->not->toContain($explicitTerminal->id);
@@ -294,8 +296,9 @@ test('report domain relationships work for explicit and legacy null classificati
         ->and($resolver->inspect($legacy->fresh())['source'])->toBe('legacy');
 
     $relatedIds = app(ProjectReportAnalyticsService::class)
-        ->filteredQuery(['report_type' => DocumentTypes::PROJECT_ACCOMPLISHMENT], $agency->id)
-        ->pluck('research.id')
+        ->records(['report_type' => DocumentTypes::PROJECT_ACCOMPLISHMENT], $agency->id)
+        ->getCollection()
+        ->pluck('id')
         ->all();
 
     expect($relatedIds)->toContain($explicit->id, $legacy->id);

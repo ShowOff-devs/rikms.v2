@@ -243,6 +243,7 @@ Route::prefix('admin')
         Route::get('/system-activity/export', [AdminSystemActivityController::class, 'export'])->name('system-activity.export');
         Route::get('/platform-settings', [AdminReadController::class, 'platformSettings'])->middleware('permission:platform_settings.view')->name('platform-settings.index');
         Route::get('/platform-settings/backup-readiness', [AdminPlatformSettingController::class, 'backupReadiness'])->middleware('permission:platform_settings.view')->name('platform-settings.backup-readiness');
+        Route::get('/platform-settings/pdf-watermark-readiness', [AdminPlatformSettingController::class, 'pdfWatermarkReadiness'])->middleware(['permission:platform_settings.view', 'throttle:6,1'])->name('platform-settings.pdf-watermark-readiness');
         Route::patch('/platform-settings/{setting}', [AdminPlatformSettingController::class, 'update'])->middleware('permission:platform_settings.manage')->name('platform-settings.update');
         Route::post('/platform-settings/bulk-update', [AdminPlatformSettingController::class, 'bulkUpdate'])->middleware('permission:platform_settings.manage')->name('platform-settings.bulk-update');
         Route::post('/platform-settings/logo', [AdminPlatformSettingController::class, 'uploadLogo'])->middleware('permission:platform_settings.manage')->name('platform-settings.logo.upload');
