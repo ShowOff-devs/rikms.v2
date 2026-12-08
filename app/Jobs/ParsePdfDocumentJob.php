@@ -38,8 +38,10 @@ class ParsePdfDocumentJob implements ShouldBeUniqueUntilProcessing, ShouldQueue
         public int $fileId,
         public ?int $agencyId,
         public ?int $uploadedByUserId,
-        public ?string $fileChecksum = null,
-    ) {}
+        ?string $fileChecksum = null,
+    ) {
+        $this->fileChecksum = $fileChecksum;
+    }
 
     public function handle(
         AiPipelineResultWriter $writer,

@@ -5,10 +5,11 @@ namespace App\Console\Commands;
 use App\Models\Mongo\AiMetadata;
 use App\Models\Mongo\PdfParsingResult;
 use App\Models\Mongo\SdgClassification;
-use App\Models\Research;
 use App\Models\ResearchFile;
+use App\Services\AiStatusReconciliationService;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Storage;
+use League\Flysystem\Local\LocalFilesystemAdapter;
 use Throwable;
 
 class ReconcileStorage extends Command
@@ -19,8 +20,12 @@ class ReconcileStorage extends Command
 
     protected $description = 'Reconcile research metadata, private objects, quarantine objects, and MongoDB AI results';
 
-    public function handle(): int
+    /** @var array<string, string> */
+    private array $storageNamespaces = [];
+
+    public function handle(AiStatusReconciliationService $aiReconciliation): int
     {
+        $this->storageNamespaces = [];
         $repair = (bool) $this->option('repair');
 
         if ($repair && ! config('rikms.uploads.reconciliation_repair_enabled')) {
@@ -34,6 +39,8 @@ class ReconcileStorage extends Command
             'unreferenced_objects' => 0,
             'stale_quarantine_objects' => 0,
             'orphaned_ai_results' => 0,
+            'ai_identity_conflicts' => 0,
+            'ai_checksum_conflicts' => 0,
             'ai_status_mismatches' => 0,
             'check_errors' => 0,
             'repaired' => 0,
@@ -42,7 +49,7 @@ class ReconcileStorage extends Command
         $references = $this->inspectMetadata($counts, $repair);
         $this->inspectPrivateObjects($references, $counts, $repair);
         $this->inspectQuarantine($counts, $repair);
-        $this->inspectMongo($counts, $repair);
+        $this->inspectMongo($aiReconciliation, $counts, $repair);
 
         $this->table(['Check', 'Count'], collect($counts)->map(fn (int $count, string $key): array => [$key, $count])->values()->all());
 
@@ -50,6 +57,8 @@ class ReconcileStorage extends Command
             + $counts['unreferenced_objects']
             + $counts['stale_quarantine_objects']
             + $counts['orphaned_ai_results']
+            + $counts['ai_identity_conflicts']
+            + $counts['ai_checksum_conflicts']
             + $counts['ai_status_mismatches']
             + $counts['check_errors'];
 
@@ -71,7 +80,7 @@ class ReconcileStorage extends Command
 
         ResearchFile::withTrashed()->orderBy('id')->chunkById(250, function ($files) use (&$counts, &$references, $repair): void {
             foreach ($files as $file) {
-                $key = $file->disk.'|'.$file->path;
+                $key = $this->objectKey($file->disk, $file->path);
 
                 if ($file->status !== 'deleted') {
                     $references[$key] = true;
@@ -114,13 +123,16 @@ class ReconcileStorage extends Command
         $diskName = (string) config('rikms.uploads.storage_disk', 'private_uploads');
 
         try {
+            $sharesQuarantine = $this->storageNamespace($diskName) === $this->storageNamespace(
+                (string) config('rikms.uploads.quarantine_disk', 'upload_quarantine'),
+            );
+
             foreach (Storage::disk($diskName)->allFiles('research') as $path) {
-                if ($diskName === (string) config('rikms.uploads.quarantine_disk')
-                    && str_starts_with($path, 'research/quarantine/')) {
+                if ($sharesQuarantine && str_starts_with($path, 'research/quarantine/')) {
                     continue;
                 }
 
-                if (isset($references[$diskName.'|'.$path])) {
+                if (isset($references[$this->objectKey($diskName, $path)])) {
                     continue;
                 }
 
@@ -134,6 +146,41 @@ class ReconcileStorage extends Command
             $counts['check_errors']++;
             $this->warn('Private storage could not be enumerated: '.$exception->getMessage());
         }
+    }
+
+    private function objectKey(string $disk, string $path): string
+    {
+        $namespace = $this->storageNamespace($disk);
+
+        if (DIRECTORY_SEPARATOR === '\\' && str_starts_with($namespace, 'local:')) {
+            $path = mb_strtolower(str_replace('\\', '/', $path));
+        }
+
+        return $namespace.'|'.$path;
+    }
+
+    private function storageNamespace(string $disk): string
+    {
+        if (isset($this->storageNamespaces[$disk])) {
+            return $this->storageNamespaces[$disk];
+        }
+
+        $namespace = 'disk:'.$disk;
+
+        try {
+            $filesystem = Storage::disk($disk);
+            $root = $filesystem->getAdapter() instanceof LocalFilesystemAdapter
+                ? realpath($filesystem->path(''))
+                : false;
+
+            if ($root !== false) {
+                $namespace = 'local:'.(DIRECTORY_SEPARATOR === '\\' ? mb_strtolower($root) : $root);
+            }
+        } catch (Throwable) {
+            // Invalid disks are reported by the object checks.
+        }
+
+        return $this->storageNamespaces[$disk] = $namespace;
     }
 
     /** @param array<string, int> $counts */
@@ -162,7 +209,7 @@ class ReconcileStorage extends Command
     }
 
     /** @param array<string, int> $counts */
-    private function inspectMongo(array &$counts, bool $repair): void
+    private function inspectMongo(AiStatusReconciliationService $reconciler, array &$counts, bool $repair): void
     {
         if (! filled(config('database.connections.mongodb.dsn'))) {
             return;
@@ -170,21 +217,16 @@ class ReconcileStorage extends Command
 
         try {
             foreach ($this->mongoPipelines() as $model => $pipeline) {
-                $model::query()->orderBy('_id')->chunk(250, function ($results) use (&$counts, $repair, $pipeline): void {
+                $model::query()->orderBy('_id')->chunk(250, function ($results) use ($reconciler, &$counts, $repair, $pipeline): void {
                     foreach ($results as $result) {
-                        $fileExists = $result->file_id && ResearchFile::withTrashed()->whereKey($result->file_id)->exists();
-                        $researchExists = $result->research_id && Research::withTrashed()->whereKey($result->research_id)->exists();
+                        [$check, $repaired] = $reconciler->reconcile($result, $pipeline, $repair);
 
-                        if ($fileExists && $researchExists) {
-                            $this->reconcileAiStatus((int) $result->file_id, $pipeline, (string) $result->processing_status, $counts, $repair);
-
+                        if ($check === null) {
                             continue;
                         }
 
-                        $counts['orphaned_ai_results']++;
-
-                        if ($repair) {
-                            $result->delete();
+                        $counts[$check]++;
+                        if ($repaired) {
                             $counts['repaired']++;
                         }
                     }
@@ -194,33 +236,6 @@ class ReconcileStorage extends Command
             $counts['check_errors']++;
             $this->warn('MongoDB AI results could not be reconciled: '.$exception->getMessage());
         }
-    }
-
-    /** @param array<string, int> $counts */
-    private function reconcileAiStatus(int $fileId, string $pipeline, string $status, array &$counts, bool $repair): void
-    {
-        $file = ResearchFile::withTrashed()->find($fileId);
-        $metadata = is_array($file?->metadata) ? $file->metadata : [];
-        $current = $metadata['ai_processing'][$pipeline]['status'] ?? null;
-
-        if ($current === $status) {
-            return;
-        }
-
-        $counts['ai_status_mismatches']++;
-
-        if (! $repair || ! $file) {
-            return;
-        }
-
-        $metadata['ai_processing'] = is_array($metadata['ai_processing'] ?? null) ? $metadata['ai_processing'] : [];
-        $metadata['ai_processing'][$pipeline] = [
-            'status' => $status,
-            'message' => 'Reconciled from the stored AI result.',
-            'updated_at' => now()->toISOString(),
-        ];
-        $file->forceFill(['metadata' => $metadata])->save();
-        $counts['repaired']++;
     }
 
     /** @return array<class-string, string> */

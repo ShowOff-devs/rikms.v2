@@ -8,6 +8,9 @@ use App\Services\AiPipelineRunManager;
 
 trait FencesAiPipelineAttempt
 {
+    // Older queued jobs did not serialize this field. PHP restores the property default.
+    public ?string $fileChecksum = null;
+
     public ?string $attemptId = null;
 
     public function displayName(): string

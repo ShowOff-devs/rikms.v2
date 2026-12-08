@@ -1,5 +1,7 @@
 <?php
 
+use App\Jobs\ClassifyResearchSdgJob;
+use App\Jobs\ExtractResearchMetadataJob;
 use App\Jobs\ParsePdfDocumentJob;
 use App\Models\Agency;
 use App\Models\PlatformSetting;
@@ -72,6 +74,19 @@ function phase7d3Payload(ParsePdfDocumentJob $job): string
         ],
     ], JSON_THROW_ON_ERROR);
 }
+
+test('AI jobs restore the checksum default when loading an older queue payload', function (string $jobClass) {
+    $checksum = hash('sha256', 'current-pdf');
+    $job = new $jobClass(10, 20, 30, 40, fileChecksum: $checksum);
+    $restored = unserialize(serialize($job), ['allowed_classes' => [$jobClass]]);
+    expect($restored->fileChecksum)->toBe($checksum);
+
+    unset($job->fileChecksum);
+    $legacy = unserialize(serialize($job), ['allowed_classes' => [$jobClass]]);
+    expect($legacy->fileChecksum)->toBeNull()
+        ->and($legacy->fileId)->toBe(20)
+        ->and($legacy->attemptId)->toBeNull();
+})->with([ParsePdfDocumentJob::class, ExtractResearchMetadataJob::class, ClassifyResearchSdgJob::class]);
 
 test('known queue payload scalars are inspected without object unserialization', function () {
     $job = new ParsePdfDocumentJob(10, 20, 30, 40);

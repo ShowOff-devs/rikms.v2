@@ -2,6 +2,8 @@
 
 use App\Models\Agency;
 use App\Models\Mongo\AiMetadata;
+use App\Models\Mongo\PdfParsingResult;
+use App\Models\Mongo\SdgClassification;
 use App\Models\PlatformSetting;
 use App\Models\Research;
 use App\Models\ResearchFile;
@@ -14,6 +16,7 @@ use App\Services\PlatformSettingsService;
 use App\Services\Reports\PARAiMetadataAvailability;
 use App\Services\RequiredAuditWriter;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Storage;
 
 beforeEach(function () {
     if (! in_array('agency-ai-mongodb', $this->groups(), true)) {
@@ -44,6 +47,28 @@ afterEach(function () {
         DB::purge('mongodb');
     }
 });
+
+test('storage repair retains orphaned documents in every AI result collection', function () {
+    Storage::fake('local');
+    config(['rikms.uploads.reconciliation_repair_enabled' => true]);
+
+    $models = [PdfParsingResult::class, AiMetadata::class, SdgClassification::class];
+
+    foreach ($models as $model) {
+        $model::create([
+            'file_id' => 8001,
+            'research_id' => 8002,
+            'agency_id' => 8003,
+            'processing_status' => 'completed',
+        ]);
+    }
+
+    $this->artisan('rikms:storage-reconcile --repair')->assertFailed();
+
+    foreach ($models as $model) {
+        expect($model::query()->where('file_id', 8001)->count())->toBe(1);
+    }
+})->group('agency-ai-mongodb');
 
 function aiSecurityAgency(string $suffix): Agency
 {
