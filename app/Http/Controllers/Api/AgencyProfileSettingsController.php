@@ -9,6 +9,7 @@ use App\Models\Notification;
 use App\Models\Research;
 use App\Models\User;
 use App\Services\AgencyUploadPermit;
+use App\Services\PlatformSettingsService;
 use App\Services\PrivilegedCredentialSessions;
 use App\Services\RequiredAuditWriter;
 use App\Services\SafeAgencyImageUpload;
@@ -358,17 +359,19 @@ class AgencyProfileSettingsController extends Controller
             $user->password = Hash::make($validated['newPassword']);
             $sessions->revoke($user, $currentSessionId);
             $this->audit->record($request, 'agency.account.password_changed', $user);
-            Notification::create([
-                'user_id' => $user->id,
-                'agency_id' => $user->agency_id,
-                'type' => 'security.password_changed',
-                'title' => 'Password updated',
-                'message' => 'Your password was updated. Other active sessions have been signed out.',
-                'data' => ['changed_at' => now()->toISOString()],
-                'priority' => 'high',
-                'status' => 'unread',
-                'action_url' => '/agency/settings',
-            ]);
+            if (app(PlatformSettingsService::class)->systemNotificationsEnabled(PlatformSettingsService::SECURITY_ALERTS)) {
+                Notification::create([
+                    'user_id' => $user->id,
+                    'agency_id' => $user->agency_id,
+                    'type' => 'security.password_changed',
+                    'title' => 'Password updated',
+                    'message' => 'Your password was updated. Other active sessions have been signed out.',
+                    'data' => ['changed_at' => now()->toISOString()],
+                    'priority' => 'high',
+                    'status' => 'unread',
+                    'action_url' => '/agency/settings',
+                ]);
+            }
 
             return $user;
         });

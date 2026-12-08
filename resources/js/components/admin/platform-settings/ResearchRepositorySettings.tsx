@@ -23,13 +23,6 @@ const statusOptions: Array<{ value: ResearchStatus; label: string }> = [
     { value: 'published', label: 'Published' },
 ];
 
-function parseFileTypes(value: string) {
-    return value
-        .split(',')
-        .map((fileType) => fileType.trim().replace(/^\./, '').toUpperCase())
-        .filter(Boolean);
-}
-
 export function ResearchRepositorySettings({
     settings,
     errors,
@@ -59,20 +52,12 @@ export function ResearchRepositorySettings({
                 </Field>
                 <Field
                     label="Allowed File Types"
-                    error={errors.allowedFileTypes}
-                    hint="Active and enforced for PDF uploads."
+                    hint="Research uploads accept PDF only."
                 >
                     <input
                         value={settings.allowedFileTypes.join(', ')}
-                        onChange={(event) =>
-                            onChange({
-                                allowedFileTypes: parseFileTypes(
-                                    event.target.value,
-                                ),
-                            })
-                        }
+                        readOnly
                         className={inputClassName}
-                        placeholder="PDF, DOCX, XLSX"
                     />
                 </Field>
                 <Field

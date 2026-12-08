@@ -1475,6 +1475,10 @@ class AgencyResearchWriteController extends Controller
 
     private function notifyAgencyResearchCreated(Research $research): void
     {
+        if (! $this->settings->systemNotificationsEnabled()) {
+            return;
+        }
+
         UserNotificationPreferences::agencyAdmins(
             (int) $research->agency_id,
             'notifyNewResearchUploads',

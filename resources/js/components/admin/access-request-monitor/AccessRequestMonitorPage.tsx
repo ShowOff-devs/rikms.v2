@@ -1,3 +1,4 @@
+import { usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
 import {
@@ -49,6 +50,10 @@ const emptyFilterOptions: AccessRequestMonitorFilterOptions = {
 };
 
 export function AccessRequestMonitorPage() {
+    const permissions = usePage().props.auth.adminPermissions ?? [];
+    const canManage =
+        permissions.includes('*') ||
+        permissions.includes('access_monitoring.manage');
     const [topbarSearch, setTopbarSearch] = useState('');
     const [records, setRecords] = useState<AccessRequestMonitorRecord[]>([]);
     const [filters, setFilters] =
@@ -100,7 +105,11 @@ export function AccessRequestMonitorPage() {
                     setSummary(result.summary);
                     setAgencyChartData(result.requestsByAgency);
                     setFilterOptions(result.filterOptions);
-                    setTotalPages(Math.max(1, result.pagination.last_page));
+                    const lastPage = Math.max(1, result.pagination.last_page);
+                    setTotalPages(lastPage);
+                    if (currentPage > lastPage) {
+                        setCurrentPage(lastPage);
+                    }
                     setTotalResults(result.pagination.total);
                     setError(null);
                 })
@@ -160,13 +169,16 @@ export function AccessRequestMonitorPage() {
         );
     };
 
-    const handleMarkReviewed = async (record: AccessRequestMonitorRecord) => {
+    const handleMarkReviewed = async (
+        record: AccessRequestMonitorRecord,
+        notes: string,
+    ) => {
         setIsActionLoading(true);
         setError(null);
 
         try {
             const updatedRecord = await auditAccessDecision(record.id, {
-                actor: 'Super Admin',
+                notes: notes.trim() || undefined,
             });
             updateRecord(updatedRecord);
             setFeedback(`${record.researchTitle} audit was marked reviewed.`);
@@ -188,7 +200,6 @@ export function AccessRequestMonitorPage() {
             const updatedRecord = await overrideAccessRequestDecision(
                 record.id,
                 {
-                    actor: 'Super Admin',
                     reason,
                 },
             );
@@ -236,7 +247,9 @@ export function AccessRequestMonitorPage() {
             <main className="px-4 py-8 lg:px-8">
                 <div className="mx-auto flex max-w-[1230px] flex-col gap-6">
                     <AccessRequestMonitorHeader
-                        onExport={() => setIsExportOpen(true)}
+                        onExport={
+                            canManage ? () => setIsExportOpen(true) : undefined
+                        }
                     />
 
                     {error ? (
@@ -280,8 +293,14 @@ export function AccessRequestMonitorPage() {
                                 )
                             }
                             onView={setSelectedDetailsRecord}
-                            onAudit={setSelectedAuditRecord}
-                            onOverrideDeny={setSelectedOverrideRecord}
+                            onAudit={
+                                canManage ? setSelectedAuditRecord : undefined
+                            }
+                            onOverrideDeny={
+                                canManage
+                                    ? setSelectedOverrideRecord
+                                    : undefined
+                            }
                         />
                     </section>
 
@@ -309,6 +328,7 @@ export function AccessRequestMonitorPage() {
             />
 
             <AuditDecisionModal
+                key={selectedAuditRecord?.id}
                 record={selectedAuditRecord}
                 open={Boolean(selectedAuditRecord)}
                 isSaving={isActionLoading}

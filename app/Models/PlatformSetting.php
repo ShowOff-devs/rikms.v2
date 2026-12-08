@@ -21,6 +21,7 @@ class PlatformSetting extends Model
     protected $casts = [
         'is_public' => 'boolean',
         'is_encrypted' => 'boolean',
+        'notification_policy_confirmed' => 'boolean',
     ];
 
     public function updater()

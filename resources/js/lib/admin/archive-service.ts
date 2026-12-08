@@ -128,21 +128,6 @@ export async function getArchivedRecordsPage(
         topbarSearch?: string;
     },
 ): Promise<ArchivedRecordsPage> {
-    if (
-        options.filters.status === 'restored' ||
-        options.filters.status === 'pending-deletion' ||
-        (options.filters.recordType !== 'all' &&
-            options.filters.recordType !== recordType)
-    ) {
-        return {
-            records: [],
-            currentPage: 1,
-            perPage: options.perPage,
-            total: 0,
-            lastPage: 1,
-        };
-    }
-
     const params = new URLSearchParams({
         page: String(options.page),
         per_page: String(options.perPage),
@@ -270,27 +255,39 @@ export async function exportArchiveReport(
     options: ArchiveExportOptions,
 ): Promise<GeneratedArchiveReport> {
     const params = new URLSearchParams({
+        format: options.format,
+        date_range: options.dateRange,
         include_research: String(options.includeResearch),
         include_files: String(options.includeFiles),
         include_agencies: String(options.includeAgencies),
         include_users: String(options.includeUsers),
     });
 
+    if (
+        options.dateRange === 'custom' &&
+        options.startDate &&
+        options.endDate
+    ) {
+        params.set('start_date', options.startDate);
+        params.set('end_date', options.endDate);
+    }
+
     const response = await fetch(`/api/admin/archive/export?${params}`, {
         credentials: 'same-origin',
         headers: {
-            Accept: 'text/csv',
+            Accept: options.format === 'pdf' ? 'application/pdf' : 'text/csv',
             'X-Requested-With': 'XMLHttpRequest',
         },
     });
 
     if (!response.ok) {
-        throw new Error('Unable to export archive report.');
+        const error = await response.json().catch(() => null);
+        throw new Error(error?.message ?? 'Unable to export archive report.');
     }
 
     const { fileName } = await downloadResponseFile(
         response,
-        'admin-archive-report.csv',
+        `admin-archive-report.${options.format}`,
     );
 
     return {

@@ -29,7 +29,7 @@ export type AccessRequestMonitorRecord = {
     researchAccessPolicy?: string;
     decisionReason?: string;
     reviewerNotes?: string;
-    policyRuleUsed?: string;
+    decisionAccessPolicy?: string;
     processingDuration?: string;
     reviewerIpAddress?: string;
     reviewerDevice?: string;
@@ -42,11 +42,7 @@ export type AccessRequestMonitorFilters = {
     agency: string;
     status: AccessRequestStatus | 'all';
     dateRange:
-        | 'all'
-        | 'last-7-days'
-        | 'last-30-days'
-        | 'this-month'
-        | 'this-year';
+        'all' | 'last-7-days' | 'last-30-days' | 'this-month' | 'this-year';
     organization: string;
 };
 
@@ -70,11 +66,7 @@ export type AccessRequestsByAgency = {
 export type AccessReportExportFormat = 'pdf' | 'csv' | 'excel';
 
 export type AccessReportExportDateRange =
-    | 'last-7-days'
-    | 'last-30-days'
-    | 'this-month'
-    | 'this-year'
-    | 'custom';
+    'last-7-days' | 'last-30-days' | 'this-month' | 'this-year' | 'custom';
 
 export type AccessReportExportOptions = {
     format: AccessReportExportFormat;
@@ -96,11 +88,9 @@ export type AccessReportExportOptions = {
 
 export type AccessRequestOverridePayload = {
     reason: string;
-    actor?: string;
 };
 
 export type AccessRequestAuditPayload = {
-    actor?: string;
     notes?: string;
 };
 

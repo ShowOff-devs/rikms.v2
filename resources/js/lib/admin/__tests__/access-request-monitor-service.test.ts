@@ -4,9 +4,46 @@ import { getAccessRequestMonitorRecords } from '@/lib/admin/access-request-monit
 afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+    vi.useRealTimers();
 });
 
 describe('access request monitoring service', () => {
+    it.each([
+        ['last-7-days', '2026-12-02'],
+        ['last-30-days', '2026-11-09'],
+    ] as const)(
+        'uses inclusive local calendar boundaries for %s',
+        async (dateRange, start) => {
+            vi.useFakeTimers();
+            vi.setSystemTime(new Date(2026, 11, 8, 0, 15));
+            const fetchMock = vi
+                .fn<typeof fetch>()
+                .mockImplementation(async () =>
+                    Response.json({
+                        data: [],
+                        meta: {
+                            pagination: {},
+                            summary: {},
+                            requests_by_agency: [],
+                            filter_options: {},
+                        },
+                    }),
+                );
+            vi.stubGlobal('fetch', fetchMock);
+
+            await getAccessRequestMonitorRecords({ dateRange });
+
+            const [url] = fetchMock.mock.calls[0];
+            const params = new URL(String(url), 'https://example.test')
+                .searchParams;
+            expect(params.get('date_from')).toBe(start);
+            expect(params.get('date_to')).toBe('2026-12-08');
+            expect(params.get('timezone')).toBe(
+                Intl.DateTimeFormat().resolvedOptions().timeZone,
+            );
+        },
+    );
+
     it('uses server filters and authoritative audit and pagination metadata', async () => {
         const fetchMock = vi.fn().mockResolvedValue(
             new Response(

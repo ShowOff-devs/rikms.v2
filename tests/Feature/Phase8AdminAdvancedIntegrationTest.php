@@ -182,6 +182,114 @@ test('admin access monitoring APIs are protected and filtered from relational ac
         ->assertJsonPath('data.0.requester_email', 'phase8@example.test');
 });
 
+test('access monitoring validates list and export filters', function () {
+    $this->actingAs(createPhase8User('super_admin'));
+
+    foreach (['access-monitoring', 'access-monitoring/export'] as $path) {
+        foreach ([
+            'date_from=2026-02-30' => 'date_from',
+            'date_from=2026-12-08&date_to=2026-12-07' => 'date_to',
+            'status=unknown' => 'status',
+            'statuses=approved,unknown' => 'statuses',
+            'agency_id=zero' => 'agency_id',
+            'timezone=invalid' => 'timezone',
+        ] as $query => $field) {
+            $this->getJson("/api/admin/{$path}?{$query}")
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors($field);
+        }
+    }
+});
+
+test('access monitoring preserves historical research and respects local request dates', function () {
+    $agency = createPhase8Agency('history');
+    $research = createPhase8Research($agency, createPhase8User('agency_admin', $agency));
+    $base = ['research_id' => $research->id, 'agency_id' => $agency->id, 'status' => 'denied'];
+
+    $before = AccessRequest::query()->create($base + ['requested_at' => '2026-12-07 15:59:59']);
+    $inside = AccessRequest::query()->create($base + ['requested_at' => '2026-12-07 16:00:00']);
+    AccessRequest::query()->create($base + ['requested_at' => '2026-12-08 16:00:00']);
+    AuditLog::query()->create([
+        'event' => 'access_request.denied',
+        'auditable_type' => $inside->getMorphClass(),
+        'auditable_id' => $inside->id,
+        'metadata' => ['research_access_level' => 'request_required'],
+        'created_at' => now(),
+    ]);
+    $research->delete();
+
+    $this->actingAs(createPhase8User('super_admin'));
+    $filter = 'agency=HISTORY&search=Relational&date_from=2026-12-08&date_to=2026-12-08&timezone=Asia%2FShanghai';
+    $this->getJson("/api/admin/access-monitoring?{$filter}")
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.id', $inside->id)
+        ->assertJsonPath('data.0.agency.name', $agency->name)
+        ->assertJsonPath('data.0.research.title', $research->title)
+        ->assertJsonPath('meta.requests_by_agency.0', ['agency' => 'HISTORY', 'count' => 1]);
+
+    $this->getJson("/api/admin/access-requests/{$inside->id}")
+        ->assertOk()
+        ->assertJsonPath('data.decision_access_policy', 'request_required');
+
+    $csv = $this->get("/api/admin/access-monitoring/export?{$filter}")->assertOk()->streamedContent();
+    expect($csv)->toContain($inside->id.',')->toContain($research->title)->not->toContain($before->id.',');
+});
+
+test('access monitoring enforces delegated view and manage permissions', function () {
+    $agency = createPhase8Agency('scope-owner');
+    $other = createPhase8Agency('scope-other');
+    $viewer = createPhase8User('monitor_viewer', $agency);
+    $role = createPhase8Role('monitor_viewer');
+    $role->update(['access_scope' => 'agency']);
+
+    $permissions = collect(['view', 'manage'])->mapWithKeys(fn ($action) => [
+        $action => Permission::query()->firstOrCreate(['slug' => 'access_monitoring.'.$action], [
+            'name' => 'Access Monitoring '.$action,
+            'module' => 'access_monitoring',
+        ])->id,
+    ]);
+    $role->permissions()->sync([$permissions['view']]);
+
+    [$ownRequest, $otherRequest] = collect([$agency, $other])->map(function (Agency $owner) {
+        $research = createPhase8Research($owner, createPhase8User('agency_admin', $owner));
+        $accessRequest = AccessRequest::query()->create([
+            'agency_id' => $owner->id,
+            'research_id' => $research->id,
+            'status' => 'denied',
+        ]);
+        AuditLog::query()->create([
+            'event' => 'access_request.denied',
+            'auditable_type' => $accessRequest->getMorphClass(),
+            'auditable_id' => $accessRequest->id,
+            'created_at' => now(),
+        ]);
+
+        return $accessRequest;
+    })->all();
+
+    $this->getJson('/api/admin/access-monitoring/events')->assertUnauthorized();
+    $this->getJson("/api/admin/access-requests/{$ownRequest->id}")->assertUnauthorized();
+
+    $this->actingAs($viewer->fresh())->getJson('/api/admin/access-monitoring')->assertForbidden();
+
+    $role->update(['access_scope' => 'system']);
+    $this->actingAs($viewer->fresh());
+    $this->getJson('/api/admin/access-monitoring')->assertOk()->assertJsonCount(2, 'data');
+    $this->getJson('/api/admin/access-monitoring/events')->assertOk()->assertJsonCount(2, 'data');
+    $this->getJson("/api/admin/access-requests/{$ownRequest->id}")->assertOk();
+    $this->getJson("/api/admin/access-requests/{$otherRequest->id}")->assertOk();
+    $this->getJson('/api/admin/access-monitoring/export')->assertForbidden();
+    $this->postJson("/api/admin/access-requests/{$ownRequest->id}/audit-reviewed")->assertForbidden();
+    $this->postJson("/api/admin/access-requests/{$ownRequest->id}/override-deny")->assertForbidden();
+
+    $role->permissions()->attach($permissions['manage']);
+    $this->actingAs($viewer->fresh());
+    $this->postJson("/api/admin/access-requests/{$ownRequest->id}/audit-reviewed", ['notes' => 'Verified'])
+        ->assertOk()->assertJsonPath('data.audit_status', 'reviewed');
+    $this->get('/api/admin/access-monitoring/export')->assertOk();
+});
+
 test('access monitoring tracks independent audits and safely revokes overridden approvals', function () {
     $agency = createPhase8Agency('access-monitor-integrity');
     $agencyAdmin = createPhase8User('agency_admin', $agency);
@@ -1469,7 +1577,6 @@ test('platform settings bulk update creates page settings and logo upload stores
         'settings' => [
             'site.name' => 'RIKMS Pilot',
             'site.short_name' => 'RIKMS',
-            'uploads.allowed_file_types' => ['PDF', 'DOCX'],
             'security.failed_login_threshold' => 5,
             'maintenance.enabled' => false,
             'backup.frequency' => 'Daily at 03:00 AM',
@@ -1483,9 +1590,8 @@ test('platform settings bulk update creates page settings and logo upload stores
     $this->actingAs($superAdmin)
         ->postJson('/api/admin/platform-settings/bulk-update', $payload)
         ->assertOk()
-        ->assertJsonPath('meta.updated_count', 6)
-        ->assertJsonFragment(['key' => 'site.short_name', 'value' => 'RIKMS'])
-        ->assertJsonFragment(['key' => 'uploads.allowed_file_types', 'value' => '["PDF","DOCX"]']);
+        ->assertJsonPath('meta.updated_count', 5)
+        ->assertJsonFragment(['key' => 'site.short_name', 'value' => 'RIKMS']);
 
     $this->actingAs($superAdmin)
         ->post('/api/admin/platform-settings/logo', [

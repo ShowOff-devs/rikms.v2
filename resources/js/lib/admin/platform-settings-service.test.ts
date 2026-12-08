@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
     buildPlatformSettingsUpdate,
+    getPlatformSettings,
     updatePlatformSettings,
 } from '@/lib/admin/platform-settings-service';
 import type { PlatformSettings } from '@/types/platform-settings';
@@ -114,11 +115,48 @@ describe('buildPlatformSettingsUpdate', () => {
         const changed = structuredClone(initial);
         changed.backup.lastBackupAt = '2026-10-14T08:00:00Z';
         changed.backup.backupStatus = 'completed';
+        changed.repository.allowedFileTypes = ['DOCX'];
 
         expect(buildPlatformSettingsUpdate(changed, initial)).toEqual({
             settings: {},
             expected_versions: {},
         });
+    });
+});
+
+it('loads effective policy values without changing saved preferences', async () => {
+    vi.stubGlobal(
+        'fetch',
+        vi.fn().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    data: [
+                        {
+                            key: 'access_requests.enabled',
+                            type: 'boolean',
+                            value: 'true',
+                            effective_value: false,
+                        },
+                        {
+                            key: 'security.require_mfa_super_admins',
+                            type: 'boolean',
+                            value: 'false',
+                            effective_value: true,
+                        },
+                    ],
+                }),
+            ),
+        ),
+    );
+
+    const settings = await getPlatformSettings();
+    expect(settings.accessControl).toMatchObject({
+        accessRequestEnabled: true,
+        effectiveAccessRequestEnabled: false,
+    });
+    expect(settings.security).toMatchObject({
+        requireMfaForSuperAdmins: false,
+        effectiveRequireMfaForSuperAdmins: true,
     });
 });
 
@@ -132,6 +170,31 @@ describe('updatePlatformSettings', () => {
             initial,
         );
         expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('includes a logo file and its version in the same settings write', async () => {
+        const fetchMock = vi
+            .fn()
+            .mockImplementation(
+                async () => new Response(JSON.stringify({ data: [] })),
+            );
+        vi.stubGlobal('fetch', fetchMock);
+        const initial = settingsFixture();
+        initial.versions['site.logo_url'] = 'a'.repeat(64);
+        const logo = new File(['image'], 'logo.png', { type: 'image/png' });
+
+        await updatePlatformSettings(initial, initial, false, logo);
+
+        const [url, options] = fetchMock.mock.calls[0];
+        expect(url).toBe('/api/admin/platform-settings/bulk-update');
+        const body = options.body as FormData;
+        expect(body.get('logo')).toEqual(logo);
+        expect(JSON.parse(String(body.get('payload')))).toEqual({
+            settings: { 'site.logo_url': null },
+            expected_versions: { 'site.logo_url': 'a'.repeat(64) },
+            confirm_maintenance_mode: false,
+        });
+        expect(fetchMock).toHaveBeenCalledTimes(2);
     });
 
     it('submits matching keys and refreshes settings and versions after save', async () => {

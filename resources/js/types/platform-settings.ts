@@ -44,12 +44,14 @@ export type PlatformSettings = {
     };
     accessControl: {
         accessRequestEnabled: boolean;
+        effectiveAccessRequestEnabled?: boolean;
         defaultAccessPolicy: AccessPolicy;
         embargoOverrideEnabled: boolean;
         embargoDurationMonths?: number;
     };
     security: {
         requireMfaForSuperAdmins: boolean;
+        effectiveRequireMfaForSuperAdmins?: boolean;
         loginAlertsEnabled: boolean;
         failedLoginThreshold: number;
         lockoutDurationMinutes: number;

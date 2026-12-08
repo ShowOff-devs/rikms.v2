@@ -13,12 +13,16 @@ use App\Support\AuditLogger;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
 class AdminPlatformSettingController extends Controller
 {
+    private const LOGO_RULES = ['file', 'image', 'mimetypes:image/png,image/jpeg,image/webp', 'mimes:png,jpg,jpeg,webp', 'max:2048', 'dimensions:min_width=16,min_height=16,max_width=4096,max_height=4096'];
+
     public function pdfWatermarkReadiness(PdfWatermarkService $watermarks): JsonResponse
     {
         $ready = $watermarks->ready(roundTrip: true);
@@ -43,64 +47,37 @@ class AdminPlatformSettingController extends Controller
             'expected_version' => ['sometimes', 'nullable', 'string', 'size:64'],
         ]);
 
-        $definition = $settings->definition($setting->key);
-
-        if (! $definition) {
+        if (! $settings->has($setting->key)) {
             throw ValidationException::withMessages([
                 'setting' => 'Unknown platform setting.',
             ]);
         }
 
-        $oldValues = $this->auditValues($setting);
-
-        if (array_key_exists('expected_version', $validated)
-            && $this->settingVersion($setting) !== $validated['expected_version']) {
-            return ApiResponse::error(
-                'This setting was changed by another administrator. Refresh before saving again.',
-                ['setting' => ['The platform setting has changed since it was loaded.']],
-                409,
-            );
-        }
-
-        $type = (string) $definition['type'];
-        $value = $settings->normalize($setting->key, $validated['value'] ?? null);
-
-        $this->ensureMaintenanceEnableWasConfirmed(
-            $setting->key,
-            $value,
-            (bool) ($validated['confirm_maintenance_mode'] ?? false),
-            $settings,
-        );
-
-        $setting->forceFill([
-            'value' => $settings->serialize($setting->key, $value),
-            'type' => $type,
-            'group' => $definition['group'] ?? $setting->group,
-            'label' => $definition['label'] ?? $setting->label,
-            'description' => $definition['description'] ?? $setting->description,
-            'is_public' => (bool) ($definition['is_public'] ?? false),
-            'is_encrypted' => false,
-            'updated_by' => $request->user()->id,
-        ])->save();
-
-        AuditLogger::record(
-            $request,
-            'platform_setting.updated',
-            $setting,
-            $oldValues,
-            $this->auditValues($setting->fresh()),
-        );
-
-        $settings->forgetCache();
+        $updated = $this->saveSettings($request, $settings, [
+            'settings' => [$setting->key => $validated['value'] ?? null],
+            'expected_versions' => array_key_exists('expected_version', $validated)
+                ? [$setting->key => $validated['expected_version']]
+                : [],
+            'confirm_maintenance_mode' => $validated['confirm_maintenance_mode'] ?? false,
+        ]);
 
         return ApiResponse::success(
             'Platform setting updated.',
-            (new PlatformSettingResource($setting->fresh()))->resolve($request),
+            (new PlatformSettingResource($updated->first()))->resolve($request),
         );
     }
 
     public function bulkUpdate(Request $request, PlatformSettingsService $settings): JsonResponse
     {
+        if ($request->hasFile('logo') || $request->has('payload')) {
+            $multipart = $request->validate([
+                'payload' => ['required', 'string', 'json'],
+                'logo' => ['required', ...self::LOGO_RULES],
+            ]);
+            $payload = json_decode($multipart['payload'], true);
+            $request->replace(is_array($payload) ? $payload : []);
+        }
+
         $validated = $request->validate([
             'settings' => ['required', 'array', 'max:100'],
             'settings.*' => ['nullable'],
@@ -128,72 +105,12 @@ class AdminPlatformSettingController extends Controller
             ]);
         }
 
-        if (array_key_exists(PlatformSettingsService::MAINTENANCE_ENABLED, $validated['settings'])) {
-            $maintenanceEnabled = $settings->normalize(
-                PlatformSettingsService::MAINTENANCE_ENABLED,
-                $validated['settings'][PlatformSettingsService::MAINTENANCE_ENABLED],
-            );
-
-            $this->ensureMaintenanceEnableWasConfirmed(
-                PlatformSettingsService::MAINTENANCE_ENABLED,
-                $maintenanceEnabled,
-                (bool) ($validated['confirm_maintenance_mode'] ?? false),
-                $settings,
-            );
+        $logo = $multipart['logo'] ?? null;
+        if ($logo && ! array_key_exists('site.logo_url', $validated['settings'])) {
+            throw ValidationException::withMessages(['logo' => 'Include the logo setting in the update.']);
         }
 
-        $updated = DB::transaction(function () use ($request, $validated, $settings) {
-            $existingSettings = PlatformSetting::query()
-                ->whereIn('key', array_keys($validated['settings']))
-                ->lockForUpdate()
-                ->get()
-                ->keyBy('key');
-
-            foreach ($validated['expected_versions'] ?? [] as $key => $expectedVersion) {
-                $existingSetting = $existingSettings->get($key);
-                $actualVersion = $existingSetting ? $this->settingVersion($existingSetting) : null;
-
-                if ($actualVersion !== $expectedVersion) {
-                    throw new HttpResponseException(ApiResponse::error(
-                        'Platform settings changed while you were editing. Refresh before saving again.',
-                        ['settings.'.$key => ['This setting has changed since it was loaded.']],
-                        409,
-                    ));
-                }
-            }
-
-            return collect($validated['settings'])
-                ->map(function ($value, string $key) use ($request, $settings, $existingSettings): PlatformSetting {
-                    $definition = $settings->definition($key);
-                    $setting = $existingSettings->get($key) ?? new PlatformSetting(['key' => $key]);
-                    $oldValues = $setting->exists ? $this->auditValues($setting) : null;
-                    $normalizedValue = $settings->normalize($key, $value);
-
-                    $setting->forceFill([
-                        'value' => $settings->serialize($key, $normalizedValue),
-                        'type' => $definition['type'],
-                        'group' => $definition['group'],
-                        'label' => $definition['label'],
-                        'description' => $definition['description'] ?? $setting->description,
-                        'is_public' => (bool) ($definition['is_public'] ?? false),
-                        'is_encrypted' => false,
-                        'updated_by' => $request->user()->id,
-                    ])->save();
-
-                    AuditLogger::record(
-                        $request,
-                        'platform_setting.updated',
-                        $setting,
-                        $oldValues,
-                        $this->auditValues($setting),
-                    );
-
-                    return $setting;
-                })
-                ->values();
-        });
-
-        $settings->forgetCache();
+        $updated = $this->saveSettings($request, $settings, $validated, $logo);
 
         AuditLogger::record(
             $request,
@@ -210,10 +127,104 @@ class AdminPlatformSettingController extends Controller
         );
     }
 
+    private function saveSettings(Request $request, PlatformSettingsService $settings, array $validated, ?UploadedFile $logo = null): Collection
+    {
+        $values = collect($validated['settings'])->map(
+            fn (mixed $value, string $key): mixed => $settings->normalize($key, $value),
+        )->all();
+        $enabledKey = PlatformSettingsService::MAINTENANCE_ENABLED;
+        $noticeKey = PlatformSettingsService::MAINTENANCE_NOTICE_TEXT;
+        $keys = array_keys($values);
+        $changesMaintenance = array_intersect($keys, [$enabledKey, $noticeKey]) !== [];
+        if ($changesMaintenance) {
+            $keys = array_unique([...$keys, $enabledKey, $noticeKey]);
+        }
+        $path = null;
+
+        try {
+            $updated = DB::transaction(function () use ($request, $validated, $settings, $logo, $values, $keys, $changesMaintenance, &$path) {
+                $existingSettings = PlatformSetting::query()
+                    ->whereIn('key', $keys)
+                    ->orderBy('key')
+                    ->lockForUpdate()
+                    ->get()
+                    ->keyBy('key');
+
+                foreach ($validated['expected_versions'] ?? [] as $key => $expectedVersion) {
+                    $existingSetting = $existingSettings->get($key);
+                    $actualVersion = $existingSetting ? $this->settingVersion($existingSetting) : null;
+
+                    if ($actualVersion !== $expectedVersion) {
+                        throw new HttpResponseException(ApiResponse::error(
+                            'Platform settings changed while you were editing. Refresh before saving again.',
+                            ['settings.'.$key => ['This setting has changed since it was loaded.']],
+                            409,
+                        ));
+                    }
+                }
+
+                if ($changesMaintenance) {
+                    $this->validateMaintenance($values, $existingSettings, $settings, (bool) ($validated['confirm_maintenance_mode'] ?? false));
+                }
+
+                if ($logo) {
+                    $storedPath = $logo->store('platform/logos', 'public');
+                    if ($storedPath === false) {
+                        throw new \RuntimeException('Unable to store the platform logo.');
+                    }
+                    $path = $storedPath;
+                    $values['site.logo_url'] = Storage::disk('public')->url($path);
+                    AuditLogger::record($request, 'platform_setting.logo_uploaded', null, null, [
+                        'logo_url' => $values['site.logo_url'],
+                        'file_name' => $logo->getClientOriginalName(),
+                    ]);
+                }
+
+                return collect($values)
+                    ->map(function ($value, string $key) use ($request, $settings, $existingSettings): PlatformSetting {
+                        $definition = $settings->definition($key);
+                        $setting = $existingSettings->get($key) ?? new PlatformSetting(['key' => $key]);
+                        $oldValues = $setting->exists ? $this->auditValues($setting) : null;
+                        $setting->forceFill([
+                            'value' => $settings->serialize($key, $value),
+                            'type' => $definition['type'],
+                            'group' => $definition['group'],
+                            'label' => $definition['label'],
+                            'description' => $definition['description'] ?? $setting->description,
+                            'is_public' => (bool) ($definition['is_public'] ?? false),
+                            'is_encrypted' => false,
+                            'updated_by' => $request->user()->id,
+                            'notification_policy_confirmed' => str_starts_with($key, 'notifications.'),
+                        ])->save();
+
+                        AuditLogger::record(
+                            $request,
+                            'platform_setting.updated',
+                            $setting,
+                            $oldValues,
+                            $this->auditValues($setting),
+                        );
+
+                        return $setting;
+                    })
+                    ->values();
+            });
+        } catch (\Throwable $exception) {
+            if ($path !== null) {
+                Storage::disk('public')->delete($path);
+            }
+
+            throw $exception;
+        }
+        $settings->forgetCache();
+
+        return $updated;
+    }
+
     public function uploadLogo(Request $request): JsonResponse
     {
         $validated = $request->validate([
-            'logo' => ['required', 'file', 'image', 'mimetypes:image/png,image/jpeg,image/webp', 'mimes:png,jpg,jpeg,webp', 'max:2048', 'dimensions:min_width=16,min_height=16,max_width=4096,max_height=4096'],
+            'logo' => ['required', ...self::LOGO_RULES],
         ]);
 
         $path = $validated['logo']->store('platform/logos', 'public');
@@ -254,24 +265,36 @@ class AdminPlatformSettingController extends Controller
             (string) $setting->value,
             (string) $setting->type,
             $setting->updated_at?->toISOString() ?? '',
+            ...($setting->notification_policy_confirmed ? ['confirmed'] : []),
         ]));
     }
 
-    private function ensureMaintenanceEnableWasConfirmed(
-        string $key,
-        mixed $value,
-        bool $confirmed,
+    private function validateMaintenance(
+        array $values,
+        Collection $existing,
         PlatformSettingsService $settings,
+        bool $confirmed,
     ): void {
-        if ($key !== PlatformSettingsService::MAINTENANCE_ENABLED
-            || $value !== true
-            || $settings->maintenanceEnabled()
-            || $confirmed) {
+        $enabledKey = PlatformSettingsService::MAINTENANCE_ENABLED;
+        $noticeKey = PlatformSettingsService::MAINTENANCE_NOTICE_TEXT;
+        $wasEnabled = filter_var($existing->get($enabledKey)?->value, FILTER_VALIDATE_BOOLEAN);
+        if (! ($values[$enabledKey] ?? $wasEnabled)) {
             return;
         }
 
-        throw ValidationException::withMessages([
-            'confirm_maintenance_mode' => 'Confirm maintenance mode before enabling it.',
-        ]);
+        if (! $wasEnabled && ! $confirmed) {
+            throw ValidationException::withMessages([
+                'confirm_maintenance_mode' => 'Confirm maintenance mode before enabling it.',
+            ]);
+        }
+
+        $notice = array_key_exists($noticeKey, $values)
+            ? $values[$noticeKey]
+            : ($existing->get($noticeKey)?->value ?? $settings->definition($noticeKey)['default']);
+        if (trim((string) $notice) === '') {
+            throw ValidationException::withMessages([
+                'settings.'.$noticeKey => 'Maintenance message is required when maintenance mode is enabled.',
+            ]);
+        }
     }
 }

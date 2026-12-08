@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Api\Concerns\RespondsWithApiPagination;
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Admin\AccessMonitoringFilterRequest;
 use App\Http\Resources\AccessRequestResource;
 use App\Http\Resources\AuditLogResource;
 use App\Models\AccessRequest;
@@ -15,6 +16,7 @@ use App\Support\CsvExport;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
@@ -22,35 +24,44 @@ class AdminAccessMonitoringController extends Controller
 {
     use RespondsWithApiPagination;
 
+    private const REQUEST_DATE = 'coalesce(access_requests.requested_at, access_requests.created_at)';
+
+    private const AGENCY_NAME = "coalesce(nullif(monitor_agency.short_name, ''), monitor_agency.name)";
+
+    private function monitoringRelations(): array
+    {
+        return [
+            'requester', 'reviewer', 'auditLogs.user',
+            'agency' => fn ($query) => $query->withTrashed(),
+            'research' => fn ($query) => $query->withTrashed()->with(['agency' => fn ($query) => $query->withTrashed()]),
+        ];
+    }
+
     public function __construct(private readonly AccessRequestEmailNotificationService $emailNotifications) {}
 
-    public function index(Request $request): JsonResponse
+    public function index(AccessMonitoringFilterRequest $request): JsonResponse
     {
         $query = $this->filteredQuery($request);
 
         $summaryQuery = clone $query;
         $summary = [
             'total' => (clone $summaryQuery)->count(),
-            'pending' => (clone $summaryQuery)->where('status', 'pending')->count(),
-            'approved' => (clone $summaryQuery)->where('status', 'approved')->count(),
-            'denied' => (clone $summaryQuery)->where('status', 'denied')->count(),
+            'pending' => (clone $summaryQuery)->where('access_requests.status', 'pending')->count(),
+            'approved' => (clone $summaryQuery)->where('access_requests.status', 'approved')->count(),
+            'denied' => (clone $summaryQuery)->where('access_requests.status', 'denied')->count(),
         ];
-        $chartSource = (clone $query)
-            ->withoutEagerLoads()
+        $requestsByAgency = (clone $query)
+            ->toBase()
             ->reorder()
-            ->select(['access_requests.id', 'access_requests.research_id']);
-        $requestsByAgency = DB::query()
-            ->fromSub($chartSource, 'filtered_access_requests')
-            ->leftJoin('research', 'research.id', '=', 'filtered_access_requests.research_id')
-            ->leftJoin('agencies', 'agencies.id', '=', 'research.agency_id')
-            ->selectRaw("coalesce(agencies.short_name, agencies.name, 'Unassigned') as agency, count(*) as aggregate")
-            ->groupBy('agencies.id', 'agencies.short_name', 'agencies.name')
+            ->select([])
+            ->selectRaw('coalesce('.self::AGENCY_NAME.", 'Unassigned') as agency, count(*) as aggregate")
+            ->groupBy('monitor_agency.id', 'monitor_agency.short_name', 'monitor_agency.name')
             ->orderByDesc('aggregate')
             ->get()
             ->map(fn ($row): array => ['agency' => $row->agency, 'count' => (int) $row->aggregate])
             ->all();
 
-        $paginator = $query->paginate($this->perPage($request));
+        $paginator = $query->with($this->monitoringRelations())->paginate($this->perPage($request));
 
         return ApiResponse::success(
             'Admin access monitoring retrieved.',
@@ -73,7 +84,7 @@ class AdminAccessMonitoringController extends Controller
 
     public function show(Request $request, AccessRequest $accessRequest): JsonResponse
     {
-        $accessRequest->load(['research.agency', 'requester', 'reviewer', 'auditLogs.user']);
+        $accessRequest->load($this->monitoringRelations());
 
         return ApiResponse::success(
             'Admin access request retrieved.',
@@ -113,7 +124,7 @@ class AdminAccessMonitoringController extends Controller
 
         return ApiResponse::success(
             'Access request audit marked reviewed.',
-            (new AccessRequestResource($accessRequest->load(['research.agency', 'requester', 'reviewer', 'auditLogs.user'])))->resolve($request),
+            (new AccessRequestResource($accessRequest->load($this->monitoringRelations())))->resolve($request),
         );
     }
 
@@ -169,7 +180,7 @@ class AdminAccessMonitoringController extends Controller
 
         return ApiResponse::success(
             'Access request decision overridden.',
-            (new AccessRequestResource($accessRequest->load(['research.agency', 'requester', 'reviewer', 'auditLogs.user'])))->resolve($request),
+            (new AccessRequestResource($accessRequest->load($this->monitoringRelations())))->resolve($request),
             ['email_notification' => $emailNotification->status],
         );
     }
@@ -192,9 +203,12 @@ class AdminAccessMonitoringController extends Controller
         );
     }
 
-    public function export(Request $request): StreamedResponse
+    public function export(AccessMonitoringFilterRequest $request): StreamedResponse
     {
         $fileName = 'access-monitoring-'.now()->format('Y-m-d').'.csv';
+        $query = $this->filteredQuery($request)
+            ->addSelect('monitor_research.title as export_research')
+            ->selectRaw(self::AGENCY_NAME.' as export_agency');
 
         AuditLogger::record(
             $request,
@@ -205,17 +219,17 @@ class AdminAccessMonitoringController extends Controller
             $request->query(),
         );
 
-        return response()->streamDownload(function () use ($request): void {
+        return response()->streamDownload(function () use ($query): void {
             $handle = fopen('php://output', 'w');
             fputcsv($handle, ['ID', 'Research', 'Agency', 'Requester Email', 'Status', 'Requested At', 'Reviewed At']);
 
-            $this->filteredQuery($request)
+            $query
                 ->chunk(200, function ($accessRequests) use ($handle): void {
                     foreach ($accessRequests as $accessRequest) {
                         fputcsv($handle, CsvExport::row([
                             $accessRequest->id,
-                            $accessRequest->research?->title,
-                            $accessRequest->research?->agency?->short_name ?: $accessRequest->research?->agency?->name,
+                            $accessRequest->export_research,
+                            $accessRequest->export_agency,
                             $accessRequest->requester_email,
                             $accessRequest->status,
                             $accessRequest->requested_at?->toDateTimeString() ?: $accessRequest->created_at?->toDateTimeString(),
@@ -231,30 +245,30 @@ class AdminAccessMonitoringController extends Controller
     private function filteredQuery(Request $request): Builder
     {
         $agency = $request->query('agency_id', $request->query('agency'));
+        $timezone = $request->query('timezone', config('app.timezone'));
+        $dateBoundary = fn (string $field) => Carbon::createFromFormat('!Y-m-d', $request->query($field), $timezone);
 
-        return AccessRequest::query()
-            ->with(['research.agency', 'requester', 'reviewer', 'auditLogs.user'])
+        return $this->monitorQuery()
             ->when($agency !== null && $agency !== '' && $agency !== 'all', function (Builder $query) use ($agency): void {
                 $query->where(function (Builder $query) use ($agency): void {
                     if (is_numeric($agency)) {
-                        $query->where('agency_id', (int) $agency)
-                            ->orWhereHas('research', fn (Builder $query) => $query->where('agency_id', (int) $agency));
+                        $query->where('monitor_agency.id', (int) $agency);
 
                         return;
                     }
 
-                    $query->whereHas('research.agency', fn (Builder $query) => $query->where('name', $agency)->orWhere('short_name', $agency));
+                    $query->where('monitor_agency.name', $agency)->orWhere('monitor_agency.short_name', $agency);
                 });
             })
-            ->when($request->filled('status'), fn (Builder $query) => $query->where('status', $request->string('status')))
-            ->when($request->filled('statuses'), fn (Builder $query) => $query->whereIn('status', collect(explode(',', $request->string('statuses')->toString()))->map(fn (string $status): string => trim($status))->filter()->all()))
-            ->when($request->filled('decision_status'), fn (Builder $query) => $query->where('status', $request->string('decision_status')))
-            ->when($request->filled('research_id'), fn (Builder $query) => $query->where('research_id', $request->integer('research_id')))
+            ->when($request->filled('status'), fn (Builder $query) => $query->where('access_requests.status', $request->string('status')))
+            ->when($request->filled('statuses'), fn (Builder $query) => $query->whereIn('access_requests.status', array_map('trim', explode(',', $request->query('statuses')))))
+            ->when($request->filled('decision_status'), fn (Builder $query) => $query->where('access_requests.status', $request->string('decision_status')))
+            ->when($request->filled('research_id'), fn (Builder $query) => $query->where('access_requests.research_id', $request->integer('research_id')))
             ->when($request->filled('requester_email'), fn (Builder $query) => $query->where('requester_email', 'like', '%'.$request->string('requester_email')->trim().'%'))
             ->when($request->filled('organization'), fn (Builder $query) => $query->where('requester_affiliation', $request->string('organization')))
-            ->when($request->filled('access_level'), fn (Builder $query) => $query->whereHas('research', fn (Builder $query) => $query->where('access_level', $request->string('access_level'))))
-            ->when($request->filled('date_from'), fn (Builder $query) => $query->whereDate('created_at', '>=', $request->date('date_from')))
-            ->when($request->filled('date_to'), fn (Builder $query) => $query->whereDate('created_at', '<=', $request->date('date_to')))
+            ->when($request->filled('access_level'), fn (Builder $query) => $query->where('monitor_research.access_level', $request->string('access_level')))
+            ->when($request->filled('date_from'), fn (Builder $query) => $query->whereRaw(self::REQUEST_DATE.' >= ?', [$dateBoundary('date_from')->setTimezone(config('app.timezone'))]))
+            ->when($request->filled('date_to'), fn (Builder $query) => $query->whereRaw(self::REQUEST_DATE.' < ?', [$dateBoundary('date_to')->addDay()->setTimezone(config('app.timezone'))]))
             ->when($request->filled('search'), function (Builder $query) use ($request): void {
                 $keywords = preg_split('/\s+/', $request->string('search')->trim()->toString()) ?: [];
 
@@ -264,27 +278,39 @@ class AdminAccessMonitoringController extends Controller
                         $query->where('requester_name', 'like', $keyword)
                             ->orWhere('requester_email', 'like', $keyword)
                             ->orWhere('requester_affiliation', 'like', $keyword)
-                            ->orWhereHas('research', fn (Builder $query) => $query->where('title', 'like', $keyword))
-                            ->orWhereHas('research.agency', fn (Builder $query) => $query->where('name', 'like', $keyword)->orWhere('short_name', 'like', $keyword));
+                            ->orWhere('monitor_research.title', 'like', $keyword)
+                            ->orWhere('monitor_agency.name', 'like', $keyword)
+                            ->orWhere('monitor_agency.short_name', 'like', $keyword);
                     });
                 }
             })
-            ->orderBy('created_at', $this->sortDirection($request));
+            ->orderByRaw(self::REQUEST_DATE.' '.$this->sortDirection($request))
+            ->orderBy('access_requests.id', $this->sortDirection($request));
+    }
+
+    private function monitorQuery(): Builder
+    {
+        return AccessRequest::query()
+            ->select('access_requests.*')
+            ->leftJoin('research as monitor_research', 'monitor_research.id', '=', 'access_requests.research_id')
+            ->leftJoin('agencies as monitor_agency', 'monitor_agency.id', '=', DB::raw('coalesce(access_requests.agency_id, monitor_research.agency_id)'));
     }
 
     private function filterOptions(): array
     {
+        $query = $this->monitorQuery()->toBase();
+
         return [
-            'agencies' => DB::table('access_requests')
-                ->join('research', 'research.id', '=', 'access_requests.research_id')
-                ->join('agencies', 'agencies.id', '=', 'research.agency_id')
-                ->whereNull('access_requests.deleted_at')
-                ->selectRaw('coalesce(agencies.short_name, agencies.name) as agency_name')
+            'agencies' => (clone $query)
+                ->whereNotNull('monitor_agency.id')
+                ->select([])
+                ->selectRaw(self::AGENCY_NAME.' as agency_name')
                 ->distinct()
                 ->orderBy('agency_name')
                 ->pluck('agency_name')
                 ->all(),
-            'organizations' => AccessRequest::query()
+            'organizations' => $query
+                ->select('requester_affiliation')
                 ->whereNotNull('requester_affiliation')
                 ->distinct()
                 ->orderBy('requester_affiliation')

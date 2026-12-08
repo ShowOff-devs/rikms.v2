@@ -11,6 +11,7 @@ use App\Models\Research;
 use App\Models\ResearchFile;
 use App\Models\Role;
 use App\Models\User;
+use App\Notifications\ResearchOwnerAccessRequestNotification;
 use App\Services\PlatformSettingsService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
@@ -122,6 +123,73 @@ test('platform settings service casts values safely and invalidates cache', func
     expect($service->boolean(PlatformSettingsService::ACCESS_REQUESTS_ENABLED, true))->toBeTrue();
 });
 
+test('legacy notification preferences take effect only after a new settings write', function () {
+    $key = PlatformSettingsService::EMAIL_NOTIFICATIONS;
+    platformSettingsSet($key, false);
+    $admin = platformSettingsUser('super_admin', null, true);
+    $endpoint = '/api/admin/platform-settings/bulk-update';
+
+    expect(app(PlatformSettingsService::class)->optionalEmailEnabled())->toBeTrue();
+
+    $this->actingAs($admin)->postJson($endpoint, ['settings' => [$key => false]])
+        ->assertOk()
+        ->assertJsonPath('data.0.effective_value', false);
+
+    expect(app(PlatformSettingsService::class)->optionalEmailEnabled())->toBeFalse();
+
+    $this->postJson($endpoint, ['settings' => [$key => true]])->assertOk();
+
+    expect(app(PlatformSettingsService::class)->optionalEmailEnabled())->toBeTrue();
+});
+
+test('the access-request notification switch suppresses alerts without blocking submissions', function () {
+    Illuminate\Support\Facades\Notification::fake();
+    $agency = platformSettingsAgency('notification-policy-agency');
+    $agencyAdmin = platformSettingsUser('agency_admin', $agency);
+    $research = platformSettingsResearch($agency, $agencyAdmin, 'published');
+    $research->forceFill([
+        'research_owner_email' => 'owner@example.test',
+        'notify_owner_access_requests' => true,
+        'send_owner_copy_to_admin' => true,
+    ])->save();
+    $admin = platformSettingsUser('super_admin', null, true);
+    $this->actingAs($admin)->postJson('/api/admin/platform-settings/bulk-update', [
+        'settings' => [PlatformSettingsService::ACCESS_REQUEST_NOTIFICATIONS => false],
+    ])->assertOk();
+
+    $this->postJson("/api/public/research/{$research->slug}/access-requests", [
+        'requester_name' => 'Public Researcher',
+        'requester_email' => 'requester@example.test',
+        'requester_purpose' => 'Policy analysis for a regional knowledge-sharing study.',
+    ])->assertCreated();
+
+    expect(AccessRequest::where('requester_email', 'requester@example.test')->exists())->toBeTrue()
+        ->and(Notification::where('type', 'access_request.submitted')->exists())->toBeFalse();
+    Illuminate\Support\Facades\Notification::assertSentOnDemandTimes(ResearchOwnerAccessRequestNotification::class, 0);
+});
+
+test('the weekly digest switch prevents new dispatches and delivery of queued digests', function () {
+    $admin = platformSettingsUser('super_admin', null, true);
+    $this->actingAs($admin)->postJson('/api/admin/platform-settings/bulk-update', [
+        'settings' => [PlatformSettingsService::WEEKLY_DIGEST => false],
+    ])->assertOk();
+
+    $this->artisan('agency:send-scheduled-notifications weekly')
+        ->expectsOutput('weekly agency emails are disabled in Platform Settings.')
+        ->assertSuccessful();
+
+    $agency = platformSettingsAgency('notification-digest-agency');
+    $recipient = platformSettingsUser('agency_admin', $agency);
+    $recipient->forceFill(['notification_preferences' => ['weeklyDigest' => true]])->save();
+    $digest = new App\Notifications\WeeklyAgencyDigestNotification(['agencyId' => $agency->id]);
+
+    expect($digest->shouldSend($recipient))->toBeFalse();
+    $this->postJson('/api/admin/platform-settings/bulk-update', [
+        'settings' => [PlatformSettingsService::WEEKLY_DIGEST => true],
+    ])->assertOk();
+    expect($digest->shouldSend($recipient))->toBeTrue();
+});
+
 test('unknown and invalid platform setting updates are rejected', function () {
     $admin = platformSettingsUser('super_admin', null, true);
 
@@ -177,6 +245,63 @@ test('platform logo settings reject executable URLs and svg uploads', function (
         ], ['Accept' => 'application/json'])
         ->assertUnprocessable()
         ->assertJsonValidationErrors(['logo']);
+});
+
+test('research upload types remain PDF only when legacy preferences exist', function () {
+    $key = PlatformSettingsService::UPLOAD_ALLOWED_FILE_TYPES;
+    platformSettingsSet($key, ['PDF', 'DOCX'], 'json');
+    $admin = platformSettingsUser('super_admin', null, true);
+
+    expect(app(PlatformSettingsService::class)->effectiveValue($key))->toBe(['PDF']);
+
+    $this->actingAs($admin)
+        ->postJson('/api/admin/platform-settings/bulk-update', ['settings' => [$key => ['PDF', 'DOCX']]])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['settings.'.$key]);
+});
+
+test('maintenance mode requires a nonblank notice across both update routes', function () {
+    $admin = platformSettingsUser('super_admin', null, true);
+    $enabled = PlatformSettingsService::MAINTENANCE_ENABLED;
+    $notice = PlatformSettingsService::MAINTENANCE_NOTICE_TEXT;
+
+    $this->actingAs($admin)
+        ->postJson('/api/admin/platform-settings/bulk-update', [
+            'settings' => [$enabled => true, $notice => '   '],
+            'confirm_maintenance_mode' => true,
+        ])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['settings.'.$notice]);
+
+    platformSettingsSet($enabled, true);
+    platformSettingsSet($notice, 'Scheduled maintenance.', 'string');
+    $setting = PlatformSetting::query()->where('key', $notice)->firstOrFail();
+
+    $this->patchJson("/api/admin/platform-settings/{$setting->id}", ['value' => '   '])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['settings.'.$notice]);
+
+    expect($setting->fresh()->value)->toBe('Scheduled maintenance.');
+});
+
+test('saving a logo as part of a settings update stores it only after validation and version checks', function () {
+    Storage::fake('public');
+    $admin = platformSettingsUser('super_admin', null, true);
+    $save = fn (array $settings, array $versions = []) => $this->actingAs($admin)
+        ->post('/api/admin/platform-settings/bulk-update', [
+            'payload' => json_encode(['settings' => $settings, 'expected_versions' => $versions]),
+            'logo' => UploadedFile::fake()->image('platform-logo.png', 128, 128),
+        ], ['Accept' => 'application/json']);
+
+    $save(['site.logo_url' => null, 'uploads.max_file_size_mb' => 0])->assertUnprocessable();
+    $save(['site.logo_url' => null], ['site.logo_url' => str_repeat('a', 64)])->assertStatus(409);
+    expect(Storage::disk('public')->files('platform/logos'))->toBe([]);
+
+    $save(['site.logo_url' => null], ['site.logo_url' => null])->assertOk();
+    $files = Storage::disk('public')->files('platform/logos');
+    expect($files)->toHaveCount(1);
+    expect(PlatformSetting::query()->where('key', 'site.logo_url')->value('value'))
+        ->toBe(Storage::disk('public')->url($files[0]));
 });
 
 test('stale platform settings cannot overwrite a newer administrator update', function () {

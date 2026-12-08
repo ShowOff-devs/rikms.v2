@@ -17,15 +17,10 @@ export function NotificationSettings({
             icon={Bell}
             iconClassName="bg-[#dcfce7] text-[#16a34a]"
         >
-            <div className="mb-5 rounded-[10px] border border-[#fde68a] bg-[#fffbeb] px-4 py-3 text-xs leading-5 text-[#92400e]">
-                These values are saved as planned notification preferences but
-                are not yet enforced by notification delivery. Email transport
-                remains deployment-managed.
-            </div>
             <div className="space-y-4">
                 <ToggleRow
                     title="Enable System Notifications"
-                    description="Planned global default; not yet enforced"
+                    description="Allows optional in-app workflow notifications. Essential notices stay enabled."
                     icon={Bell}
                     checked={settings.systemNotificationsEnabled}
                     onChange={(systemNotificationsEnabled) =>
@@ -34,7 +29,7 @@ export function NotificationSettings({
                 />
                 <ToggleRow
                     title="Enable Email Notifications"
-                    description="Deployment-managed; this toggle does not start email delivery"
+                    description="Allows research-owner alerts and scheduled agency emails. Mail transport is configured by the deployment."
                     icon={Mail}
                     checked={settings.emailNotificationsEnabled}
                     onChange={(emailNotificationsEnabled) =>
@@ -43,7 +38,7 @@ export function NotificationSettings({
                 />
                 <ToggleRow
                     title="Enable Security Alerts"
-                    description="Planned global default; security event logging remains active"
+                    description="Allows account security notices in the agency inbox when system notifications are enabled. Security logging stays active."
                     icon={ShieldCheck}
                     checked={settings.securityAlertsEnabled}
                     onChange={(securityAlertsEnabled) =>
@@ -59,7 +54,7 @@ export function NotificationSettings({
                 <div className="mt-4 space-y-2">
                     <ToggleRow
                         title="Access request submitted"
-                        description="When a user submits an access request for research"
+                        description="Allows staff alerts and research-owner emails for new requests through enabled channels."
                         checked={settings.notifyAccessRequestSubmitted}
                         onChange={(notifyAccessRequestSubmitted) =>
                             onChange({ notifyAccessRequestSubmitted })
@@ -67,7 +62,7 @@ export function NotificationSettings({
                     />
                     <ToggleRow
                         title="Research published"
-                        description="When a new research record is published"
+                        description="Allows agency inbox alerts when research is published and system notifications are enabled."
                         checked={settings.notifyResearchPublished}
                         onChange={(notifyResearchPublished) =>
                             onChange({ notifyResearchPublished })
@@ -75,7 +70,7 @@ export function NotificationSettings({
                     />
                     <ToggleRow
                         title="Weekly activity digest"
-                        description="Receive a summary of platform activity each week"
+                        description="Allows weekly agency digests when email, deployment scheduling, and recipient opt-in are enabled."
                         checked={settings.notifyWeeklyActivityDigest}
                         onChange={(notifyWeeklyActivityDigest) =>
                             onChange({ notifyWeeklyActivityDigest })

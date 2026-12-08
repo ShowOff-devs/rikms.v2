@@ -36,7 +36,6 @@ const initialFilters: AdminArchiveFilters = {
     search: '',
     agency: 'all',
     date: 'all',
-    status: 'all',
     recordType: 'all',
 };
 
@@ -169,7 +168,6 @@ export function AdminArchivePage() {
         Boolean(topbarSearch.trim()) ||
         filters.agency !== 'all' ||
         filters.date !== 'all' ||
-        filters.status !== 'all' ||
         filters.recordType !== 'all';
 
     const removeRecordFromState = (record: AdminArchivedRecord) => {
@@ -359,13 +357,25 @@ export function AdminArchivePage() {
                             agency: summary?.archivedAgencies ?? 0,
                             user: summary?.archivedUserAccounts ?? 0,
                         }}
-                        onTabChange={setActiveTab}
+                        onTabChange={(tab) => {
+                            setActiveTab(tab);
+                            setFilters((current) =>
+                                current.recordType === 'all'
+                                    ? current
+                                    : { ...current, recordType: tab },
+                            );
+                        }}
                     />
                     <ArchiveFilters
                         filters={filters}
                         agencies={agencies}
                         hasActiveFilters={hasActiveFilters}
-                        onFiltersChange={setFilters}
+                        onFiltersChange={(nextFilters) => {
+                            setFilters(nextFilters);
+                            if (nextFilters.recordType !== 'all') {
+                                setActiveTab(nextFilters.recordType);
+                            }
+                        }}
                         onReset={handleResetFilters}
                     />
                     <ArchiveTable

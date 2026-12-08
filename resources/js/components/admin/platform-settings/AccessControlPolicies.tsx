@@ -34,7 +34,11 @@ export function AccessControlPolicies({
             <div className="space-y-5">
                 <ToggleRow
                     title="Enable Access Request System"
-                    description="Active and enforced in the public API"
+                    description={
+                        settings.effectiveAccessRequestEnabled === undefined
+                            ? 'Saved preference for public access requests.'
+                            : `Currently ${settings.effectiveAccessRequestEnabled ? 'enabled' : 'disabled'} in the public API. Deployment can force this off.`
+                    }
                     icon={LockKeyhole}
                     checked={settings.accessRequestEnabled}
                     onChange={(accessRequestEnabled) =>

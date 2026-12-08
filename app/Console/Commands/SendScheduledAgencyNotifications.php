@@ -6,6 +6,7 @@ use App\Models\User;
 use App\Notifications\MonthlyAgencyAnalyticsReportNotification;
 use App\Notifications\WeeklyAgencyDigestNotification;
 use App\Services\AgencyScheduledReportService;
+use App\Services\PlatformSettingsService;
 use App\Support\Statuses;
 use App\Support\UserNotificationPreferences;
 use Carbon\CarbonImmutable;
@@ -19,7 +20,7 @@ class SendScheduledAgencyNotifications extends Command
 
     protected $description = 'Queue opted-in weekly digests or monthly analytics reports for agency users';
 
-    public function handle(AgencyScheduledReportService $reports): int
+    public function handle(AgencyScheduledReportService $reports, PlatformSettingsService $settings): int
     {
         $frequency = strtolower((string) $this->argument('frequency'));
 
@@ -27,6 +28,13 @@ class SendScheduledAgencyNotifications extends Command
             $this->error('Frequency must be either weekly or monthly.');
 
             return self::INVALID;
+        }
+
+        $eventKey = $frequency === 'weekly' ? PlatformSettingsService::WEEKLY_DIGEST : null;
+        if (! $settings->optionalEmailEnabled($eventKey)) {
+            $this->info("{$frequency} agency emails are disabled in Platform Settings.");
+
+            return self::SUCCESS;
         }
 
         $preference = $frequency === 'weekly' ? 'weeklyDigest' : 'monthlyAnalyticsReport';

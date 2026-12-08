@@ -31,6 +31,7 @@ type ApiAccessRequest = {
     reviewed_at?: string;
     audit_status?: 'reviewed' | 'unreviewed';
     audit_reviewed_at?: string;
+    decision_access_policy?: string;
     processing_duration_seconds?: number;
     reviewer_ip_address?: string;
     reviewer_device?: string;
@@ -41,6 +42,7 @@ type ApiAccessRequest = {
         timestamp: string;
         notes?: string;
     }>;
+    agency?: { id: number; name: string; short_name?: string } | null;
     research?: {
         id: number;
         title: string;
@@ -97,7 +99,7 @@ function formatDuration(seconds?: number) {
 }
 
 function toRecord(request: ApiAccessRequest): AccessRequestMonitorRecord {
-    const agency = request.research?.agency;
+    const agency = request.agency ?? request.research?.agency;
 
     return {
         id: String(request.id),
@@ -108,7 +110,7 @@ function toRecord(request: ApiAccessRequest): AccessRequestMonitorRecord {
             request.research?.title ?? `Research #${request.research_id}`,
         researchId: String(request.research_id),
         agencyId: String(agency?.id ?? request.agency_id ?? ''),
-        agencyShortName: agency?.short_name ?? agency?.name ?? 'Unassigned',
+        agencyShortName: agency?.short_name || agency?.name || 'Unassigned',
         agencyName: agency?.name ?? 'Unassigned agency',
         requestDate: request.requested_at ?? request.created_at ?? '',
         status: request.status,
@@ -119,12 +121,20 @@ function toRecord(request: ApiAccessRequest): AccessRequestMonitorRecord {
         researchAccessPolicy: request.research?.access_level,
         decisionReason: request.public_denial_reason ?? request.review_notes,
         reviewerNotes: request.internal_review_notes ?? request.review_notes,
+        decisionAccessPolicy: request.decision_access_policy,
         processingDuration: formatDuration(request.processing_duration_seconds),
         reviewerIpAddress: request.reviewer_ip_address,
         reviewerDevice: request.reviewer_device,
         auditStatus: request.audit_status ?? 'unreviewed',
         auditTrail: request.audit_trail ?? [],
     };
+}
+
+function localDate(date: Date) {
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+
+    return `${date.getFullYear()}-${month}-${day}`;
 }
 
 function dateRangeParams(
@@ -137,19 +147,26 @@ function dateRangeParams(
         return params;
     }
 
+    params.set('timezone', Intl.DateTimeFormat().resolvedOptions().timeZone);
+
+    if (dateRange === 'custom') {
+        return params;
+    }
+
     const start = new Date(now);
 
     if (dateRange === 'last-7-days') {
-        start.setDate(now.getDate() - 7);
+        start.setDate(now.getDate() - 6);
     } else if (dateRange === 'last-30-days') {
-        start.setDate(now.getDate() - 30);
+        start.setDate(now.getDate() - 29);
     } else if (dateRange === 'this-month') {
         start.setDate(1);
     } else {
         start.setMonth(0, 1);
     }
 
-    params.set('date_from', start.toISOString().slice(0, 10));
+    params.set('date_from', localDate(start));
+    params.set('date_to', localDate(now));
 
     return params;
 }
@@ -341,14 +358,19 @@ export async function exportAccessRequestReport(
         {
             credentials: 'same-origin',
             headers: {
-                Accept: 'text/csv',
+                Accept: 'application/json',
                 'X-Requested-With': 'XMLHttpRequest',
             },
         },
     );
 
     if (!response.ok) {
-        throw new Error('Unable to export access request report.');
+        const error = (await response.json().catch(() => null)) as {
+            message?: string;
+        } | null;
+        throw new Error(
+            error?.message || 'Unable to export access request report.',
+        );
     }
 
     const { fileName } = await downloadResponseFile(

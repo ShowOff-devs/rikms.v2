@@ -38,6 +38,10 @@ export function GeneralPlatformSettings({
             icon={Building2}
             iconClassName="bg-[#eef2ff] text-[#4338ca]"
         >
+            <p className="mb-4 text-sm text-[#4a5565]">
+                Branding values are saved here for future use. The live site
+                uses deployment branding.
+            </p>
             <div className="grid gap-5 lg:grid-cols-2">
                 <Field label="System Name" error={errors.systemName}>
                     <input

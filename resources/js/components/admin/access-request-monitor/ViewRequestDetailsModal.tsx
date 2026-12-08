@@ -10,7 +10,6 @@ import {
 import type { AccessRequestMonitorRecord } from '@/types/access-request-monitor';
 import {
     AccessRequestStatusBadge,
-    AgencyBadge,
     formatAccessRequestDateTime,
 } from './access-request-monitor-display';
 
@@ -53,9 +52,8 @@ export function ViewRequestDetailsModal({
                         />
                         Access Request Details
                     </DialogTitle>
-                    <DialogDescription className="text-[#6a7282]">
-                        View-only access request context for Super Admin
-                        oversight.
+                    <DialogDescription className="sr-only">
+                        Request information and decision context.
                     </DialogDescription>
                 </DialogHeader>
 
@@ -65,10 +63,6 @@ export function ViewRequestDetailsModal({
                             <div>
                                 <p className="text-base leading-6 font-bold text-[#1e2939]">
                                     {record.researchTitle}
-                                </p>
-                                <p className="mt-1 text-sm text-[#6a7282]">
-                                    {record.requesterName} -{' '}
-                                    {record.requesterEmail}
                                 </p>
                             </div>
                             <AccessRequestStatusBadge status={record.status} />
@@ -146,16 +140,6 @@ export function ViewRequestDetailsModal({
                                     label="Reviewer Notes"
                                     value={record.reviewerNotes}
                                 />
-                                <div>
-                                    <dt className="text-[11px] leading-4 font-semibold tracking-wide text-[#99a1af] uppercase">
-                                        Agency Badge
-                                    </dt>
-                                    <dd className="mt-1">
-                                        <AgencyBadge
-                                            agency={record.agencyShortName}
-                                        />
-                                    </dd>
-                                </div>
                             </dl>
                         </section>
                     </div>

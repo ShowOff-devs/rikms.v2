@@ -173,8 +173,8 @@ export function ExportArchiveReportModal({
                         Export Archive Report
                     </DialogTitle>
                     <DialogDescription className="text-[#6a7282]">
-                        Choose the date range and archive sections to include.
-                        Pilot exports are generated as CSV files.
+                        Choose a format and date range. PDF reports support up
+                        to 500 records. Use CSV for larger reports.
                     </DialogDescription>
                 </DialogHeader>
 
@@ -204,6 +204,7 @@ export function ExportArchiveReportModal({
                                 </SelectTrigger>
                                 <SelectContent>
                                     <SelectItem value="csv">CSV</SelectItem>
+                                    <SelectItem value="pdf">PDF</SelectItem>
                                 </SelectContent>
                             </Select>
                             {errors.format && (
@@ -319,9 +320,7 @@ export function ExportArchiveReportModal({
                             Include Sections
                         </p>
                         <p className="mt-1 text-xs leading-5 text-[#6a7282]">
-                            Section customization is not available during the
-                            pilot. The CSV uses the fixed implemented archive
-                            record columns.
+                            Reports include all four archive record types.
                         </p>
                         <div className="mt-3 grid gap-3 sm:grid-cols-2">
                             {sectionOptions.map((option) => (

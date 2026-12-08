@@ -3,7 +3,6 @@ import type {
     AdminArchiveFilters,
     ArchiveDateFilter,
     ArchiveRecordTypeFilter,
-    ArchiveStatus,
 } from '@/types/admin-archive';
 
 type ArchiveFiltersProps = {
@@ -19,19 +18,13 @@ const dateOptions: Array<{ value: ArchiveDateFilter; label: string }> = [
     { value: 'last-7-days', label: 'Last 7 Days' },
     { value: 'last-30-days', label: 'Last 30 Days' },
     { value: 'this-month', label: 'This Month' },
-    { value: 'year-2026', label: '2026' },
-];
-
-const statusOptions: Array<{ value: ArchiveStatus | 'all'; label: string }> = [
-    { value: 'all', label: 'All Statuses' },
-    { value: 'archived', label: 'Archived' },
-    { value: 'pending-deletion', label: 'Pending Deletion' },
-    { value: 'restored', label: 'Restored' },
+    { value: 'this-year', label: 'This Year' },
 ];
 
 const typeOptions: Array<{ value: ArchiveRecordTypeFilter; label: string }> = [
     { value: 'all', label: 'All Record Types' },
     { value: 'research', label: 'Research' },
+    { value: 'file', label: 'File' },
     { value: 'agency', label: 'Agency' },
     { value: 'user', label: 'User' },
 ];
@@ -66,7 +59,7 @@ export function ArchiveFilters({
                     />
                 </label>
 
-                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-5 xl:w-auto">
+                <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4 xl:w-auto">
                     <select
                         value={filters.agency}
                         onChange={(event) =>
@@ -95,24 +88,6 @@ export function ArchiveFilters({
                         aria-label="Archive date filter"
                     >
                         {dateOptions.map((option) => (
-                            <option key={option.value} value={option.value}>
-                                {option.label}
-                            </option>
-                        ))}
-                    </select>
-
-                    <select
-                        value={filters.status}
-                        onChange={(event) =>
-                            setFilter(
-                                'status',
-                                event.target.value as ArchiveStatus | 'all',
-                            )
-                        }
-                        className="h-[41px] rounded-[10px] border border-[#e5e7eb] bg-[#f9fafb] px-3 text-sm text-[#4a5565] outline-none focus:border-[#1e3a8a] focus:ring-2 focus:ring-[#1e3a8a]/10 xl:w-[158px]"
-                        aria-label="Archive status filter"
-                    >
-                        {statusOptions.map((option) => (
                             <option key={option.value} value={option.value}>
                                 {option.label}
                             </option>

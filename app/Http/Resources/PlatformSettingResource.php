@@ -43,6 +43,7 @@ class PlatformSettingResource extends JsonResource
                 (string) $this->value,
                 (string) $this->type,
                 $this->updated_at?->toISOString() ?? '',
+                ...($this->notification_policy_confirmed ? ['confirmed'] : []),
             ])),
             'updated_at' => $this->updated_at?->toISOString(),
             'created_at' => $this->created_at?->toISOString(),

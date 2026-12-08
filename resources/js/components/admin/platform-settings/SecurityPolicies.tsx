@@ -27,7 +27,11 @@ export function SecurityPolicies({
             <div className="space-y-4">
                 <ToggleRow
                     title="Require MFA for Super Admin"
-                    description="Active and enforced; deployment may force this on"
+                    description={
+                        settings.effectiveRequireMfaForSuperAdmins === undefined
+                            ? 'Saved preference for Super Admin MFA.'
+                            : `Currently ${settings.effectiveRequireMfaForSuperAdmins ? 'required' : 'optional'} for Super Admins. Deployment can force this on.`
+                    }
                     icon={ShieldAlert}
                     checked={settings.requireMfaForSuperAdmins}
                     onChange={(requireMfaForSuperAdmins) =>

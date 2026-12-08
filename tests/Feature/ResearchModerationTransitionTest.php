@@ -272,6 +272,22 @@ test('publication requires the full current PDF review evidence', function () {
         ->and($audit->metadata['reviewed_pdf_checksum'])->toBe($review['reviewed_pdf_checksum']);
 });
 
+test('publication continues with its audit when publication alerts are disabled', function () {
+    $agency = transitionTestAgency('publication-alert-disabled');
+    $research = transitionTestResearch($agency, transitionTestUser('agency_admin', $agency), 'submitted');
+    $admin = transitionTestUser('super_admin');
+
+    $this->actingAs($admin)->postJson('/api/admin/platform-settings/bulk-update', [
+        'settings' => ['notifications.research_published' => false],
+    ])->assertOk();
+    $this->postJson("/api/admin/research/{$research->id}/approve-and-publish", testModerationReview($research))
+        ->assertOk()
+        ->assertJsonPath('data.status', 'published');
+
+    expect(AuditLog::where('event', 'research.approved_published')->exists())->toBeTrue()
+        ->and(Notification::where('type', 'research.approved_published')->exists())->toBeFalse();
+});
+
 test('Unicode duplicate investigations protect internal notes and block publication until cleared', function () {
     $agency = transitionTestAgency('unicode-duplicate-matching');
     $otherAgency = transitionTestAgency('unicode-duplicate-original');
