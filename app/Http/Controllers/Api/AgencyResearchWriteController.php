@@ -24,12 +24,12 @@ use App\Models\ResearchFile;
 use App\Models\ResearchReportHighlight;
 use App\Services\AiPipelineDispatcher;
 use App\Services\AiPipelineResultWriter;
+use App\Services\AiPipelineRunManager;
 use App\Services\AuthoritativeMainPdfSelector;
 use App\Services\PlatformSettingsService;
-use App\Services\AiPipelineRunManager;
-use App\Services\Reports\PARAiMetadataAvailability;
 use App\Services\QuarantinedUploadStorage;
 use App\Services\Reports\DocumentTypeResolver;
+use App\Services\Reports\PARAiMetadataAvailability;
 use App\Services\Reports\PARDraftService;
 use App\Services\Reports\ReportDraftServiceDispatcher;
 use App\Services\Reports\ReportSubmissionValidator;
@@ -1475,6 +1475,10 @@ class AgencyResearchWriteController extends Controller
 
     private function notifyAgencyResearchCreated(Research $research): void
     {
+        if (! $this->settings->systemNotificationsEnabled()) {
+            return;
+        }
+
         UserNotificationPreferences::agencyAdmins(
             (int) $research->agency_id,
             'notifyNewResearchUploads',

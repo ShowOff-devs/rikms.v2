@@ -25,18 +25,24 @@ class AdminSystemActivityController extends Controller
     public function notifications(Request $request): JsonResponse
     {
         $userId = $request->user()->id;
-        $query = $this->adminNotificationQuery($request)
+        $inbox = $this->adminNotificationQuery($request);
+        $query = (clone $inbox)
             ->with(['userStates' => fn ($query) => $query->where('user_id', $userId)])
             ->when($request->filled('category'), fn (Builder $query) => $this->applyNotificationCategory($query, $request->string('category')->toString()))
             ->when($request->query('status') === 'unread', fn (Builder $query) => $query->unreadBy($userId))
             ->when($request->query('status') === 'read', fn (Builder $query) => $query->readBy($userId))
-            ->latest();
+            ->latest()
+            ->orderByDesc('id');
 
         return $this->paginatedResponse(
             'Admin notifications retrieved.',
             $query->paginate($this->perPage($request)),
             NotificationResource::class,
             $request,
+            $request->boolean('include_counts') ? ['notification_counts' => [
+                'read' => (clone $inbox)->readBy($userId)->count(),
+                'unread' => (clone $inbox)->unreadBy($userId)->count(),
+            ]] : [],
         );
     }
 
@@ -181,12 +187,27 @@ class AdminSystemActivityController extends Controller
 
     public function export(Request $request)
     {
-        abort_unless($request->query('format', 'csv') === 'csv', 422, 'Only CSV export is supported.');
+        $request->validate([
+            'format' => ['sometimes', 'in:csv'],
+            'date_range' => ['sometimes', 'in:last-7-days,last-30-days,this-month,custom'],
+            'start_date' => ['exclude_unless:date_range,custom', 'required', 'date_format:Y-m-d'],
+            'end_date' => ['exclude_unless:date_range,custom', 'required', 'date_format:Y-m-d', 'after_or_equal:start_date'],
+        ]);
+        $user = $request->user();
+        abort_if($request->boolean('include_notifications') && ! $user->hasPermission('notifications.view'), 403);
+        abort_if($request->boolean('include_security_events') && ! $user->hasPermission('security.view'), 403);
+
         $filename = 'rikms-activity-log-'.now()->toDateString().'.csv';
-        $logs = $this->applyDateRange($this->activityLogQuery($request), $request)->latest('created_at');
+        $lastLogId = AuditLog::query()->max('id') ?? 0;
+        $logs = $this->applyDateRange($this->activityLogQuery($request), $request)
+            ->where('id', '<=', $lastLogId)
+            ->latest('created_at')
+            ->orderByDesc('id');
 
         AuditLogger::record($request, 'activity_log.exported', null, null, null, [
             'date_range' => $request->query('date_range'),
+            'start_date' => $request->query('start_date'),
+            'end_date' => $request->query('end_date'),
             'include_activity_logs' => $request->boolean('include_activity_logs', true),
             'include_timeline' => $request->boolean('include_timeline'),
             'include_notifications' => $request->boolean('include_notifications'),
@@ -251,8 +272,8 @@ class AdminSystemActivityController extends Controller
     private function applyNotificationCategory(Builder $query, string $category): void
     {
         match ($category) {
-            'research-updates' => $query->where('type', 'like', '%research%'),
-            'access-activity' => $query->where('type', 'like', '%access%'),
+            'research-updates' => $query->where('type', 'like', '%research%')->where('type', 'not like', '%access%')->where('type', 'not like', '%security%'),
+            'access-activity' => $query->where('type', 'like', '%access%')->where('type', 'not like', '%security%'),
             'security-alerts' => $query->where('type', 'like', '%security%'),
             'system-updates' => $query->where('type', 'not like', '%research%')->where('type', 'not like', '%access%')->where('type', 'not like', '%security%'),
             default => $query->where('type', $category),

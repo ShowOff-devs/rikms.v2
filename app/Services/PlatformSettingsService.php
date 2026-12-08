@@ -23,6 +23,32 @@ class PlatformSettingsService
 
     public const UPLOAD_MAX_FILE_SIZE_MB = 'uploads.max_file_size_mb';
 
+    public const UPLOAD_ALLOWED_FILE_TYPES = 'uploads.allowed_file_types';
+
+    public const SYSTEM_NOTIFICATIONS = 'notifications.system_enabled';
+
+    public const EMAIL_NOTIFICATIONS = 'notifications.email_enabled';
+
+    public const SECURITY_ALERTS = 'notifications.security_alerts_enabled';
+
+    public const ACCESS_REQUEST_NOTIFICATIONS = 'notifications.access_request_submitted';
+
+    public const RESEARCH_PUBLISHED_NOTIFICATIONS = 'notifications.research_published';
+
+    public const WEEKLY_DIGEST = 'notifications.weekly_activity_digest';
+
+    public function optionalEmailEnabled(?string $eventKey = null): bool
+    {
+        return $this->boolean(self::EMAIL_NOTIFICATIONS, true)
+            && ($eventKey === null || $this->boolean($eventKey, true));
+    }
+
+    public function systemNotificationsEnabled(?string $eventKey = null): bool
+    {
+        return $this->boolean(self::SYSTEM_NOTIFICATIONS, true)
+            && ($eventKey === null || $this->boolean($eventKey, true));
+    }
+
     /**
      * @return array<string, mixed>
      */
@@ -60,6 +86,10 @@ class PlatformSettingsService
 
         if (! $definition) {
             return $default;
+        }
+
+        if ($key === self::UPLOAD_ALLOWED_FILE_TYPES) {
+            return $definition['default'];
         }
 
         $values = $this->cachedValues();
@@ -242,7 +272,7 @@ class PlatformSettingsService
         $definitions = $this->allDefinitions();
         $records = PlatformSetting::query()
             ->whereIn('key', array_keys($definitions))
-            ->get(['key', 'value', 'type'])
+            ->get(['key', 'value', 'type', 'notification_policy_confirmed'])
             ->keyBy('key');
 
         $values = [];
@@ -250,6 +280,9 @@ class PlatformSettingsService
         foreach ($definitions as $key => $definition) {
             $record = $records->get($key);
             $rawValue = $record?->value;
+            if (str_starts_with($key, 'notifications.') && ! $record?->notification_policy_confirmed) {
+                $rawValue = null;
+            }
 
             try {
                 $values[$key] = $rawValue === null

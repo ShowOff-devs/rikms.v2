@@ -7,6 +7,11 @@ use Illuminate\Http\Request;
 
 class AdminResearchFilters
 {
+    public function scopeToAdmin(Builder $query, Request $request): Builder
+    {
+        return $query->when($request->user()->adminAccessScope() === 'agency', fn (Builder $query) => $query->where('agency_id', $request->user()->agency_id));
+    }
+
     public function apply(Builder $query, Request $request): Builder
     {
         $agency = $request->query('agency_id', $request->query('agency'));
@@ -14,8 +19,7 @@ class AdminResearchFilters
         $category = $request->query('category');
         $documentType = $request->query('document_type');
 
-        return $query
-            ->when($request->user()->adminAccessScope() === 'agency', fn (Builder $query) => $query->where('agency_id', $request->user()->agency_id))
+        return $this->scopeToAdmin($query, $request)
             ->when($request->boolean('moderation'), function (Builder $query): void {
                 $query->where(function (Builder $query): void {
                     $query->whereIn('status', ['submitted', 'under_review', 'approved', 'rejected'])

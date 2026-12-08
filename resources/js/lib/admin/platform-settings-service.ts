@@ -13,10 +13,6 @@ type ApiSetting = {
     version?: string | null;
 };
 
-type LogoUploadResponse = {
-    logo_url: string;
-};
-
 const defaultPlatformSettings: PlatformSettings = {
     versions: {},
     general: {
@@ -29,7 +25,7 @@ const defaultPlatformSettings: PlatformSettings = {
     repository: {
         maxUploadSizeMb: 25,
         effectiveMaxUploadSizeMb: 25,
-        allowedFileTypes: ['PDF', 'DOCX', 'XLSX'],
+        allowedFileTypes: ['PDF'],
         defaultResearchStatus: 'draft',
         requireAuthors: true,
         requireAbstract: true,
@@ -43,7 +39,7 @@ const defaultPlatformSettings: PlatformSettings = {
         embargoDurationMonths: 6,
     },
     security: {
-        requireMfaForSuperAdmins: false,
+        requireMfaForSuperAdmins: true,
         loginAlertsEnabled: true,
         failedLoginThreshold: 5,
         lockoutDurationMinutes: 15,
@@ -51,11 +47,11 @@ const defaultPlatformSettings: PlatformSettings = {
     },
     notifications: {
         systemNotificationsEnabled: true,
-        emailNotificationsEnabled: false,
+        emailNotificationsEnabled: true,
         securityAlertsEnabled: true,
         notifyAccessRequestSubmitted: true,
         notifyResearchPublished: true,
-        notifyWeeklyActivityDigest: false,
+        notifyWeeklyActivityDigest: true,
     },
     maintenance: {
         maintenanceModeEnabled: false,
@@ -103,6 +99,12 @@ function byKey(settings: ApiSetting[]) {
     return new Map(settings.map((setting) => [setting.key, setting]));
 }
 
+function effectiveBoolean(setting: ApiSetting | undefined) {
+    const value = setting?.effective_value;
+
+    return typeof value === 'boolean' ? value : undefined;
+}
+
 function toPlatformSettings(settings: ApiSetting[]): PlatformSettings {
     const map = byKey(settings);
     const fallback = defaultPlatformSettings;
@@ -146,10 +148,7 @@ function toPlatformSettings(settings: ApiSetting[]): PlatformSettings {
                 map.get('uploads.max_file_size_mb')?.effective_value ??
                     fallback.repository.effectiveMaxUploadSizeMb,
             ),
-            allowedFileTypes: parseValue(
-                map.get('uploads.allowed_file_types'),
-                fallback.repository.allowedFileTypes,
-            ) as string[],
+            allowedFileTypes: fallback.repository.allowedFileTypes,
             defaultResearchStatus: parseValue(
                 map.get('research.default_status'),
                 fallback.repository.defaultResearchStatus,
@@ -180,6 +179,9 @@ function toPlatformSettings(settings: ApiSetting[]): PlatformSettings {
             ),
         },
         accessControl: {
+            effectiveAccessRequestEnabled: effectiveBoolean(
+                map.get('access_requests.enabled'),
+            ),
             accessRequestEnabled: Boolean(
                 parseValue(
                     map.get('access_requests.enabled'),
@@ -204,6 +206,9 @@ function toPlatformSettings(settings: ApiSetting[]): PlatformSettings {
             ),
         },
         security: {
+            effectiveRequireMfaForSuperAdmins: effectiveBoolean(
+                map.get('security.require_mfa_super_admins'),
+            ),
             requireMfaForSuperAdmins: Boolean(
                 parseValue(
                     map.get('security.require_mfa_super_admins'),
@@ -236,42 +241,27 @@ function toPlatformSettings(settings: ApiSetting[]): PlatformSettings {
             ),
         },
         notifications: {
-            systemNotificationsEnabled: Boolean(
-                parseValue(
-                    map.get('notifications.system_enabled'),
-                    fallback.notifications.systemNotificationsEnabled,
-                ),
-            ),
-            emailNotificationsEnabled: Boolean(
-                parseValue(
-                    map.get('notifications.email_enabled'),
-                    fallback.notifications.emailNotificationsEnabled,
-                ),
-            ),
-            securityAlertsEnabled: Boolean(
-                parseValue(
+            systemNotificationsEnabled:
+                effectiveBoolean(map.get('notifications.system_enabled')) ??
+                fallback.notifications.systemNotificationsEnabled,
+            emailNotificationsEnabled:
+                effectiveBoolean(map.get('notifications.email_enabled')) ??
+                fallback.notifications.emailNotificationsEnabled,
+            securityAlertsEnabled:
+                effectiveBoolean(
                     map.get('notifications.security_alerts_enabled'),
-                    fallback.notifications.securityAlertsEnabled,
-                ),
-            ),
-            notifyAccessRequestSubmitted: Boolean(
-                parseValue(
+                ) ?? fallback.notifications.securityAlertsEnabled,
+            notifyAccessRequestSubmitted:
+                effectiveBoolean(
                     map.get('notifications.access_request_submitted'),
-                    fallback.notifications.notifyAccessRequestSubmitted,
-                ),
-            ),
-            notifyResearchPublished: Boolean(
-                parseValue(
-                    map.get('notifications.research_published'),
-                    fallback.notifications.notifyResearchPublished,
-                ),
-            ),
-            notifyWeeklyActivityDigest: Boolean(
-                parseValue(
+                ) ?? fallback.notifications.notifyAccessRequestSubmitted,
+            notifyResearchPublished:
+                effectiveBoolean(map.get('notifications.research_published')) ??
+                fallback.notifications.notifyResearchPublished,
+            notifyWeeklyActivityDigest:
+                effectiveBoolean(
                     map.get('notifications.weekly_activity_digest'),
-                    fallback.notifications.notifyWeeklyActivityDigest,
-                ),
-            ),
+                ) ?? fallback.notifications.notifyWeeklyActivityDigest,
         },
         maintenance: {
             maintenanceModeEnabled: Boolean(
@@ -336,7 +326,6 @@ function toApiSettings(settings: PlatformSettings) {
         'site.timezone': settings.general.timezone,
         'site.logo_url': settings.general.platformLogoUrl ?? null,
         'uploads.max_file_size_mb': settings.repository.maxUploadSizeMb,
-        'uploads.allowed_file_types': settings.repository.allowedFileTypes,
         'research.default_status': settings.repository.defaultResearchStatus,
         'research.require_authors': settings.repository.requireAuthors,
         'research.require_abstract': settings.repository.requireAbstract,
@@ -428,48 +417,38 @@ export async function updatePlatformSettings(
     payload: PlatformSettings,
     initialSettings: PlatformSettings,
     confirmMaintenanceMode = false,
+    logoFile: File | null = null,
 ): Promise<PlatformSettings> {
     const update = buildPlatformSettingsUpdate(payload, initialSettings);
+
+    if (logoFile) {
+        update.settings['site.logo_url'] = null;
+        update.expected_versions['site.logo_url'] =
+            initialSettings.versions['site.logo_url'] ?? null;
+    }
 
     if (Object.keys(update.settings).length === 0) {
         return initialSettings;
     }
 
+    let body: string | FormData = JSON.stringify({
+        ...update,
+        confirm_maintenance_mode: confirmMaintenanceMode,
+    });
+
+    if (logoFile) {
+        const formData = new FormData();
+        formData.append('payload', body);
+        formData.append('logo', logoFile);
+        body = formData;
+    }
+
     await fetchApi<ApiSetting[]>('/api/admin/platform-settings/bulk-update', {
         method: 'POST',
-        body: JSON.stringify({
-            settings: update.settings,
-            confirm_maintenance_mode: confirmMaintenanceMode,
-            expected_versions: update.expected_versions,
-        }),
+        body,
     });
 
     return getPlatformSettings();
-}
-
-export async function uploadPlatformLogo(file: File): Promise<string> {
-    const allowedLogoTypes = ['image/png', 'image/jpeg', 'image/webp'];
-
-    if (!allowedLogoTypes.includes(file.type)) {
-        throw new Error('Platform logo must be a PNG, JPG, or WebP image.');
-    }
-
-    if (file.size > 2 * 1024 * 1024) {
-        throw new Error('Platform logo must be 2MB or smaller.');
-    }
-
-    const formData = new FormData();
-    formData.append('logo', file);
-
-    const response = await fetchApi<LogoUploadResponse>(
-        '/api/admin/platform-settings/logo',
-        {
-            method: 'POST',
-            body: formData,
-        },
-    );
-
-    return response.data.logo_url;
 }
 
 export async function enableMaintenanceMode(

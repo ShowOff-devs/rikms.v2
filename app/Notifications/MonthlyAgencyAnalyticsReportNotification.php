@@ -3,6 +3,7 @@
 namespace App\Notifications;
 
 use App\Models\User;
+use App\Services\PlatformSettingsService;
 use App\Support\UserNotificationPreferences;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -36,11 +37,12 @@ class MonthlyAgencyAnalyticsReportNotification extends Notification implements S
 
     public function shouldSend(User $notifiable): bool
     {
-        return UserNotificationPreferences::canReceiveScheduledReport(
-            $notifiable,
-            (int) ($this->data['agencyId'] ?? 0),
-            'monthlyAnalyticsReport',
-        );
+        return app(PlatformSettingsService::class)->optionalEmailEnabled()
+            && UserNotificationPreferences::canReceiveScheduledReport(
+                $notifiable,
+                (int) ($this->data['agencyId'] ?? 0),
+                'monthlyAnalyticsReport',
+            );
     }
 
     public function toMail(object $notifiable): MailMessage

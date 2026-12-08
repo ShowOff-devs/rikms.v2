@@ -1,5 +1,9 @@
 import { useEffect, useState } from 'react';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
+import {
+    useResetOnInputsChange,
+    useResetPageOnFilterChange,
+} from '@/hooks/use-reset-page-on-filter-change';
 import { getAllowedResearchModerationActions } from '@/lib/admin/research-moderation-actions';
 import type { ResearchModerationAction } from '@/lib/admin/research-moderation-actions';
 import {
@@ -197,10 +201,16 @@ export function ResearchModerationPage() {
         };
     }, [currentPage, filters, queueRetry, reloadVersion, topbarSearch]);
 
+    useResetOnInputsChange(
+        [duplicatePage, duplicateRetry, reloadVersion],
+        () => {
+            setDuplicatesLoading(true);
+            setDuplicatesError(null);
+        },
+    );
+
     useEffect(() => {
         let isCurrent = true;
-        setDuplicatesLoading(true);
-        setDuplicatesError(null);
         getDuplicateResearchMatches(duplicatePage)
             .then(({ matches, pagination }) => {
                 if (isCurrent) {
@@ -226,10 +236,13 @@ export function ResearchModerationPage() {
         };
     }, [duplicatePage, duplicateRetry, reloadVersion]);
 
-    useEffect(() => {
-        let isCurrent = true;
+    useResetOnInputsChange([activityRetry, reloadVersion], () => {
         setActivityLoading(true);
         setActivityError(null);
+    });
+
+    useEffect(() => {
+        let isCurrent = true;
         getModerationActivityLog()
             .then((result) => {
                 if (isCurrent) {
@@ -257,9 +270,7 @@ export function ResearchModerationPage() {
         };
     }, [activityRetry, reloadVersion]);
 
-    useEffect(() => {
-        setCurrentPage(1);
-    }, [filters, topbarSearch]);
+    useResetPageOnFilterChange(setCurrentPage, [filters, topbarSearch]);
 
     const summary: ModerationSummary = {
         ...summaryCounts,

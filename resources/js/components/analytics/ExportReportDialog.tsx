@@ -15,6 +15,7 @@ export function ExportReportDialog({
     open,
     filters,
     report = 'repository',
+    error,
     isExporting,
     onOpenChange,
     onConfirm,
@@ -22,6 +23,7 @@ export function ExportReportDialog({
     open: boolean;
     filters: Record<string, string | undefined>;
     report?: 'repository' | 'project-reports';
+    error?: string;
     isExporting: boolean;
     onOpenChange: (open: boolean) => void;
     onConfirm: (format: ExportFormat) => void;
@@ -126,7 +128,7 @@ export function ExportReportDialog({
                         <div className="mt-2 flex flex-wrap gap-2">
                             {activeFilters.length === 0 ? (
                                 <span className="rounded-full bg-white px-3 py-1 text-xs font-medium text-[#6a7282]">
-                                    All agency data
+                                    No filters applied
                                 </span>
                             ) : (
                                 activeFilters.map(([key, value]) => (
@@ -145,6 +147,11 @@ export function ExportReportDialog({
                     </div>
                 </div>
 
+                {error && (
+                    <p role="alert" className="text-sm text-red-700">
+                        {error}
+                    </p>
+                )}
                 <DialogFooter>
                     <button
                         type="button"

@@ -462,8 +462,7 @@ export function buildReportWorkflowData(
 ): ReportWorkflowData {
     const defaults = createInitialReportWorkflowData(documentType);
     const docType = stepData[REPORT_STEP_IDS.docType] as
-        | ReportDocTypeData
-        | undefined;
+        ReportDocTypeData | undefined;
 
     return {
         ...defaults,

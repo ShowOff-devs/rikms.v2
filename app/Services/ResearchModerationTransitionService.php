@@ -4,6 +4,7 @@ namespace App\Services;
 
 use App\Exceptions\AuthoritativeMainPdfException;
 use App\Exceptions\ResearchModerationTransitionException;
+use App\Models\Agency;
 use App\Models\ArchiveRecord;
 use App\Models\Notification;
 use App\Models\Research;
@@ -362,6 +363,16 @@ class ResearchModerationTransitionService
     /** @return array{research: Research, decision: null} */
     private function restore(Request $request, Research $research, string $transitionId): array
     {
+        $agency = Agency::query()->lockForUpdate()->find($research->agency_id);
+
+        if (! $agency || $agency->archived_at !== null || $agency->status !== 'active') {
+            throw new ResearchModerationTransitionException(
+                'Restore or activate the owning agency before restoring this research.',
+                $research->status,
+                true,
+            );
+        }
+
         $archiveRecord = ArchiveRecord::query()
             ->where('archivable_type', $research->getMorphClass())
             ->where('archivable_id', $research->id)
@@ -439,6 +450,13 @@ class ResearchModerationTransitionService
                 'status' => Statuses::NOTIFICATION_UNREAD,
             ]);
 
+            return;
+        }
+
+        $eventKey = in_array($action, [self::PUBLISH, self::APPROVE_AND_PUBLISH], true)
+            ? PlatformSettingsService::RESEARCH_PUBLISHED_NOTIFICATIONS
+            : null;
+        if (! app(PlatformSettingsService::class)->systemNotificationsEnabled($eventKey)) {
             return;
         }
 

@@ -5,13 +5,13 @@ namespace App\Http\Controllers;
 use App\Models\AccessRequest;
 use App\Models\Research;
 use App\Models\ResearchFile;
+use App\Services\PdfWatermarkService;
 use App\Services\RestrictedAccessEligibility;
 use App\Support\AuditLogger;
 use App\Support\ResearchAnalyticsTracker;
 use App\Support\Statuses;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Storage;
 use Inertia\Inertia;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -49,14 +49,38 @@ class ApprovedAccessController extends Controller
         ])->toResponse($request)->withHeaders($this->privateHeaders());
     }
 
-    public function download(Request $request, string $token): Response
+    public function download(Request $request, string $token, PdfWatermarkService $watermarks): Response
     {
-        [$accessRequest, $state, $file] = DB::transaction(function () use ($token): array {
+        [$accessRequest, $state, $file] = $this->resolve($token);
+
+        if (! $accessRequest || $state !== 'valid' || ! $file) {
+            $this->auditFailure($request, $accessRequest, $token, $state);
+
+            abort(403, 'This access link is invalid or no longer available.', $this->privateHeaders());
+        }
+
+        $identity = $this->eligibility->grantIdentity($accessRequest, $accessRequest->research, $file);
+        $response = $watermarks->download($file, [
+            ...str_split((string) $accessRequest->recipientEmail(), 64),
+            'Access request #'.$accessRequest->id.' | Research #'.$accessRequest->research_id,
+            now('UTC')->format('Y-m-d H:i:s').' UTC',
+        ], $this->privateHeaders());
+
+        // Revalidate under lock in case access changed while the PDF was being prepared.
+        [$accessRequest, $state, $file] = DB::transaction(function () use ($token, $identity): array {
             $resolved = $this->resolve($token, lock: true);
-            if ($resolved[1] === 'valid') {
-                $resolved[0]->forceFill(['access_token_last_used_at' => now()])->save();
-                $resolved[0]->research->increment('downloads');
+            [$grant, $state, $file] = $resolved;
+
+            if ($state !== 'valid') {
+                return $resolved;
             }
+
+            if (! hash_equals($identity, $this->eligibility->grantIdentity($grant, $grant->research, $file))) {
+                return [$grant, 'invalid', null];
+            }
+
+            $grant->forceFill(['access_token_last_used_at' => now()])->save();
+            $grant->research->increment('downloads');
 
             return $resolved;
         }, 3);
@@ -79,7 +103,7 @@ class ApprovedAccessController extends Controller
             'result' => 'success',
         ]);
 
-        return Storage::disk($file->disk)->download($file->path, $file->original_name, $this->privateHeaders());
+        return $response;
     }
 
     /**

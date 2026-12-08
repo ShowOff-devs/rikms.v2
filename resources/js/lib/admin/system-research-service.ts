@@ -24,6 +24,7 @@ type AdminResearchApiRecord = {
     sdgs?: string[];
     abstract?: string | null;
     access_level?: string | null;
+    external_url?: string | null;
     downloads: number;
     views?: number;
     document_type?: string;
@@ -217,9 +218,9 @@ export async function getSystemResearchSummary(
 
 export async function getSystemResearchRecordById(
     id: string,
-): Promise<SystemResearchRecord | null> {
+): Promise<SystemResearchRecord> {
     const { data } = await fetchApi<AdminResearchApiRecord>(
-        `/api/admin/research/${id}`,
+        `/api/admin/research/${encodeURIComponent(id)}`,
     );
 
     return mapResearchFromApi(data);
@@ -242,7 +243,7 @@ export async function exportSystemResearchRecords(
         {
             credentials: 'same-origin',
             headers: {
-                Accept: 'text/csv',
+                Accept: 'application/json, text/csv',
                 'X-Requested-With': 'XMLHttpRequest',
             },
         },
@@ -286,26 +287,18 @@ function addSystemResearchFilters(
     options: SystemResearchExportOptions,
     filters: SystemResearchFilters,
 ) {
-    const statuses: string[] = [];
+    const currentStatus =
+        options.includeCurrentFilters && isFilterActive(filters.status)
+            ? filters.status
+            : undefined;
 
-    if (options.includePublished) {
-        statuses.push('published');
-    }
-
-    if (options.includeUnderReview) {
-        statuses.push('submitted', 'under_review');
-    }
-
-    if (options.includeDraft) {
-        statuses.push('draft');
-    }
-
-    if (options.includeArchived) {
-        statuses.push('archived');
-    }
-
-    if (statuses.length) {
-        params.set('statuses', statuses.join(','));
+    if (!currentStatus && options.statuses.length) {
+        params.set(
+            'statuses',
+            options.statuses
+                .map((status) => status.replace('-', '_'))
+                .join(','),
+        );
     }
 
     if (!options.includeCurrentFilters) {
@@ -320,11 +313,8 @@ function addSystemResearchFilters(
         params.set('agency', filters.agency);
     }
 
-    if (filters.status && filters.status !== 'all') {
-        params.set(
-            'status',
-            filters.status === 'under-review' ? 'under_review' : filters.status,
-        );
+    if (currentStatus) {
+        params.set('status', currentStatus.replace('-', '_'));
     }
 
     if (filters.year && filters.year !== 'all') {
@@ -368,7 +358,7 @@ function mapResearchFromApi(
         sdgs: record.sdgs ?? [],
         abstract: record.abstract ?? undefined,
         documentType: mapDocumentType(record.document_type),
-        accessType: mapAccessType(record.access_level),
+        accessType: mapAccessType(record.access_level, record.external_url),
         downloads: record.downloads,
         views: record.views ?? 0,
         uploadedAt: record.created_at ?? '',
@@ -411,17 +401,18 @@ function mapDocumentType(
 
 function mapAccessType(
     accessLevel?: string | null,
+    externalUrl?: string | null,
 ): SystemResearchRecord['accessType'] {
-    if (
-        accessLevel === 'public' ||
-        accessLevel === 'restricted' ||
-        accessLevel === 'embargo'
-    ) {
+    if (externalUrl?.trim() || accessLevel === 'external') {
+        return 'external-link';
+    }
+
+    if (accessLevel === 'public' || accessLevel === 'restricted') {
         return accessLevel;
     }
 
-    if (accessLevel === 'external') {
-        return 'external-link';
+    if (accessLevel === 'embargo' || accessLevel === 'embargoed') {
+        return 'embargo';
     }
 
     return 'request-access';

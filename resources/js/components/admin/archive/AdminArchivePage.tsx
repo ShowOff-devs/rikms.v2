@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
+import { useResetPageOnFilterChange } from '@/hooks/use-reset-page-on-filter-change';
 import {
     createArchiveActivity,
     exportArchiveReport,
@@ -36,7 +37,6 @@ const initialFilters: AdminArchiveFilters = {
     search: '',
     agency: 'all',
     date: 'all',
-    status: 'all',
     recordType: 'all',
 };
 
@@ -108,9 +108,9 @@ export function AdminArchivePage() {
 
     useEffect(() => {
         let isCurrent = true;
-        setIsRecordsLoading(true);
 
         const timerId = window.setTimeout(() => {
+            setIsRecordsLoading(true);
             getArchivedRecordsPage(activeTab, {
                 page: currentPage,
                 perPage: rowsPerPage,
@@ -150,9 +150,11 @@ export function AdminArchivePage() {
         };
     }, [activeTab, currentPage, filters, topbarSearch]);
 
-    useEffect(() => {
-        setCurrentPage(1);
-    }, [activeTab, filters, topbarSearch]);
+    useResetPageOnFilterChange(setCurrentPage, [
+        activeTab,
+        filters,
+        topbarSearch,
+    ]);
 
     useEffect(() => {
         if (!feedback) {
@@ -169,7 +171,6 @@ export function AdminArchivePage() {
         Boolean(topbarSearch.trim()) ||
         filters.agency !== 'all' ||
         filters.date !== 'all' ||
-        filters.status !== 'all' ||
         filters.recordType !== 'all';
 
     const removeRecordFromState = (record: AdminArchivedRecord) => {
@@ -359,13 +360,26 @@ export function AdminArchivePage() {
                             agency: summary?.archivedAgencies ?? 0,
                             user: summary?.archivedUserAccounts ?? 0,
                         }}
-                        onTabChange={setActiveTab}
+                        onTabChange={(tab) => {
+                            setActiveTab(tab);
+                            setFilters((current) =>
+                                current.recordType === 'all'
+                                    ? current
+                                    : { ...current, recordType: tab },
+                            );
+                        }}
                     />
                     <ArchiveFilters
                         filters={filters}
                         agencies={agencies}
                         hasActiveFilters={hasActiveFilters}
-                        onFiltersChange={setFilters}
+                        onFiltersChange={(nextFilters) => {
+                            setFilters(nextFilters);
+
+                            if (nextFilters.recordType !== 'all') {
+                                setActiveTab(nextFilters.recordType);
+                            }
+                        }}
                         onReset={handleResetFilters}
                     />
                     <ArchiveTable

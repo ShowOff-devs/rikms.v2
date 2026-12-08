@@ -16,17 +16,18 @@ import {
     SelectTrigger,
     SelectValue,
 } from '@/components/ui/select';
-import type { SystemResearchExportOptions } from '@/types/system-research';
+import { systemResearchStatusLabels } from '@/data/system-research-options';
+import type {
+    SystemResearchExportOptions,
+    SystemResearchStatus,
+} from '@/types/system-research';
 
 type ExportFormState = {
     format: SystemResearchExportOptions['format'] | '';
     dateRange: SystemResearchExportOptions['dateRange'] | '';
     startDate: string;
     endDate: string;
-    includePublished: boolean;
-    includeUnderReview: boolean;
-    includeDraft: boolean;
-    includeArchived: boolean;
+    statuses: SystemResearchStatus[];
     includeBasicInfo: boolean;
     includeAuthors: boolean;
     includeAgencyInfo: boolean;
@@ -45,6 +46,8 @@ type ExportFormErrors = Partial<
 type ExportRecordsModalProps = {
     open: boolean;
     isExporting: boolean;
+    currentStatus?: string;
+    error: string | null;
     onOpenChange: (open: boolean) => void;
     onExport: (options: SystemResearchExportOptions) => Promise<void>;
 };
@@ -54,10 +57,15 @@ const initialExportState: ExportFormState = {
     dateRange: 'last-30-days',
     startDate: '',
     endDate: '',
-    includePublished: true,
-    includeUnderReview: true,
-    includeDraft: true,
-    includeArchived: false,
+    statuses: [
+        'published',
+        'submitted',
+        'under-review',
+        'approved',
+        'rejected',
+        'draft',
+        'superseded',
+    ],
     includeBasicInfo: true,
     includeAuthors: true,
     includeAgencyInfo: true,
@@ -69,12 +77,10 @@ const initialExportState: ExportFormState = {
     includeCurrentFilters: true,
 };
 
-const statusOptions: Array<{ key: keyof ExportFormState; label: string }> = [
-    { key: 'includePublished', label: 'Published' },
-    { key: 'includeUnderReview', label: 'Under Review' },
-    { key: 'includeDraft', label: 'Draft' },
-    { key: 'includeArchived', label: 'Archived' },
-];
+const statusOptions = Object.entries(systemResearchStatusLabels) as [
+    SystemResearchStatus,
+    string,
+][];
 
 const sectionOptions: Array<{ key: keyof ExportFormState; label: string }> = [
     { key: 'includeBasicInfo', label: 'Basic Research Information' },
@@ -90,11 +96,17 @@ const sectionOptions: Array<{ key: keyof ExportFormState; label: string }> = [
 export function ExportRecordsModal({
     open,
     isExporting,
+    currentStatus,
+    error,
     onOpenChange,
     onExport,
 }: ExportRecordsModalProps) {
     const [form, setForm] = useState<ExportFormState>(initialExportState);
     const [errors, setErrors] = useState<ExportFormErrors>({});
+    const selectedStatus =
+        form.includeCurrentFilters && currentStatus !== 'all'
+            ? currentStatus
+            : undefined;
 
     const updateForm = <Key extends keyof ExportFormState>(
         key: Key,
@@ -140,7 +152,7 @@ export function ExportRecordsModal({
             }
         }
 
-        if (!statusOptions.some((option) => form[option.key] === true)) {
+        if (!selectedStatus && form.statuses.length === 0) {
             nextErrors.statuses = 'Select at least one record status.';
         }
 
@@ -163,10 +175,7 @@ export function ExportRecordsModal({
             dateRange: form.dateRange,
             startDate: form.dateRange === 'custom' ? form.startDate : undefined,
             endDate: form.dateRange === 'custom' ? form.endDate : undefined,
-            includePublished: form.includePublished,
-            includeUnderReview: form.includeUnderReview,
-            includeDraft: form.includeDraft,
-            includeArchived: form.includeArchived,
+            statuses: form.statuses,
             includeBasicInfo: form.includeBasicInfo,
             includeAuthors: form.includeAuthors,
             includeAgencyInfo: form.includeAgencyInfo,
@@ -267,6 +276,9 @@ export function ExportRecordsModal({
                                     <SelectValue placeholder="Select range" />
                                 </SelectTrigger>
                                 <SelectContent>
+                                    <SelectItem value="all-time">
+                                        All Time
+                                    </SelectItem>
                                     <SelectItem value="last-7-days">
                                         Last 7 days
                                     </SelectItem>
@@ -352,26 +364,47 @@ export function ExportRecordsModal({
                         <p className="text-sm font-semibold text-[#1e2939]">
                             Include Record Status
                         </p>
-                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                            {statusOptions.map((option) => (
-                                <label
-                                    key={option.key}
-                                    className="flex items-center gap-2 text-sm text-[#4a5565]"
-                                >
-                                    <Checkbox
-                                        checked={form[option.key] as boolean}
-                                        onCheckedChange={(checked) =>
-                                            updateForm(
-                                                option.key,
-                                                Boolean(checked) as never,
-                                            )
-                                        }
-                                        className="border-[#d1d5dc] data-[state=checked]:border-[#1e3a8a] data-[state=checked]:bg-[#1e3a8a]"
-                                    />
-                                    {option.label}
-                                </label>
-                            ))}
-                        </div>
+                        {selectedStatus ? (
+                            <p className="mt-2 text-sm text-[#4a5565]">
+                                Using the current repository status filter:{' '}
+                                {systemResearchStatusLabels[
+                                    selectedStatus as SystemResearchStatus
+                                ] ?? selectedStatus}
+                                .
+                            </p>
+                        ) : (
+                            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                                {statusOptions.map(([status, label]) => (
+                                    <label
+                                        key={status}
+                                        className="flex items-center gap-2 text-sm text-[#4a5565]"
+                                    >
+                                        <Checkbox
+                                            checked={form.statuses.includes(
+                                                status,
+                                            )}
+                                            onCheckedChange={(checked) =>
+                                                updateForm(
+                                                    'statuses',
+                                                    checked === true
+                                                        ? [
+                                                              ...form.statuses,
+                                                              status,
+                                                          ]
+                                                        : form.statuses.filter(
+                                                              (value) =>
+                                                                  value !==
+                                                                  status,
+                                                          ),
+                                                )
+                                            }
+                                            className="border-[#d1d5dc] data-[state=checked]:border-[#1e3a8a] data-[state=checked]:bg-[#1e3a8a]"
+                                        />
+                                        {label}
+                                    </label>
+                                ))}
+                            </div>
+                        )}
                         {errors.statuses ? (
                             <p className="mt-2 text-xs text-[#dc2626]">
                                 {errors.statuses}
@@ -429,6 +462,11 @@ export function ExportRecordsModal({
                         />
                         Include current filter selection in export
                     </label>
+                    {error && (
+                        <p role="alert" className="text-sm text-[#b91c1c]">
+                            {error}
+                        </p>
+                    )}
                 </div>
 
                 <DialogFooter>

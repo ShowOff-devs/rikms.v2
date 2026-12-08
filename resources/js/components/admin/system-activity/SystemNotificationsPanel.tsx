@@ -1,4 +1,5 @@
 import { BellRing } from 'lucide-react';
+import { ActivityPagination } from '@/components/admin/system-activity/ActivityPagination';
 import { NotificationItem } from '@/components/admin/system-activity/NotificationItem';
 import { NotificationTabs } from '@/components/admin/system-activity/NotificationTabs';
 import type {
@@ -8,7 +9,13 @@ import type {
 
 type SystemNotificationsPanelProps = {
     notifications: SystemNotification[];
-    filteredNotifications: SystemNotification[];
+    unreadCount: number;
+    currentPage: number;
+    totalPages: number;
+    totalResults: number;
+    rowsPerPage: number;
+    onPageChange: (page: number) => void;
+    isUpdating: boolean;
     selectedCategory: NotificationTabValue;
     isLoading: boolean;
     onCategoryChange: (category: NotificationTabValue) => void;
@@ -18,17 +25,19 @@ type SystemNotificationsPanelProps = {
 
 export function SystemNotificationsPanel({
     notifications,
-    filteredNotifications,
+    unreadCount,
+    currentPage,
+    totalPages,
+    totalResults,
+    rowsPerPage,
+    onPageChange,
+    isUpdating,
     selectedCategory,
     isLoading,
     onCategoryChange,
     onMarkAsRead,
     onMarkAllAsRead,
 }: SystemNotificationsPanelProps) {
-    const unreadCount = notifications.filter(
-        (notification) => !notification.isRead,
-    ).length;
-
     return (
         <section className="mt-6 overflow-hidden rounded-[14px] border border-[#e5e7eb] bg-white shadow-[0_1px_3px_rgba(0,0,0,0.1),0_1px_2px_-1px_rgba(0,0,0,0.1)]">
             <div className="flex h-[65px] items-center justify-between border-b border-[#f3f4f6] px-6">
@@ -49,7 +58,7 @@ export function SystemNotificationsPanel({
                 <button
                     type="button"
                     onClick={onMarkAllAsRead}
-                    disabled={unreadCount === 0}
+                    disabled={isLoading || isUpdating || unreadCount === 0}
                     className="text-xs leading-4 font-medium text-[#1e3a8a] transition hover:text-[#172554] disabled:cursor-not-allowed disabled:text-[#99a1af]"
                 >
                     Mark all as read
@@ -71,7 +80,7 @@ export function SystemNotificationsPanel({
                             />
                         ))}
                     </div>
-                ) : filteredNotifications.length === 0 ? (
+                ) : notifications.length === 0 ? (
                     <div className="px-6 py-12 text-center">
                         <p className="text-sm font-semibold text-[#1e2939]">
                             No system notifications
@@ -82,15 +91,26 @@ export function SystemNotificationsPanel({
                         </p>
                     </div>
                 ) : (
-                    filteredNotifications.map((notification) => (
+                    notifications.map((notification) => (
                         <NotificationItem
                             key={notification.id}
                             notification={notification}
                             onMarkAsRead={onMarkAsRead}
+                            disabled={isUpdating}
                         />
                     ))
                 )}
             </div>
+            {!isLoading && totalPages > 1 && (
+                <ActivityPagination
+                    currentPage={currentPage}
+                    totalPages={totalPages}
+                    totalResults={totalResults}
+                    rowsPerPage={rowsPerPage}
+                    onPageChange={onPageChange}
+                    itemLabel="notifications"
+                />
+            )}
         </section>
     );
 }

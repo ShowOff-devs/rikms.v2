@@ -51,11 +51,7 @@ class HandleInertiaRequests extends Middleware
                 ->get()
                 ->flatMap->permissions
                 ->pluck('slug');
-            $directPermissions = $user->directPermissions()
-                ->where(function ($query): void {
-                    $query->whereNull('permission_user.expires_at')
-                        ->orWhere('permission_user.expires_at', '>', now());
-                })
+            $directPermissions = $user->activeDirectPermissions()
                 ->pluck('permissions.slug');
             $adminPermissions = $rolePermissions
                 ->merge($directPermissions)

@@ -13,6 +13,10 @@ import { ResetPasswordModal } from '@/components/admin/agency-admin-users/ResetP
 import { UserStatusConfirmModal } from '@/components/admin/agency-admin-users/UserStatusConfirmModal';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
 import {
+    useResetOnInputsChange,
+    useResetPageOnFilterChange,
+} from '@/hooks/use-reset-page-on-filter-change';
+import {
     activateAgencyAdminUser,
     createAgencyAdminUser,
     deactivateAgencyAdminUser,
@@ -78,10 +82,14 @@ export function AgencyAdminUsersPage() {
     const [resetUser, setResetUser] = useState<AgencyAdminUser | null>(null);
     const [removeUser, setRemoveUser] = useState<AgencyAdminUser | null>(null);
 
-    useEffect(() => {
+    useResetOnInputsChange([canViewAgencies], () => {
         if (!canViewAgencies) {
             setAgencies([]);
+        }
+    });
 
+    useEffect(() => {
+        if (!canViewAgencies) {
             return;
         }
 
@@ -162,9 +170,7 @@ export function AgencyAdminUsersPage() {
         topbarSearch,
     ]);
 
-    useEffect(() => {
-        setCurrentPage(1);
-    }, [
+    useResetPageOnFilterChange(setCurrentPage, [
         searchQuery,
         selectedAgency,
         selectedStatus,

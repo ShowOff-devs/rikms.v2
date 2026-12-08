@@ -75,12 +75,9 @@ export default function VerifyEmail({ status }: { status?: string }) {
                     router.visit(dashboardFor(user), { replace: true });
                 }
             } catch (error) {
-                if (
-                    !(
-                        error instanceof DOMException &&
-                        error.name === 'AbortError'
-                    )
-                ) {
+                if (!(
+                    error instanceof DOMException && error.name === 'AbortError'
+                )) {
                     // A temporary network failure is retried by the next poll.
                 }
             } finally {

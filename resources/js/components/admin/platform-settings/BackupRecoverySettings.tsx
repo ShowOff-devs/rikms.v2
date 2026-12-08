@@ -17,6 +17,7 @@ import type {
 import { Field, SectionCard } from './platform-settings-controls';
 
 type BackupRecoverySettingsProps = {
+    readOnly: boolean;
     settings: PlatformSettings['backup'];
     errors: Record<string, string>;
     onChange: (settings: Partial<PlatformSettings['backup']>) => void;
@@ -79,6 +80,7 @@ function ReadinessItem({ label, passed }: { label: string; passed: boolean }) {
 }
 
 export function BackupRecoverySettings({
+    readOnly,
     settings,
     errors,
     onChange,
@@ -106,7 +108,10 @@ export function BackupRecoverySettings({
             icon={DatabaseBackup}
             iconClassName="bg-[#dbeafe] text-[#1e40af]"
         >
-            <div className="grid gap-4 lg:grid-cols-2">
+            <fieldset
+                disabled={readOnly}
+                className="grid min-w-0 gap-4 lg:grid-cols-2"
+            >
                 <div className="rounded-[14px] border border-[#f3f4f6] bg-[#f9fafb] px-4 py-4">
                     <div className="flex items-center gap-3 text-sm font-semibold text-[#1e2939]">
                         <Clock3
@@ -179,7 +184,7 @@ export function BackupRecoverySettings({
                         className="mt-2 h-[42px] w-full rounded-[14px] border border-[#e5e7eb] bg-white px-4 text-sm text-[#364153] outline-none focus:border-[#1e3a8a]/40 focus:ring-2 focus:ring-[#1e3a8a]/10"
                     />
                 </Field>
-            </div>
+            </fieldset>
 
             <div className="mt-5 rounded-[14px] border border-[#bfdbfe] bg-[#eff6ff] px-4 py-3">
                 <div className="flex gap-3">

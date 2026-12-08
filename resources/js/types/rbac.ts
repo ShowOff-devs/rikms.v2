@@ -50,10 +50,7 @@ export type RoleAssignedUser = {
 };
 
 export type RoleChangeType =
-    | 'permission-updated'
-    | 'role-modified'
-    | 'role-created'
-    | 'role-deleted';
+    'permission-updated' | 'role-modified' | 'role-created' | 'role-deleted';
 
 export type RoleChangeHistory = {
     id: string;
@@ -68,11 +65,7 @@ export type RoleChangeHistory = {
 };
 
 export type UserRoleAssignmentStatus =
-    | 'active'
-    | 'inactive'
-    | 'pending'
-    | 'pending_activation'
-    | 'suspended';
+    'active' | 'inactive' | 'pending' | 'pending_activation' | 'suspended';
 
 export type UserRoleAssignment = {
     id: string;
@@ -98,7 +91,12 @@ export type CreateRolePayload = {
     permissionIds: string[];
 };
 
-export type UpdateRolePayload = Omit<CreateRolePayload, 'slug'>;
+export type UpdateRolePayload = Omit<
+    CreateRolePayload,
+    'slug' | 'permissionIds'
+> & {
+    permissionIds?: string[];
+};
 
 export type CreateAdminAccountPayload = {
     name: string;

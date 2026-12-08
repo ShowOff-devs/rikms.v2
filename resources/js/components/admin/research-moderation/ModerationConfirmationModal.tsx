@@ -1,9 +1,4 @@
-import {
-    Archive,
-    Flag,
-    Loader2,
-    Undo2,
-} from 'lucide-react';
+import { Archive, Flag, Loader2, Undo2 } from 'lucide-react';
 import { useState } from 'react';
 import {
     Dialog,
@@ -23,9 +18,7 @@ import type {
 } from '@/types/research-moderation';
 
 export type ModerationConfirmationAction =
-    | 'flag'
-    | 'return_to_draft'
-    | 'archive';
+    'flag' | 'return_to_draft' | 'archive';
 
 const actionCopy: Record<
     ModerationConfirmationAction,

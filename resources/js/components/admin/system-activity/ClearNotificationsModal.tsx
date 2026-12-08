@@ -55,11 +55,13 @@ export function ClearNotificationsModal({
     onConfirm,
 }: ClearNotificationsModalProps) {
     const [scope, setScope] = useState<ClearNotificationsScope>('read');
+    const categoryUnavailable =
+        selectedCategory === 'all' || visibleCount === 0;
 
     const isConfirmDisabled =
         isClearing ||
         (scope === 'read' && readCount === 0) ||
-        (scope === 'current-category' && visibleCount === 0);
+        (scope === 'current-category' && categoryUnavailable);
 
     const handleOpenChange = (nextOpen: boolean) => {
         onOpenChange(nextOpen);
@@ -111,7 +113,7 @@ export function ClearNotificationsModal({
                         const disabled =
                             (option.value === 'read' && readCount === 0) ||
                             (option.value === 'current-category' &&
-                                visibleCount === 0);
+                                categoryUnavailable);
 
                         return (
                             <label
@@ -147,7 +149,7 @@ export function ClearNotificationsModal({
                             ? 'All Notifications'
                             : selectedCategory}
                     </span>{' '}
-                    ({visibleCount} visible, {readCount} read)
+                    ({visibleCount} in tab, {readCount} read across all tabs)
                 </p>
 
                 <DialogFooter>

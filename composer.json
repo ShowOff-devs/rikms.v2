@@ -59,14 +59,14 @@
         ],
         "dev": [
             "Composer\\Config::disableProcessTimeout",
-            "npx concurrently -c \"#93c5fd,#c4b5fd,#86efac,#fdba74\" \"php artisan serve\" \"php artisan queue:listen database --queue=health,default --tries=3 --timeout=120\" \"php artisan schedule:work\" \"npm run dev\" --names='server,queue,scheduler,vite'"
+            "npx concurrently -c \"#93c5fd,#c4b5fd,#86efac,#fdba74\" \"php artisan serve\" \"php artisan queue:listen database --queue=health,ai-processing,default --tries=3 --timeout=120\" \"php artisan schedule:work\" \"npm run dev\" --names='server,queue,scheduler,vite'"
         ],
         "dev:ssr": [
             "npm run build:ssr",
             "Composer\\Config::disableProcessTimeout",
-            "npx concurrently -c \"#93c5fd,#c4b5fd,#86efac,#fb7185,#fdba74\" \"php artisan serve\" \"php artisan queue:listen database --queue=health,default --tries=3 --timeout=120\" \"php artisan schedule:work\" \"php artisan pail --timeout=0\" \"php artisan inertia:start-ssr\" --names=server,queue,scheduler,logs,ssr --kill-others"
+            "npx concurrently -c \"#93c5fd,#c4b5fd,#86efac,#fb7185,#fdba74\" \"php artisan serve\" \"php artisan queue:listen database --queue=health,ai-processing,default --tries=3 --timeout=120\" \"php artisan schedule:work\" \"php artisan pail --timeout=0\" \"php artisan inertia:start-ssr\" --names=server,queue,scheduler,logs,ssr --kill-others"
         ],
-        "runtime:worker": "@php artisan queue:work --queue=health,default --sleep=3 --tries=3 --backoff=10 --timeout=120 --max-time=3600",
+        "runtime:worker": "@php artisan queue:work --queue=health,ai-processing,default --sleep=3 --tries=3 --backoff=10 --timeout=120 --max-time=3600",
         "runtime:scheduler": "@php artisan schedule:work",
         "runtime:check": "@php artisan rikms:runtime-check",
         "infrastructure:check": "@php artisan rikms:infrastructure-check --write",

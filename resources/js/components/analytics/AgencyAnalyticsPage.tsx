@@ -14,6 +14,7 @@ import { ProjectReportAnalyticsSection } from '@/components/analytics/ProjectRep
 import { SDGContributionChart } from '@/components/analytics/SDGContributionChart';
 import { SummaryMetricCards } from '@/components/analytics/SummaryMetricCards';
 import { YearlyPublicationsChart } from '@/components/analytics/YearlyPublicationsChart';
+import { useResetOnInputsChange } from '@/hooks/use-reset-page-on-filter-change';
 import {
     exportAgencyAnalyticsReport,
     fetchAnalyticsFilterOptions,
@@ -89,15 +90,19 @@ export function AgencyAnalyticsPage() {
         );
     }, [activeView]);
 
+    useResetOnInputsChange([activeView, filters], () => {
+        if (activeView === 'repository') {
+            setIsLoading(true);
+            setLoadError('');
+        }
+    });
+
     useEffect(() => {
         if (activeView !== 'repository') {
             return;
         }
 
         let isCurrent = true;
-
-        setIsLoading(true);
-        setLoadError('');
 
         void getAgencyAnalyticsSummary(filters)
             .then((payload) => {
@@ -122,14 +127,21 @@ export function AgencyAnalyticsPage() {
         };
     }, [activeView, filters]);
 
+    useResetOnInputsChange(
+        [activeView, independentOptions, optionsAttempt],
+        () => {
+            if (activeView === 'repository' && !independentOptions) {
+                setOptionsError(false);
+            }
+        },
+    );
+
     useEffect(() => {
         if (activeView !== 'repository' || independentOptions) {
             return;
         }
 
         const controller = new AbortController();
-        setOptionsError(false);
-
         void fetchAnalyticsFilterOptions(controller.signal)
             .then((options) => {
                 if (!controller.signal.aborted) {

@@ -18,13 +18,17 @@ use Throwable;
 
 class ResearchContactNotificationService
 {
+    public function __construct(private readonly PlatformSettingsService $settings) {}
+
     public function queueAccessRequestNotifications(Research $research, AccessRequest $accessRequest): void
     {
         DB::afterCommit(function () use ($research, $accessRequest): void {
             $research->loadMissing('agency');
 
             try {
-                $this->createInternalNotifications($research, $accessRequest);
+                if ($this->settings->systemNotificationsEnabled(PlatformSettingsService::ACCESS_REQUEST_NOTIFICATIONS)) {
+                    $this->createInternalNotifications($research, $accessRequest);
+                }
             } catch (Throwable $exception) {
                 Log::warning('Public access request internal notification write failed.', [
                     'access_request_id' => $accessRequest->id,
@@ -32,7 +36,9 @@ class ResearchContactNotificationService
                 ]);
             }
 
-            $this->queueResearchOwnerEmail($research, $accessRequest);
+            if ($this->settings->optionalEmailEnabled(PlatformSettingsService::ACCESS_REQUEST_NOTIFICATIONS)) {
+                $this->queueResearchOwnerEmail($research, $accessRequest);
+            }
         });
     }
 

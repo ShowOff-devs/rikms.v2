@@ -1,3 +1,4 @@
+import { usePage } from '@inertiajs/react';
 import { useEffect, useMemo, useState } from 'react';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
 import { AccessControlPolicies } from '@/components/admin/platform-settings/AccessControlPolicies';
@@ -13,7 +14,6 @@ import { SystemMaintenanceControls } from '@/components/admin/platform-settings/
 import {
     getPlatformSettings,
     updatePlatformSettings,
-    uploadPlatformLogo,
 } from '@/lib/admin/platform-settings-service';
 import { apiMessage, ApiError } from '@/lib/api-client';
 import { toast } from '@/lib/toast';
@@ -56,10 +56,6 @@ function validateSettings(settings: PlatformSettings): PlatformSettingsErrors {
 
     if (!isPositiveNumber(settings.repository.maxUploadSizeMb)) {
         errors.maxUploadSizeMb = 'Enter a valid maximum upload size.';
-    }
-
-    if (settings.repository.allowedFileTypes.length === 0) {
-        errors.allowedFileTypes = 'At least one file type is required.';
     }
 
     if (!settings.repository.defaultResearchStatus) {
@@ -120,6 +116,7 @@ const apiSettingErrorFields: Record<string, string> = {
     'site.name': 'systemName',
     'site.short_name': 'shortName',
     'site.logo_url': 'platformLogoUrl',
+    logo: 'platformLogoUrl',
     'uploads.max_file_size_mb': 'maxUploadSizeMb',
     'uploads.allowed_file_types': 'allowedFileTypes',
     'research.default_status': 'defaultResearchStatus',
@@ -151,6 +148,10 @@ export function platformSettingsValidationErrors(
 }
 
 export function PlatformSettingsPage() {
+    const permissions = usePage().props.auth.adminPermissions ?? [];
+    const canManage =
+        permissions.includes('*') ||
+        permissions.includes('platform_settings.manage');
     const [topbarSearch, setTopbarSearch] = useState('');
     const [settings, setSettings] = useState<PlatformSettings | null>(null);
     const [initialSettings, setInitialSettings] =
@@ -246,10 +247,11 @@ export function PlatformSettingsPage() {
             return;
         }
 
-        if (!file.type.startsWith('image/')) {
+        if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
             setErrors((currentErrors) => ({
                 ...currentErrors,
-                platformLogoUrl: 'Platform logo must be a valid image file.',
+                platformLogoUrl:
+                    'Platform logo must be a PNG, JPG, or WebP image.',
             }));
 
             return;
@@ -310,7 +312,7 @@ export function PlatformSettingsPage() {
     };
 
     const handleSave = async () => {
-        if (!settings || !initialSettings) {
+        if (!canManage || isSaving || !settings || !initialSettings) {
             return;
         }
 
@@ -327,23 +329,11 @@ export function PlatformSettingsPage() {
         setError(null);
 
         try {
-            let payload = cloneSettings(settings);
-
-            if (logoFile) {
-                const platformLogoUrl = await uploadPlatformLogo(logoFile);
-                payload = {
-                    ...payload,
-                    general: {
-                        ...payload.general,
-                        platformLogoUrl,
-                    },
-                };
-            }
-
             const savedSettings = await updatePlatformSettings(
-                payload,
+                settings,
                 initialSettings,
                 maintenanceEnableConfirmed,
+                logoFile,
             );
 
             setSettings(savedSettings);
@@ -404,6 +394,7 @@ export function PlatformSettingsPage() {
         <AdminLayout search={topbarSearch} onSearchChange={setTopbarSearch}>
             <main className="px-4 py-8 lg:px-8">
                 <PlatformSettingsHeader
+                    canManage={canManage}
                     isDirty={isDirty}
                     isSaving={isSaving}
                     onSave={handleSave}
@@ -426,7 +417,10 @@ export function PlatformSettingsPage() {
                     </div>
                 ) : (
                     <>
-                        <div className="mt-6 space-y-5">
+                        <fieldset
+                            disabled={!canManage || isSaving}
+                            className="mt-6 min-w-0 space-y-5"
+                        >
                             <GeneralPlatformSettings
                                 settings={settings.general}
                                 errors={errors}
@@ -476,7 +470,10 @@ export function PlatformSettingsPage() {
                                 settings={settings.ai}
                                 onChange={(value) => updateSection('ai', value)}
                             />
+                        </fieldset>
+                        <div className="mt-5">
                             <BackupRecoverySettings
+                                readOnly={!canManage || isSaving}
                                 settings={settings.backup}
                                 errors={errors}
                                 onChange={(value) =>
@@ -485,24 +482,26 @@ export function PlatformSettingsPage() {
                             />
                         </div>
 
-                        <div className="mt-5 flex justify-end gap-3 pb-4">
-                            <button
-                                type="button"
-                                onClick={handleReset}
-                                disabled={!isDirty || isSaving}
-                                className="h-[42px] rounded-[14px] border border-[#e5e7eb] bg-white px-4 text-sm font-medium text-[#4a5565] transition hover:bg-[#f9fafb] disabled:cursor-not-allowed disabled:opacity-55"
-                            >
-                                Discard Changes
-                            </button>
-                            <button
-                                type="button"
-                                onClick={handleSave}
-                                disabled={!isDirty || isSaving}
-                                className="inline-flex h-10 items-center justify-center gap-2 rounded-[14px] bg-[#1e3a8a] px-5 text-sm font-semibold text-white shadow-[0_1px_1.5px_rgba(0,0,0,0.1),0_1px_1px_rgba(0,0,0,0.1)] transition hover:bg-[#172f70] disabled:cursor-not-allowed disabled:opacity-55"
-                            >
-                                {isSaving ? 'Saving...' : 'Save Changes'}
-                            </button>
-                        </div>
+                        {canManage && (
+                            <div className="mt-5 flex justify-end gap-3 pb-4">
+                                <button
+                                    type="button"
+                                    onClick={handleReset}
+                                    disabled={!isDirty || isSaving}
+                                    className="h-[42px] rounded-[14px] border border-[#e5e7eb] bg-white px-4 text-sm font-medium text-[#4a5565] transition hover:bg-[#f9fafb] disabled:cursor-not-allowed disabled:opacity-55"
+                                >
+                                    Discard Changes
+                                </button>
+                                <button
+                                    type="button"
+                                    onClick={handleSave}
+                                    disabled={!isDirty || isSaving}
+                                    className="inline-flex h-10 items-center justify-center gap-2 rounded-[14px] bg-[#1e3a8a] px-5 text-sm font-semibold text-white shadow-[0_1px_1.5px_rgba(0,0,0,0.1),0_1px_1px_rgba(0,0,0,0.1)] transition hover:bg-[#172f70] disabled:cursor-not-allowed disabled:opacity-55"
+                                >
+                                    {isSaving ? 'Saving...' : 'Save Changes'}
+                                </button>
+                            </div>
+                        )}
 
                         <MaintenanceModeModal
                             open={isMaintenanceModalOpen}

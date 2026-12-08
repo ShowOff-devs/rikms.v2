@@ -12,17 +12,19 @@ class PrivilegedCredentialSessions
 {
     public const SESSION_KEY = 'rikms_credential_session_version';
 
-    public function revoke(User $user, ?string $keepSessionId = null): void
+    public function revoke(User $user, ?string $keepSessionId = null): int
     {
         $user->setRememberToken(Str::random(60));
         $user->forceFill(['credential_session_version' => Str::random(40)])->save();
 
         if (config('session.driver') === 'database' && config('session.connection') === null) {
-            DB::table(config('session.table'))
+            return DB::table(config('session.table'))
                 ->where('user_id', $user->id)
                 ->when($keepSessionId !== null, fn ($query) => $query->where('id', '!=', $keepSessionId))
                 ->delete();
         }
+
+        return 0;
     }
 
     public function keepCurrent(Request $request, User $user, bool $regenerateCsrfToken = true): void

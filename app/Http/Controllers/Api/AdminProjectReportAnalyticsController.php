@@ -7,8 +7,11 @@ use App\Http\Controllers\Api\Concerns\RespondsWithApiPagination;
 use App\Http\Controllers\Api\Concerns\ValidatesProjectReportAnalyticsFilters;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\ProjectReportAnalyticsDetailResource;
+use App\Http\Resources\ProjectReportAnalyticsRecordResource;
+use App\Models\Agency;
 use App\Models\Research;
 use App\Services\Analytics\ProjectReportAnalyticsService;
+use App\Services\Analytics\ProjectReportWorkbookExport;
 use App\Services\Analytics\ReportTypeResolver;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
@@ -44,7 +47,10 @@ class AdminProjectReportAnalyticsController extends Controller
 
         return ApiResponse::success(
             'Admin project report analytics overview retrieved.',
-            $this->analytics->overview($filters, allowAgencyFilter: true, includeAgencies: true),
+            [
+                ...$this->analytics->overview($filters, allowAgencyFilter: true, includeAgencies: true),
+                'agency_options' => Agency::query()->orderBy('name')->get(['id', 'name', 'short_name']),
+            ],
         );
     }
 
@@ -92,7 +98,7 @@ class AdminProjectReportAnalyticsController extends Controller
 
     public function export(Request $request): Response
     {
-        $request->validate(['format' => ['nullable', 'in:csv,pdf']]);
+        $request->validate(['format' => ['nullable', 'in:csv,pdf,xlsx']]);
         $filters = $this->reportAnalyticsFilters($request, allowAgencyFilter: true);
         $format = $request->string('format', 'pdf')->toString();
 
@@ -100,6 +106,10 @@ class AdminProjectReportAnalyticsController extends Controller
             'format' => $format,
             'filters' => collect($filters)->except(['page', 'per_page'])->all(),
         ]);
+
+        if ($format === 'xlsx') {
+            return app(ProjectReportWorkbookExport::class)->download($request, $filters, null);
+        }
 
         return $this->projectReportAnalyticsExport(
             $request,

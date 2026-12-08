@@ -9,16 +9,10 @@ export type SystemResearchStatus =
     | 'superseded';
 
 export type SystemResearchDocumentType =
-    | 'research-study'
-    | 'terminal-report'
-    | 'project-accomplishment';
+    'research-study' | 'terminal-report' | 'project-accomplishment';
 
 export type SystemResearchAccessType =
-    | 'public'
-    | 'restricted'
-    | 'request-access'
-    | 'embargo'
-    | 'external-link';
+    'public' | 'restricted' | 'request-access' | 'embargo' | 'external-link';
 
 export type SystemResearchRecord = {
     id: string;
@@ -67,6 +61,7 @@ export type SystemResearchFilterOptions = {
 export type SystemResearchExportOptions = {
     format: 'pdf' | 'csv' | 'excel';
     dateRange:
+        | 'all-time'
         | 'last-7-days'
         | 'last-30-days'
         | 'this-month'
@@ -74,10 +69,7 @@ export type SystemResearchExportOptions = {
         | 'custom';
     startDate?: string;
     endDate?: string;
-    includePublished: boolean;
-    includeUnderReview: boolean;
-    includeDraft: boolean;
-    includeArchived: boolean;
+    statuses: SystemResearchStatus[];
     includeBasicInfo: boolean;
     includeAuthors: boolean;
     includeAgencyInfo: boolean;

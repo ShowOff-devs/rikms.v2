@@ -1,4 +1,5 @@
 import { ClipboardCheck, Loader2 } from 'lucide-react';
+import { useState } from 'react';
 import {
     Dialog,
     DialogContent,
@@ -18,7 +19,10 @@ type AuditDecisionModalProps = {
     open: boolean;
     isSaving: boolean;
     onOpenChange: (open: boolean) => void;
-    onMarkReviewed: (record: AccessRequestMonitorRecord) => Promise<void>;
+    onMarkReviewed: (
+        record: AccessRequestMonitorRecord,
+        notes: string,
+    ) => Promise<void>;
 };
 
 function DetailRow({ label, value }: { label: string; value?: string }) {
@@ -41,6 +45,8 @@ export function AuditDecisionModal({
     onOpenChange,
     onMarkReviewed,
 }: AuditDecisionModalProps) {
+    const [notes, setNotes] = useState('');
+
     if (!record) {
         return null;
     }
@@ -93,10 +99,6 @@ export function AuditDecisionModal({
                                 }
                             />
                             <DetailRow
-                                label="Agency Reviewer"
-                                value={record.reviewedBy ?? '-'}
-                            />
-                            <DetailRow
                                 label="Original Request"
                                 value={formatAccessRequestDateTime(
                                     record.requestDate,
@@ -124,8 +126,11 @@ export function AuditDecisionModal({
                                     .join(' - ')}
                             />
                             <DetailRow
-                                label="Policy Rule Used"
-                                value={record.policyRuleUsed}
+                                label="Agency Access Policy at Decision"
+                                value={record.decisionAccessPolicy?.replaceAll(
+                                    '_',
+                                    ' ',
+                                )}
                             />
                             <DetailRow
                                 label="Decision Reason"
@@ -176,6 +181,22 @@ export function AuditDecisionModal({
                             ))}
                         </div>
                     </section>
+                    {record.auditStatus !== 'reviewed' &&
+                    record.status !== 'pending' ? (
+                        <label className="mt-4 block text-sm font-medium text-[#1e2939]">
+                            Audit notes (optional)
+                            <textarea
+                                value={notes}
+                                onChange={(event) =>
+                                    setNotes(event.target.value)
+                                }
+                                maxLength={1000}
+                                disabled={isSaving}
+                                rows={3}
+                                className="mt-2 w-full rounded-lg border border-[#d1d5dc] px-3 py-2"
+                            />
+                        </label>
+                    ) : null}
                 </div>
 
                 <DialogFooter>
@@ -189,7 +210,7 @@ export function AuditDecisionModal({
                     </button>
                     <button
                         type="button"
-                        onClick={() => onMarkReviewed(record)}
+                        onClick={() => onMarkReviewed(record, notes)}
                         disabled={
                             isSaving ||
                             record.status === 'pending' ||

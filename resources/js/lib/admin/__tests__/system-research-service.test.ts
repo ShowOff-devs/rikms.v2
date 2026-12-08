@@ -1,5 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getSystemResearchRecords } from '@/lib/admin/system-research-service';
+import {
+    exportSystemResearchRecords,
+    getSystemResearchRecordById,
+    getSystemResearchRecords,
+} from '@/lib/admin/system-research-service';
+import type { SystemResearchExportOptions } from '@/types/system-research';
+
+vi.mock('@/lib/download-file', () => ({
+    downloadResponseFile: vi
+        .fn()
+        .mockResolvedValue({ fileName: 'research.csv' }),
+}));
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -7,6 +18,68 @@ afterEach(() => {
 });
 
 describe('system research service', () => {
+    it.each([
+        ['embargoed', null, 'embargo'],
+        ['restricted', 'https://example.test/research', 'external-link'],
+    ])(
+        'maps access level %s and external URL %s',
+        async (accessLevel, externalUrl, expected) => {
+            vi.stubGlobal(
+                'fetch',
+                vi.fn().mockResolvedValue(
+                    Response.json({
+                        data: {
+                            id: 14,
+                            authors: [],
+                            access_level: accessLevel,
+                            external_url: externalUrl,
+                        },
+                    }),
+                ),
+            );
+
+            expect(await getSystemResearchRecordById('14')).toMatchObject({
+                accessType: expected,
+            });
+        },
+    );
+
+    it('uses the current status or the selected export statuses', async () => {
+        const fetchMock = vi
+            .fn()
+            .mockImplementation(() => Promise.resolve(new Response('CSV')));
+        vi.stubGlobal('fetch', fetchMock);
+        const options: SystemResearchExportOptions = {
+            format: 'csv',
+            dateRange: 'all-time',
+            statuses: ['draft', 'under-review', 'superseded'],
+            includeBasicInfo: true,
+            includeAuthors: true,
+            includeAgencyInfo: true,
+            includeMetadata: true,
+            includeSDGs: true,
+            includeUsageStats: true,
+            includeAccessType: true,
+            includeDates: true,
+            includeCurrentFilters: true,
+        };
+
+        await exportSystemResearchRecords(options, { status: 'approved' });
+        expect(fetchMock).toHaveBeenLastCalledWith(
+            '/api/admin/reports/research/export?format=csv&date_range=all-time&status=approved',
+            expect.any(Object),
+        );
+
+        await exportSystemResearchRecords(
+            { ...options, includeCurrentFilters: false },
+            { status: 'approved' },
+        );
+        expect(fetchMock).toHaveBeenLastCalledWith(
+            '/api/admin/reports/research/export?format=csv&date_range=all-time&statuses=draft%2Cunder_review%2Csuperseded',
+            expect.any(Object),
+        );
+    });
+
     it('uses server pagination and preserves authoritative research metadata', async () => {
         const fetchMock = vi.fn().mockResolvedValue(
             new Response(

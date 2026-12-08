@@ -19,6 +19,7 @@ import type { Permission, Role, UpdateRolePayload } from '@/types/rbac';
 type EditRoleModalProps = {
     role: Role | null;
     permissions: Permission[];
+    canManagePermissions: boolean;
     isSaving: boolean;
     isRoleNameTaken: (name: string, currentRoleId?: string) => boolean;
     onOpenChange: (open: boolean) => void;
@@ -28,6 +29,7 @@ type EditRoleModalProps = {
 export function EditRoleModal({
     role,
     permissions,
+    canManagePermissions,
     isSaving,
     isRoleNameTaken,
     onOpenChange,
@@ -41,8 +43,9 @@ export function EditRoleModal({
                         Edit Role
                     </DialogTitle>
                     <DialogDescription className="text-[#6a7282]">
-                        Update role details and assigned permissions for RBAC
-                        governance.
+                        {canManagePermissions
+                            ? 'Update role details and assigned permissions.'
+                            : 'Update role details.'}
                     </DialogDescription>
                 </DialogHeader>
 
@@ -51,6 +54,7 @@ export function EditRoleModal({
                         key={role.id}
                         role={role}
                         permissions={permissions}
+                        canManagePermissions={canManagePermissions}
                         isSaving={isSaving}
                         isRoleNameTaken={isRoleNameTaken}
                         onCancel={() => onOpenChange(false)}
@@ -65,6 +69,7 @@ export function EditRoleModal({
 type EditRoleFormProps = {
     role: Role;
     permissions: Permission[];
+    canManagePermissions: boolean;
     isSaving: boolean;
     isRoleNameTaken: (name: string, currentRoleId?: string) => boolean;
     onCancel: () => void;
@@ -74,6 +79,7 @@ type EditRoleFormProps = {
 function EditRoleForm({
     role,
     permissions,
+    canManagePermissions,
     isSaving,
     isRoleNameTaken,
     onCancel,
@@ -115,7 +121,12 @@ function EditRoleForm({
             return;
         }
 
-        if (permissionIds.length === 0) {
+        const permissionsChanged =
+            canManagePermissions &&
+            (permissionIds.length !== role.permissionIds.length ||
+                permissionIds.some((id) => !role.permissionIds.includes(id)));
+
+        if (permissionsChanged && permissionIds.length === 0) {
             setError('Select at least one permission.');
 
             return;
@@ -126,7 +137,7 @@ function EditRoleForm({
             description,
             accessScope,
             isActive,
-            permissionIds,
+            permissionIds: permissionsChanged ? permissionIds : undefined,
         });
     };
 
@@ -197,12 +208,14 @@ function EditRoleForm({
                         disabled={role.isSystemRole}
                         onChange={(event) => {
                             const nextScope = event.target.value as
-                                | 'system'
-                                | 'agency';
+                                'system' | 'agency';
 
                             setAccessScope(nextScope);
 
-                            if (nextScope === 'agency') {
+                            if (
+                                canManagePermissions &&
+                                nextScope === 'agency'
+                            ) {
                                 setPermissionIds((current) =>
                                     current.filter((id) =>
                                         permissions.some(
@@ -234,11 +247,13 @@ function EditRoleForm({
                 </label>
             </div>
 
-            <RolePermissionEditor
-                permissions={availablePermissions}
-                selectedPermissionIds={permissionIds}
-                onChange={setPermissionIds}
-            />
+            {canManagePermissions && (
+                <RolePermissionEditor
+                    permissions={availablePermissions}
+                    selectedPermissionIds={permissionIds}
+                    onChange={setPermissionIds}
+                />
+            )}
 
             <DialogFooter>
                 <button

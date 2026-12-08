@@ -17,8 +17,8 @@ type AccessRequestMonitorTableProps = {
     rowsPerPage: number;
     onPageChange: (page: number) => void;
     onView: (record: AccessRequestMonitorRecord) => void;
-    onAudit: (record: AccessRequestMonitorRecord) => void;
-    onOverrideDeny: (record: AccessRequestMonitorRecord) => void;
+    onAudit?: (record: AccessRequestMonitorRecord) => void;
+    onOverrideDeny?: (record: AccessRequestMonitorRecord) => void;
 };
 
 const tableHeaders = [
@@ -107,13 +107,9 @@ export function AccessRequestMonitorTable({
                                     className="h-[86px] border-b border-[#f9fafb] last:border-b-0"
                                 >
                                     <td className="w-[210px] px-6">
-                                        <button
-                                            type="button"
-                                            onClick={() => onView(record)}
-                                            className="block max-w-[185px] text-left text-sm leading-5 font-semibold text-[#1e2939] transition hover:text-[#1e3a8a]"
-                                        >
+                                        <p className="max-w-[185px] text-sm leading-5 font-semibold text-[#1e2939]">
                                             {record.requesterName}
-                                        </button>
+                                        </p>
                                         <p className="mt-0.5 truncate text-xs leading-4 text-[#99a1af]">
                                             {record.requesterEmail}
                                         </p>
@@ -124,13 +120,9 @@ export function AccessRequestMonitorTable({
                                         </span>
                                     </td>
                                     <td className="max-w-[260px] px-6">
-                                        <button
-                                            type="button"
-                                            onClick={() => onView(record)}
-                                            className="line-clamp-2 text-left text-sm leading-5 font-medium text-[#1e3a8a] transition hover:text-[#172554] hover:underline"
-                                        >
+                                        <p className="line-clamp-2 text-sm leading-5 font-medium text-[#1e2939]">
                                             {record.researchTitle}
-                                        </button>
+                                        </p>
                                     </td>
                                     <td className="px-6">
                                         <AgencyBadge

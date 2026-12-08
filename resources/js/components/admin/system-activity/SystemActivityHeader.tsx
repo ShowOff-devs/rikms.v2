@@ -3,11 +3,15 @@ import { BellOff, Download } from 'lucide-react';
 type SystemActivityHeaderProps = {
     onExport: () => void;
     onClearNotifications: () => void;
+    canClearNotifications: boolean;
+    isClearDisabled: boolean;
 };
 
 export function SystemActivityHeader({
     onExport,
     onClearNotifications,
+    canClearNotifications,
+    isClearDisabled,
 }: SystemActivityHeaderProps) {
     return (
         <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
@@ -30,14 +34,17 @@ export function SystemActivityHeader({
                     <Download className="size-4" aria-hidden="true" />
                     Export Activity Log
                 </button>
-                <button
-                    type="button"
-                    onClick={onClearNotifications}
-                    className="inline-flex h-[42px] items-center justify-center gap-2 rounded-[14px] border border-[#ffc9c9] bg-white px-4 text-sm font-medium text-[#e7000b] shadow-[0_1px_3px_rgba(0,0,0,0.1),0_1px_2px_rgba(0,0,0,0.1)] transition hover:bg-[#fef2f2]"
-                >
-                    <BellOff className="size-4" aria-hidden="true" />
-                    Clear Notifications
-                </button>
+                {canClearNotifications && (
+                    <button
+                        type="button"
+                        onClick={onClearNotifications}
+                        disabled={isClearDisabled}
+                        className="inline-flex h-[42px] items-center justify-center gap-2 rounded-[14px] border border-[#ffc9c9] bg-white px-4 text-sm font-medium text-[#e7000b] shadow-[0_1px_3px_rgba(0,0,0,0.1),0_1px_2px_rgba(0,0,0,0.1)] transition hover:bg-[#fef2f2] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                        <BellOff className="size-4" aria-hidden="true" />
+                        Clear Notifications
+                    </button>
+                )}
             </div>
         </div>
     );

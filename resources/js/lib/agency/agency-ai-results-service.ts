@@ -69,12 +69,7 @@ export type AgencyAiResults = {
 
 export type AgencyAiProcessingStage = {
     status:
-        | 'queued'
-        | 'processing'
-        | 'completed'
-        | 'failed'
-        | 'stalled'
-        | 'stale';
+        'queued' | 'processing' | 'completed' | 'failed' | 'stalled' | 'stale';
     reason?: string;
     updated_at?: string | null;
 };
@@ -86,10 +81,7 @@ export type AgencyAiProcessingRun = {
     reused: boolean;
     retryable?: boolean;
     metadata_result_state?:
-        | 'available'
-        | 'missing'
-        | 'unavailable'
-        | 'unverifiable';
+        'available' | 'missing' | 'unavailable' | 'unverifiable';
     research_id: number;
     file_id: number;
     queued_at?: string | null;
@@ -247,11 +239,7 @@ export async function reviewAgencyAiResult(
     researchId: string,
     resultId: string,
     reviewStatus:
-        | 'reviewed'
-        | 'accepted'
-        | 'rejected'
-        | 'needs_revision'
-        | 'flagged',
+        'reviewed' | 'accepted' | 'rejected' | 'needs_revision' | 'flagged',
     notes?: string,
 ) {
     return fetchApi(

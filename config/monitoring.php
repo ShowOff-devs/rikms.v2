@@ -14,7 +14,7 @@ return [
     'require_backup_ready' => filter_var(env('MONITORING_REQUIRE_BACKUP_READY', false), FILTER_VALIDATE_BOOL),
     'queues' => array_values(array_filter(array_map(
         static fn (string $queue): string => trim($queue),
-        explode(',', (string) env('MONITORING_QUEUES', 'health,default')),
+        explode(',', (string) env('MONITORING_QUEUES', 'health,ai-processing,default')),
     ))),
     'thresholds' => [
         'pending_jobs_warning' => (int) env('MONITORING_PENDING_JOBS_WARNING', 100),

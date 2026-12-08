@@ -2,6 +2,7 @@
 
 namespace App\Notifications;
 
+use App\Services\PlatformSettingsService;
 use App\Support\AccessRequestMailFailureAuditor;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -35,6 +36,11 @@ class ResearchOwnerAccessRequestNotification extends Notification implements Sho
     public function via(object $notifiable): array
     {
         return ['mail'];
+    }
+
+    public function shouldSend(): bool
+    {
+        return app(PlatformSettingsService::class)->optionalEmailEnabled(PlatformSettingsService::ACCESS_REQUEST_NOTIFICATIONS);
     }
 
     public function toMail(object $notifiable): MailMessage

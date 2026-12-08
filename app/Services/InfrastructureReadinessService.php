@@ -15,6 +15,7 @@ class InfrastructureReadinessService
         private readonly QueueHealthService $queueHealth,
         private readonly BackupReadinessService $backupReadiness,
         private readonly MongoIndexReadinessService $mongoIndexes,
+        private readonly PdfWatermarkService $watermarks,
     ) {}
 
     /** @return array{status: string, checks: array<int, array<string, string>>, checked_at: string} */
@@ -27,6 +28,17 @@ class InfrastructureReadinessService
         $this->redisCheck($checks, $write);
         $this->queueCheck($checks);
         $this->storageChecks($checks, $write);
+        $pdfReady = $this->watermarks->ready($write);
+        $this->add(
+            $checks,
+            'pdf_watermark',
+            $pdfReady ? 'ready' : 'failed',
+            match (true) {
+                ! $pdfReady => 'The PDF watermark check failed.',
+                $write => 'A sample PDF was stamped and verified.',
+                default => 'QPDF responds. Use --write to test PDF watermarking.',
+            },
+        );
         $this->backupCheck($checks, $write);
 
         return [

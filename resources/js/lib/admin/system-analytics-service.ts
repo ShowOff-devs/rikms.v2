@@ -120,7 +120,25 @@ export async function exportSystemAnalyticsReport(
     options: AnalyticsExportOptions,
     filters: SystemAnalyticsFilters = {},
 ): Promise<AnalyticsExportResult> {
-    const exportParams = new URLSearchParams(params(filters));
+    const exportParams = new URLSearchParams(
+        params(options.includeCurrentFilters ? filters : {}),
+    );
+    const sections = {
+        metrics: options.includeSummaryMetrics,
+        uploadTrends: options.includeUploadTrends,
+        researchByAgency: options.includeResearchByAgency,
+        researchByCategory: options.includeResearchByCategory,
+        sdgContribution: options.includeSDGContribution,
+        mostAccessedResearch: options.includeMostAccessedResearch,
+        accessRequestStatus: options.includeAccessRequestStatus,
+        platformUsageActivity: options.includePlatformUsageActivity,
+    };
+
+    for (const [section, included] of Object.entries(sections)) {
+        if (included) {
+            exportParams.append('sections[]', section);
+        }
+    }
 
     exportParams.set('format', options.format);
     exportParams.set('date_range', options.dateRange);
@@ -134,7 +152,7 @@ export async function exportSystemAnalyticsReport(
     }
 
     const response = await fetch(
-        `/api/admin/reports/research/export?${exportParams.toString()}`,
+        `/api/admin/analytics/export?${exportParams.toString()}`,
         {
             credentials: 'same-origin',
             headers: {
@@ -152,7 +170,7 @@ export async function exportSystemAnalyticsReport(
     const generatedAt = new Date().toISOString();
     const { fileName } = await downloadResponseFile(
         response,
-        `rikms-research-report-${generatedAt.slice(0, 10)}.${options.format === 'pdf' ? 'pdf' : 'csv'}`,
+        `rikms-system-analytics-${generatedAt.slice(0, 10)}.${options.format}`,
     );
 
     return {

@@ -7,9 +7,7 @@ import type { AgencyResearchRecord } from '@/lib/agency/agency-research-service'
 import type { ReportPersistenceOverrides } from '@/lib/upload/services/report-upload-service';
 
 export type UploadFlowType =
-    | 'research'
-    | 'terminal-report'
-    | 'project-accomplishment';
+    'research' | 'terminal-report' | 'project-accomplishment';
 
 export type UploadStepId =
     | 'doc-type'
@@ -37,12 +35,7 @@ export type UploadWizardState = {
 };
 
 export type UploadDraftStatus =
-    | 'idle'
-    | 'loading'
-    | 'unsaved'
-    | 'saving'
-    | 'saved'
-    | 'error';
+    'idle' | 'loading' | 'unsaved' | 'saving' | 'saved' | 'error';
 
 export type UploadDraftRouteConfig =
     | {

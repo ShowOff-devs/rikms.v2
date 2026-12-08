@@ -60,35 +60,37 @@ function title(value: string) {
 }
 
 function eventType(value: string): SecurityEvent['type'] {
-    if (value.includes('failed')) {
+    const type = value.replace(/[._]/g, '-');
+
+    if (type === 'login-failed') {
         return 'login-failed';
     }
 
-    if (value.includes('locked')) {
+    if (type === 'account-locked') {
         return 'account-locked';
     }
 
-    if (value.includes('password')) {
+    if (type === 'password-reset') {
         return 'password-reset';
     }
 
-    if (value.includes('rbac')) {
+    if (type.startsWith('rbac-')) {
         return 'rbac-updated';
     }
 
-    if (value.includes('policy')) {
+    if (type === 'policy-updated') {
         return 'policy-updated';
     }
 
-    if (value.includes('session')) {
+    if (type === 'session-timeout-updated') {
         return 'session-timeout-updated';
     }
 
-    if (value.includes('admin')) {
+    if (type === 'admin-created') {
         return 'admin-created';
     }
 
-    return 'login-success';
+    return type === 'login-success' ? 'login-success' : 'other';
 }
 
 function toAlert(event: ApiSecurityEvent): SecurityAlert {
@@ -135,22 +137,35 @@ function toTimelineEvent(event: ApiSecurityEvent): SecurityEvent {
     };
 }
 
-async function loadEvents(query = '') {
-    const events: ApiSecurityEvent[] = [];
-    let page = 1;
-    let lastPage = 1;
+export type SecurityPage<T> = { rows: T[]; total: number; lastPage: number };
+export type SecurityPageQuery = {
+    page: number;
+    perPage: number;
+    search: string;
+    signal?: AbortSignal;
+};
 
-    do {
-        const response = await fetchApi<
-            ApiSecurityEvent[],
-            { pagination?: { last_page?: number } }
-        >(`/api/admin/security/events?per_page=100&page=${page}${query}`);
-        events.push(...response.data);
-        lastPage = Math.max(1, response.meta.pagination?.last_page ?? 1);
-        page += 1;
-    } while (page <= lastPage);
+async function loadEvents<T>(
+    { page, perPage, search, signal }: SecurityPageQuery,
+    filters: Record<string, string>,
+    map: (event: ApiSecurityEvent) => T,
+): Promise<SecurityPage<T>> {
+    const params = new URLSearchParams({
+        page: String(page),
+        per_page: String(perPage),
+        search,
+        ...filters,
+    });
+    const { data, meta } = await fetchApi<
+        ApiSecurityEvent[],
+        { pagination: { last_page: number; total: number } }
+    >(`/api/admin/security/events?${params}`, { signal });
 
-    return events;
+    return {
+        rows: data.map(map),
+        total: meta.pagination.total,
+        lastPage: meta.pagination.last_page,
+    };
 }
 
 export async function getSecuritySummary(): Promise<SecuritySummary> {
@@ -185,12 +200,20 @@ export async function getQueueHealth(): Promise<QueueHealth> {
     };
 }
 
-export async function getSecurityAlerts() {
-    const events = await loadEvents(
-        '&resolved=false&alerts=true&prioritize_severity=true',
-    );
+export function getSecurityAlerts(
+    query: SecurityPageQuery,
+    status: 'unresolved' | 'resolved' | 'all',
+) {
+    const filters: Record<string, string> = {
+        alerts: 'true',
+        prioritize_severity: 'true',
+    };
 
-    return events.map(toAlert);
+    if (status !== 'all') {
+        filters.resolved = String(status === 'resolved');
+    }
+
+    return loadEvents(query, filters, toAlert);
 }
 
 export async function acknowledgeSecurityAlert(id: string) {
@@ -220,28 +243,22 @@ export async function reopenSecurityAlert(id: string) {
     return toAlert(response.data);
 }
 
-export async function getLoginActivity(): Promise<LoginActivity[]> {
-    const events = await loadEvents('&category=login');
-
-    return events
-        .filter((event) => event.event_type.includes('login'))
-        .map((event) => ({
-            id: String(event.id),
-            user: event.user?.name ?? 'Unknown',
-            role:
-                event.user?.role === 'super_admin'
-                    ? 'Super Admin'
-                    : event.user?.role === 'agency_admin'
-                      ? 'Agency Admin'
-                      : 'Unknown',
-            ipAddress:
-                event.ip_address ?? String(event.metadata?.ip_address ?? ''),
-            location: event.location ?? 'Unknown',
-            device:
-                event.user_agent ?? String(event.metadata?.user_agent ?? ''),
-            loginTime: event.created_at ?? '',
-            status: event.event_type.includes('failed') ? 'failed' : 'success',
-        }));
+export function getLoginActivity(query: SecurityPageQuery) {
+    return loadEvents<LoginActivity>(query, { category: 'login' }, (event) => ({
+        id: String(event.id),
+        user: event.user?.name ?? 'Unknown',
+        role:
+            event.user?.role === 'super_admin'
+                ? 'Super Admin'
+                : event.user?.role === 'agency_admin'
+                  ? 'Agency Admin'
+                  : 'Unknown',
+        ipAddress: event.ip_address ?? String(event.metadata?.ip_address ?? ''),
+        location: event.location ?? 'Unknown',
+        device: event.user_agent ?? String(event.metadata?.user_agent ?? ''),
+        loginTime: event.created_at ?? '',
+        status: event.event_type.includes('failed') ? 'failed' : 'success',
+    }));
 }
 
 export async function getActiveAdminSessions(): Promise<AdminSession[]> {
@@ -272,16 +289,16 @@ export async function revokeAdminSession(id: string) {
     };
 }
 
-export async function getSecurityEvents() {
-    const events = await loadEvents();
-
-    return events.map(toTimelineEvent);
+export function getSecurityEvents(query: SecurityPageQuery) {
+    return loadEvents(query, {}, toTimelineEvent);
 }
 
 export async function exportSecurityReport(
     options: SecurityReportExportOptions,
 ): Promise<GeneratedSecurityReport> {
     const params = new URLSearchParams();
+    const expectedType =
+        options.format === 'pdf' ? 'application/pdf' : 'text/csv';
 
     params.set('format', options.format);
     params.set('date_range', options.dateRange);
@@ -294,41 +311,73 @@ export async function exportSecurityReport(
         params.set('end_date', options.endDate);
     }
 
-    params.set('include_summary', String(options.includeSummary));
-    params.set('include_alerts', String(options.includeAlerts));
-    params.set('include_login_activity', String(options.includeLoginActivity));
-    params.set(
-        'include_active_sessions',
-        String(options.includeActiveSessions),
-    );
-    params.set(
-        'include_security_events',
-        String(options.includeSecurityEvents),
-    );
-    params.set('include_failed_logins', String(options.includeFailedLogins));
-    params.set(
-        'include_permission_changes',
-        String(options.includePermissionChanges),
-    );
+    const sections = {
+        summary: options.includeSummary,
+        alerts: options.includeAlerts,
+        login_activity: options.includeLoginActivity,
+        active_sessions: options.includeActiveSessions,
+        security_events: options.includeSecurityEvents,
+        failed_logins: options.includeFailedLogins,
+        permission_changes: options.includePermissionChanges,
+    };
+
+    for (const [section, included] of Object.entries(sections)) {
+        if (included) {
+            params.set(`include_${section}`, '1');
+        }
+    }
 
     const response = await fetch(
         `/api/admin/security/export?${params.toString()}`,
         {
             credentials: 'same-origin',
             headers: {
-                Accept: 'text/csv',
+                Accept: `application/json, ${expectedType}`,
                 'X-Requested-With': 'XMLHttpRequest',
             },
         },
     );
 
+    if (response.status === 401 || response.status === 419) {
+        throw new Error(
+            'Your sign-in session has expired. Sign in again and retry the export.',
+        );
+    }
+
+    if (response.redirected) {
+        throw new Error(
+            'The export was redirected. Refresh the Security Center and check your sign-in before retrying.',
+        );
+    }
+
+    const contentType = response.headers
+        .get('Content-Type')
+        ?.split(';', 1)[0]
+        .trim()
+        .toLowerCase();
+
+    if (response.status === 422 && contentType === 'application/json') {
+        const payload = await response.json().catch(() => null);
+
+        throw new Error(
+            payload?.errors?.format?.[0] ??
+                'Check the report date range and selected sections.',
+        );
+    }
+
     if (!response.ok) {
         throw new Error('Unable to export security report.');
     }
 
+    if (contentType !== expectedType) {
+        throw new Error(
+            `The server returned an unexpected response instead of a ${options.format.toUpperCase()} report.`,
+        );
+    }
+
     const { fileName } = await downloadResponseFile(
         response,
-        `rikms-security-report-${new Date().toISOString().slice(0, 10)}.csv`,
+        `rikms-security-report-${new Date().toISOString().slice(0, 10)}.${options.format}`,
     );
 
     return {

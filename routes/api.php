@@ -209,6 +209,7 @@ Route::prefix('admin')
         Route::post('/access-requests/{accessRequest}/audit-reviewed', [AdminAccessMonitoringController::class, 'markReviewed'])->name('access-requests.audit-reviewed');
         Route::post('/access-requests/{accessRequest}/override-deny', [AdminAccessMonitoringController::class, 'overrideDeny'])->name('access-requests.override-deny');
         Route::get('/analytics/overview', [AdminAnalyticsController::class, 'overview'])->name('analytics.overview');
+        Route::get('/analytics/export', [AdminAnalyticsController::class, 'exportOverview'])->name('analytics.export');
         Route::get('/analytics/research', [AdminAnalyticsController::class, 'research'])->name('analytics.research');
         Route::get('/analytics/access-requests', [AdminAnalyticsController::class, 'accessRequests'])->name('analytics.access-requests');
         Route::get('/analytics/agencies', [AdminAnalyticsController::class, 'agencies'])->name('analytics.agencies');
@@ -242,6 +243,7 @@ Route::prefix('admin')
         Route::get('/system-activity/export', [AdminSystemActivityController::class, 'export'])->name('system-activity.export');
         Route::get('/platform-settings', [AdminReadController::class, 'platformSettings'])->middleware('permission:platform_settings.view')->name('platform-settings.index');
         Route::get('/platform-settings/backup-readiness', [AdminPlatformSettingController::class, 'backupReadiness'])->middleware('permission:platform_settings.view')->name('platform-settings.backup-readiness');
+        Route::get('/platform-settings/pdf-watermark-readiness', [AdminPlatformSettingController::class, 'pdfWatermarkReadiness'])->middleware(['permission:platform_settings.view', 'throttle:6,1'])->name('platform-settings.pdf-watermark-readiness');
         Route::patch('/platform-settings/{setting}', [AdminPlatformSettingController::class, 'update'])->middleware('permission:platform_settings.manage')->name('platform-settings.update');
         Route::post('/platform-settings/bulk-update', [AdminPlatformSettingController::class, 'bulkUpdate'])->middleware('permission:platform_settings.manage')->name('platform-settings.bulk-update');
         Route::post('/platform-settings/logo', [AdminPlatformSettingController::class, 'uploadLogo'])->middleware('permission:platform_settings.manage')->name('platform-settings.logo.upload');

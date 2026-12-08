@@ -46,7 +46,7 @@ test('user has permission through assigned role', function () {
         'hasPermission' => $user->fresh()->hasPermission('research.view'),
         'hasAnyPermission' => $user->fresh()->hasAnyPermission(['research.view', 'research.manage']),
     ]);
-    
+
     expect($user->fresh()->hasPermission('research.view'))->toBeTrue()
         ->and($user->fresh()->hasAnyPermission(['research.manage', 'research.view']))->toBeTrue();
 });

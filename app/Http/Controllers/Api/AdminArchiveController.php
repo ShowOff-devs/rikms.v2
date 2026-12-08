@@ -13,24 +13,53 @@ use App\Models\Research;
 use App\Models\ResearchFile;
 use App\Models\Role;
 use App\Models\User;
-use App\Services\ResearchFileStorage;
 use App\Services\RequiredAuditWriter;
+use App\Services\ResearchFileStorage;
 use App\Support\ApiResponse;
 use App\Support\AuditLogger;
 use App\Support\CsvExport;
 use App\Support\DocumentTypes;
+use Dompdf\Dompdf;
+use Dompdf\Options;
+use Generator;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Symfony\Component\HttpFoundation\StreamedResponse;
+use Illuminate\Validation\Rule;
+use Symfony\Component\HttpFoundation\Response;
 
 class AdminArchiveController extends Controller
 {
     use RespondsWithApiPagination;
+
+    private const EXPORT_COLUMNS = ['Type', 'Title', 'Agency', 'Archived By', 'Archive Date', 'Status'];
+
+    private const PDF_RECORD_LIMIT = 500;
+
+    private const ACTIVITY_EVENTS = [
+        'research.archived' => [Research::class, 'research', 'research-archived'],
+        'admin.research.archived' => [Research::class, 'research', 'research-archived'],
+        'agency.research.archived' => [Research::class, 'research', 'research-archived'],
+        'research.restored' => [Research::class, 'research', 'record-restored'],
+        'agency.research.restored' => [Research::class, 'research', 'record-restored'],
+        'admin.research.deleted' => [Research::class, 'research', 'record-permanently-deleted'],
+        'agency.research.deleted' => [Research::class, 'research', 'record-permanently-deleted'],
+        'research_file.archived' => [ResearchFile::class, 'file', 'file-archived'],
+        'admin.file.restored' => [ResearchFile::class, 'file', 'record-restored'],
+        'admin.file.deleted' => [ResearchFile::class, 'file', 'record-permanently-deleted'],
+        'agency.archived' => [Agency::class, 'agency', 'agency-archived'],
+        'admin.agency.restored' => [Agency::class, 'agency', 'record-restored'],
+        'admin.agency.deleted' => [Agency::class, 'agency', 'record-permanently-deleted'],
+        'agency_admin_user.removed' => [User::class, 'user', 'user-archived'],
+        'user.account_deleted' => [User::class, 'user', 'user-archived'],
+        'admin.user.restored' => [User::class, 'user', 'record-restored'],
+        'admin.user.deleted' => [User::class, 'user', 'record-permanently-deleted'],
+    ];
 
     public function __construct(private readonly ResearchFileStorage $researchFileStorage) {}
 
@@ -116,17 +145,32 @@ class AdminArchiveController extends Controller
 
     public function activity(Request $request): JsonResponse
     {
+        $eventsByModel = [];
+        $restoreEvents = [];
+
+        foreach (self::ACTIVITY_EVENTS as $event => [$model, , $type]) {
+            $eventsByModel[$model][] = $event;
+            if ($type === 'record-restored') {
+                $restoreEvents[] = $event;
+            }
+        }
+
         $query = AuditLog::query()
             ->with(['user:id,name,email', 'agency:id,name,short_name'])
-            ->where(function (Builder $query): void {
-                $query->where('event', 'like', '%archived%')
-                    ->orWhere('event', 'like', '%restored%')
-                    ->orWhere('event', 'like', '%deleted%')
-                    ->orWhere('event', 'like', '%removed%');
+            ->where(function (Builder $query) use ($eventsByModel): void {
+                foreach ($eventsByModel as $model => $events) {
+                    $query->orWhere(fn (Builder $query) => $query
+                        ->where('auditable_type', (new $model)->getMorphClass())
+                        ->whereIn('event', $events));
+                }
             })
-            ->latest('created_at');
+            ->latest('created_at')
+            ->orderByDesc('id');
 
-        $recentlyRestored = (clone $query)->where('event', 'like', '%restored%')->count();
+        $now = now();
+        $recentlyRestored = (clone $query)->whereIn('event', $restoreEvents)
+            ->whereBetween('created_at', [$now->copy()->subDays(7), $now])
+            ->count();
         $paginator = $query->paginate($this->perPage($request));
         $activities = $paginator->getCollection()
             ->map(fn (AuditLog $log): array => $this->activityPayload($log))
@@ -165,23 +209,76 @@ class AdminArchiveController extends Controller
         return ApiResponse::success('Archive filter options retrieved.', ['agencies' => $agencies]);
     }
 
-    public function export(Request $request): StreamedResponse
+    public function export(Request $request): Response
     {
-        $fileName = 'admin-archive-report-'.now()->format('Ymd-His').'.csv';
+        $validated = $request->validate([
+            'format' => ['sometimes', Rule::in(['csv', 'pdf'])],
+            'date_range' => ['sometimes', Rule::in(['all', 'last-7-days', 'last-30-days', 'this-month', 'custom'])],
+            'start_date' => ['exclude_unless:date_range,custom', 'required', 'date_format:Y-m-d'],
+            'end_date' => ['exclude_unless:date_range,custom', 'required', 'date_format:Y-m-d', 'after_or_equal:start_date'],
+        ]);
+        $format = $validated['format'] ?? 'csv';
+        $bounds = $this->archiveDateBounds($validated['date_range'] ?? 'all', $validated);
+        $generatedAt = now();
+        $fileName = 'admin-archive-report-'.$generatedAt->format('Ymd-His').'.'.$format;
+        $rows = $this->exportRows($request, $bounds);
+        $pdfContent = null;
+
+        if ($format === 'pdf') {
+            $records = [];
+            foreach ($rows as $row) {
+                if (count($records) === self::PDF_RECORD_LIMIT) {
+                    return ApiResponse::error('PDF reports support up to '.self::PDF_RECORD_LIMIT.' records. Choose a shorter date range or download the full report as CSV.', [], 422);
+                }
+                $records[] = $row;
+            }
+
+            $options = new Options(['defaultFont' => 'DejaVu Sans', 'isRemoteEnabled' => false]);
+            $pdf = new Dompdf($options);
+            $pdf->setPaper('a4', 'landscape');
+            $pdf->loadHtml(view('reports.admin.archive', [
+                'columns' => self::EXPORT_COLUMNS,
+                'records' => $records,
+                'bounds' => $bounds,
+                'generatedAt' => $generatedAt,
+            ])->render(), 'UTF-8');
+            $pdf->render();
+            $canvas = $pdf->getCanvas();
+            $canvas->page_text(
+                $canvas->get_width() - 94,
+                $canvas->get_height() - 24,
+                'Page {PAGE_NUM} of {PAGE_COUNT}',
+                $pdf->getFontMetrics()->getFont('DejaVu Sans'),
+                8,
+                [0.28, 0.33, 0.41],
+            );
+            $pdfContent = $pdf->output();
+        }
 
         AuditLogger::record($request, 'archive_report.exported', null, null, null, [
             'include_research' => $request->boolean('include_research', true),
             'include_files' => $request->boolean('include_files', true),
             'include_agencies' => $request->boolean('include_agencies', true),
             'include_users' => $request->boolean('include_users', true),
+            ...$validated,
+            'format' => $format,
         ]);
 
-        return response()->streamDownload(function () use ($request): void {
+        if ($pdfContent !== null) {
+            return response($pdfContent, 200, [
+                'Content-Type' => 'application/pdf',
+                'Content-Disposition' => 'attachment; filename="'.$fileName.'"',
+            ]);
+        }
+
+        return response()->streamDownload(function () use ($rows): void {
             $handle = fopen('php://output', 'w');
 
-            fputcsv($handle, ['Type', 'Title', 'Agency', 'Archived By', 'Archive Date', 'Status']);
+            fputcsv($handle, self::EXPORT_COLUMNS);
 
-            $this->writeExportRows($handle, $request);
+            foreach ($rows as $row) {
+                fputcsv($handle, CsvExport::row($row));
+            }
 
             fclose($handle);
         }, $fileName, [
@@ -573,54 +670,17 @@ class AdminArchiveController extends Controller
      */
     private function activityPayload(AuditLog $log): array
     {
-        $recordType = $this->activityRecordType($log);
+        [, $recordType, $type] = self::ACTIVITY_EVENTS[$log->event];
 
         return [
             'id' => (string) $log->id,
-            'type' => $this->activityType($log, $recordType),
+            'type' => $type,
             'title' => $this->activityTitle($log, $recordType),
             'recordType' => $recordType,
             'performedBy' => $log->user?->name ?? 'System',
             'agency' => $log->agency?->short_name ?: $log->agency?->name,
             'timestamp' => $log->created_at?->toISOString(),
         ];
-    }
-
-    private function activityRecordType(AuditLog $log): string
-    {
-        $type = (string) $log->auditable_type;
-
-        if ($type === (new Agency)->getMorphClass()) {
-            return 'agency';
-        }
-
-        if ($type === (new User)->getMorphClass()) {
-            return 'user';
-        }
-
-        if ($type === (new ResearchFile)->getMorphClass()) {
-            return 'file';
-        }
-
-        return 'research';
-    }
-
-    private function activityType(AuditLog $log, string $recordType): string
-    {
-        if (str_contains($log->event, 'restored')) {
-            return 'record-restored';
-        }
-
-        if (str_contains($log->event, 'deleted') || str_contains($log->event, 'removed')) {
-            return 'record-permanently-deleted';
-        }
-
-        return match ($recordType) {
-            'agency' => 'agency-archived',
-            'file' => 'file-archived',
-            'user' => 'user-archived',
-            default => 'research-archived',
-        };
     }
 
     private function activityTitle(AuditLog $log, string $recordType): string
@@ -679,93 +739,109 @@ class AdminArchiveController extends Controller
 
     private function applyArchiveDate(Builder $query, Request $request): void
     {
-        match ($request->query('date')) {
-            'last-7-days' => $query->where('archived_at', '>=', now()->subDays(7)->startOfDay()),
-            'last-30-days' => $query->where('archived_at', '>=', now()->subDays(30)->startOfDay()),
-            'this-month' => $query->whereBetween('archived_at', [now()->startOfMonth(), now()->endOfMonth()]),
-            'year-2026' => $query->whereYear('archived_at', 2026),
+        $bounds = $this->archiveDateBounds($request->string('date')->toString());
+        if ($bounds !== null) {
+            $query->whereBetween('archived_at', $bounds);
+        }
+    }
+
+    private function archiveDateBounds(string $range, array $dates = []): ?array
+    {
+        $now = now();
+        if (preg_match('/^year-([1-9][0-9]{3})$/D', $range, $year)) {
+            $start = $now->copy()->setDate((int) $year[1], 1, 1)->startOfDay();
+
+            return [$start, $start->copy()->endOfYear()];
+        }
+
+        return match ($range) {
+            'last-7-days' => [$now->copy()->subDays(6)->startOfDay(), $now],
+            'last-30-days' => [$now->copy()->subDays(29)->startOfDay(), $now],
+            'this-month' => [$now->copy()->startOfMonth(), $now->copy()->endOfMonth()],
+            'this-year' => [$now->copy()->startOfYear(), $now->copy()->endOfYear()],
+            'custom' => isset($dates['start_date'], $dates['end_date']) ? [
+                Carbon::parse($dates['start_date'])->startOfDay(),
+                Carbon::parse($dates['end_date'])->endOfDay(),
+            ] : null,
             default => null,
         };
     }
 
-    /** @param resource $handle */
-    private function writeExportRows($handle, Request $request): void
+    /** @return Generator<int, list<string>> */
+    private function exportRows(Request $request, ?array $bounds): Generator
     {
         $includeResearch = $request->boolean('include_research', true);
         $includeFiles = $request->boolean('include_files', true);
         $includeAgencies = $request->boolean('include_agencies', true);
         $includeUsers = $request->boolean('include_users', true);
         if ($includeResearch) {
-            Research::query()
+            yield from Research::query()
                 ->with(['agency', 'archivedBy'])
                 ->whereNotNull('archived_at')
+                ->when($bounds, fn (Builder $query) => $query->whereBetween('archived_at', $bounds))
                 ->orderBy('archived_at', 'desc')
                 ->lazy(200)
-                ->each(function (Research $research) use ($handle): void {
-                    fputcsv($handle, CsvExport::row([
-                        'Research',
-                        $research->title,
-                        $research->agency?->short_name ?: $research->agency?->name ?: '',
-                        $research->archivedBy?->name ?: 'System',
-                        $research->archived_at?->toISOString() ?? '',
-                        $research->status,
-                    ]));
-                });
+                ->map(fn (Research $research): array => [
+                    'Research',
+                    $research->title,
+                    $research->agency?->short_name ?: $research->agency?->name ?: '',
+                    $research->archivedBy?->name ?: 'System',
+                    $research->archived_at?->toISOString() ?? '',
+                    $research->status,
+                ]);
         }
 
         if ($includeFiles) {
-            ResearchFile::query()
+            yield from ResearchFile::withTrashed()
                 ->with(['research.agency', 'archivedBy'])
                 ->whereNotNull('archived_at')
+                ->where('status', '!=', 'deleted')
+                ->when($bounds, fn (Builder $query) => $query->whereBetween('archived_at', $bounds))
                 ->orderBy('archived_at', 'desc')
                 ->lazy(200)
-                ->each(function (ResearchFile $file) use ($handle): void {
-                    fputcsv($handle, CsvExport::row([
-                        'File',
-                        $file->original_name,
-                        $file->research?->agency?->short_name ?: $file->research?->agency?->name ?: '',
-                        $file->archivedBy?->name ?: 'System',
-                        $file->archived_at?->toISOString() ?? '',
-                        $file->status,
-                    ]));
-                });
+                ->map(fn (ResearchFile $file): array => [
+                    'File',
+                    $file->original_name,
+                    $file->research?->agency?->short_name ?: $file->research?->agency?->name ?: '',
+                    $file->archivedBy?->name ?: 'System',
+                    $file->archived_at?->toISOString() ?? '',
+                    $file->status,
+                ]);
         }
 
         if ($includeAgencies) {
-            Agency::query()
+            yield from Agency::query()
                 ->with('archivedBy')
                 ->whereNotNull('archived_at')
+                ->when($bounds, fn (Builder $query) => $query->whereBetween('archived_at', $bounds))
                 ->orderBy('archived_at', 'desc')
                 ->lazy(200)
-                ->each(function (Agency $agency) use ($handle): void {
-                    fputcsv($handle, CsvExport::row([
-                        'Agency',
-                        $agency->name,
-                        $agency->short_name ?: '',
-                        $agency->archivedBy?->name ?: 'System',
-                        $agency->archived_at?->toISOString() ?? '',
-                        $agency->status,
-                    ]));
-                });
+                ->map(fn (Agency $agency): array => [
+                    'Agency',
+                    $agency->name,
+                    $agency->short_name ?: '',
+                    $agency->archivedBy?->name ?: 'System',
+                    $agency->archived_at?->toISOString() ?? '',
+                    $agency->status,
+                ]);
         }
 
         if ($includeUsers) {
-            User::withTrashed()
+            yield from User::withTrashed()
                 ->with(['agency', 'archivedBy'])
                 ->whereNotNull('archived_at')
                 ->where('status', '!=', 'deleted')
+                ->when($bounds, fn (Builder $query) => $query->whereBetween('archived_at', $bounds))
                 ->orderBy('archived_at', 'desc')
                 ->lazy(200)
-                ->each(function (User $user) use ($handle): void {
-                    fputcsv($handle, CsvExport::row([
-                        'User',
-                        $user->name,
-                        $user->agency?->short_name ?: $user->agency?->name ?: '',
-                        $user->archivedBy?->name ?: 'System',
-                        $user->archived_at?->toISOString() ?? '',
-                        $user->status,
-                    ]));
-                });
+                ->map(fn (User $user): array => [
+                    'User',
+                    $user->name,
+                    $user->agency?->short_name ?: $user->agency?->name ?: '',
+                    $user->archivedBy?->name ?: 'System',
+                    $user->archived_at?->toISOString() ?? '',
+                    $user->status,
+                ]);
         }
     }
 

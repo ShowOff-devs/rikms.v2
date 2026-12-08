@@ -1,8 +1,5 @@
 export type ResearchAccessLevel =
-    | 'public'
-    | 'restricted'
-    | 'embargo'
-    | 'external';
+    'public' | 'restricted' | 'embargo' | 'external';
 
 export type ResearchStatus = 'published' | 'archived';
 

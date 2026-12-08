@@ -56,7 +56,7 @@ function ComparisonCard({
                                 const key = normalizedKey(part);
 
                                 return (key.length > 2 ||
-                                /\P{ASCII}/u.test(key)) &&
+                                    /\P{ASCII}/u.test(key)) &&
                                     words.has(key) ? (
                                     <mark key={index} className={highlight}>
                                         {part}

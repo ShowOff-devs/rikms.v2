@@ -7,6 +7,7 @@ type ActivityPaginationProps = {
     totalResults: number;
     rowsPerPage: number;
     onPageChange: (page: number) => void;
+    itemLabel?: string;
 };
 
 type PaginationItem = number | 'ellipsis-left' | 'ellipsis-right';
@@ -52,6 +53,7 @@ export function ActivityPagination({
     totalResults,
     rowsPerPage,
     onPageChange,
+    itemLabel = 'activities',
 }: ActivityPaginationProps) {
     const startResult =
         totalResults === 0 ? 0 : (currentPage - 1) * rowsPerPage + 1;
@@ -63,7 +65,7 @@ export function ActivityPagination({
     return (
         <div className="flex min-h-[65px] flex-col gap-3 border-t border-[#f3f4f6] px-6 py-4 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-xs leading-4 text-[#99a1af]">
-                Showing {startResult}-{endResult} of {totalResults} activities
+                Showing {startResult}-{endResult} of {totalResults} {itemLabel}
             </p>
 
             <div className="flex items-center gap-1">

@@ -177,6 +177,77 @@ test('delegated rbac managers cannot grant permissions above their own authority
         ->and($editableRole->fresh()->permissions()->pluck('slug')->all())->toBe(['rbac.view']);
 });
 
+test('role replacement protects the final super admin with additional role assignments', function () {
+    $reviewer = remediationRole('reviewer', ['rbac.view']);
+    $superRole = remediationRole('super_admin');
+    $admin = remediationUser($superRole);
+    $admin->roles()->attach($reviewer);
+    $admin->forceFill(['role' => $reviewer->slug])->save();
+
+    $this->actingAs($admin)
+        ->putJson("/api/admin/rbac/users/{$admin->id}/role", ['role_id' => $reviewer->id])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('role');
+
+    expect($admin->fresh()->isSuperAdmin())->toBeTrue();
+});
+
+test('delegated managers respect active direct grants when managing accounts', function () {
+    $manager = remediationUser(remediationRole('delegated_manager', ['rbac.view', 'rbac.manage']));
+    $role = remediationRole('managed_admin', ['rbac.view']);
+    $target = remediationUser($role);
+    $permission = remediationPermission('security.view');
+    $target->directPermissions()->attach($permission);
+
+    $this->actingAs($manager)
+        ->deleteJson("/api/admin/rbac/users/{$target->id}/sessions")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('permission_ids');
+
+    $target->directPermissions()->updateExistingPivot($permission->id, ['expires_at' => now()->subMinute()]);
+
+    $this->actingAs($manager)
+        ->deleteJson("/api/admin/rbac/users/{$target->id}/sessions")
+        ->assertOk();
+});
+
+test('role names are validated across create and both edit endpoints', function () {
+    $admin = remediationUser(remediationRole('super_admin'));
+    $existing = remediationRole('existing_role');
+    $role = remediationRole('editable_role', ['rbac.view']);
+    $permissions = $role->permissions()->pluck('permissions.id')->all();
+    $existing->delete();
+
+    $this->actingAs($admin)
+        ->postJson('/api/admin/rbac/roles', ['name' => $existing->name, 'slug' => 'different_slug'])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('name');
+
+    $this->patchJson("/api/admin/rbac/roles/{$role->id}", ['name' => $existing->name])
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('name');
+
+    $this->patchJson("/api/admin/rbac/roles/{$role->id}/permissions", [
+        'name' => $existing->name,
+        'permission_ids' => $permissions,
+    ])->assertUnprocessable()->assertJsonValidationErrors('name');
+
+    $this->patchJson("/api/admin/rbac/roles/{$role->id}", ['name' => $role->name])
+        ->assertOk();
+});
+
+test('a role manager can edit role details with permissions unchanged', function () {
+    $manager = remediationUser(remediationRole('role_manager', ['rbac.view', 'roles.manage']));
+    $role = remediationRole('managed_role', ['rbac.view']);
+
+    $this->actingAs($manager)
+        ->patchJson("/api/admin/rbac/roles/{$role->id}", ['name' => 'Updated role'])
+        ->assertOk()
+        ->assertJsonPath('data.name', 'Updated role');
+
+    expect($role->permissions()->pluck('slug')->all())->toBe(['rbac.view']);
+});
+
 test('delegated rbac managers cannot assign or modify super admin accounts', function () {
     $manager = remediationUser(remediationRole('delegated_assignment_manager', [
         'rbac.view', 'rbac.manage',
@@ -358,12 +429,31 @@ test('custom admin suspension revokes sessions and account can be reactivated', 
         ->assertJsonPath('data.status', 'suspended');
 
     expect($customAdmin->fresh()->status)->toBe('suspended')
+        ->and($customAdmin->fresh()->remember_token)->not->toBe($customAdmin->remember_token)
+        ->and($customAdmin->fresh()->credential_session_version)->not->toBeNull()
         ->and(DB::table('sessions')->where('user_id', $customAdmin->id)->exists())->toBeFalse();
 
     $this->actingAs($superAdmin)
         ->postJson("/api/admin/rbac/users/{$customAdmin->id}/reactivate")
         ->assertOk()
         ->assertJsonPath('data.status', 'active');
+});
+
+test('explicit session revocation rotates credentials with a non database session driver', function () {
+    config(['session.driver' => 'array']);
+    $admin = remediationUser(remediationRole('super_admin'));
+    $target = remediationUser(remediationRole('session_admin', ['dashboard.view']));
+
+    $this->actingAs($admin)
+        ->deleteJson("/api/admin/rbac/users/{$target->id}/sessions")
+        ->assertOk();
+
+    expect($target->fresh()->remember_token)->not->toBe($target->remember_token)
+        ->and($target->fresh()->credential_session_version)->not->toBeNull();
+
+    $this->actingAs($target->fresh())
+        ->getJson('/admin/dashboard')
+        ->assertUnauthorized();
 });
 
 test('agency scoped custom admin cannot read another agency research', function () {
@@ -382,6 +472,9 @@ test('agency scoped custom admin cannot read another agency research', function 
         'agency_id' => $ownAgency->id,
         'uploaded_by' => $uploader->id,
         'title' => 'Own scoped record',
+        'publication_year' => 2024,
+        'category' => 'Own category',
+        'sdgs' => ['SDG 4'],
         'status' => 'submitted',
         'access_level' => 'restricted',
     ]);
@@ -389,6 +482,9 @@ test('agency scoped custom admin cannot read another agency research', function 
         'agency_id' => $otherAgency->id,
         'uploaded_by' => $uploader->id,
         'title' => 'Other scoped record',
+        'publication_year' => 2025,
+        'category' => 'Other category',
+        'sdgs' => ['SDG 9'],
         'status' => 'submitted',
         'access_level' => 'restricted',
     ]);
@@ -433,7 +529,13 @@ test('agency scoped custom admin cannot read another agency research', function 
         ->getJson('/api/admin/research')
         ->assertOk()
         ->assertJsonCount(1, 'data')
-        ->assertJsonPath('data.0.id', $ownResearch->id);
+        ->assertJsonPath('data.0.id', $ownResearch->id)
+        ->assertJsonPath('meta.filter_options.agencies', ['OWN'])
+        ->assertJsonPath('meta.filter_options.years', ['2024'])
+        ->assertJsonPath('meta.filter_options.categories', ['Own category'])
+        ->assertJsonPath('meta.filter_options.sdgs', ['SDG 4']);
+
+    $this->getJson('/api/admin/reports/research/export')->assertForbidden();
 });
 
 test('agency scoped roles reject system wide permissions', function () {

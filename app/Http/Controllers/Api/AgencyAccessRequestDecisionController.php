@@ -10,6 +10,7 @@ use App\Models\AccessRequest;
 use App\Models\Notification;
 use App\Models\Research;
 use App\Services\AccessRequestEmailNotificationService;
+use App\Services\PlatformSettingsService;
 use App\Services\RequiredAuditWriter;
 use App\Services\RestrictedAccessEligibility;
 use App\Support\ApiResponse;
@@ -116,29 +117,31 @@ class AgencyAccessRequestDecisionController extends Controller
                 'status' => Statuses::NOTIFICATION_UNREAD,
             ]);
 
-            UserNotificationPreferences::agencyAdmins(
-                (int) $lockedAccessRequest->agency_id,
-                'notifyRequestApprovalsDenials',
-            )->each(function ($user) use ($lockedAccessRequest, $status): void {
-                Notification::create([
-                    'user_id' => $user->id,
-                    'agency_id' => $lockedAccessRequest->agency_id,
-                    'type' => 'agency_access_request.'.$status,
-                    'title' => $status === 'approved'
-                        ? 'Access Request Approved'
-                        : 'Access Request Denied',
-                    'message' => $status === 'approved'
-                        ? 'An agency access request was approved.'
-                        : 'An agency access request was denied.',
-                    'data' => [
-                        'access_request_id' => $lockedAccessRequest->id,
-                        'research_id' => $lockedAccessRequest->research_id,
-                    ],
-                    'action_url' => '/agency/access-requests',
-                    'priority' => 'normal',
-                    'status' => Statuses::NOTIFICATION_UNREAD,
-                ]);
-            });
+            if (app(PlatformSettingsService::class)->systemNotificationsEnabled()) {
+                UserNotificationPreferences::agencyAdmins(
+                    (int) $lockedAccessRequest->agency_id,
+                    'notifyRequestApprovalsDenials',
+                )->each(function ($user) use ($lockedAccessRequest, $status): void {
+                    Notification::create([
+                        'user_id' => $user->id,
+                        'agency_id' => $lockedAccessRequest->agency_id,
+                        'type' => 'agency_access_request.'.$status,
+                        'title' => $status === 'approved'
+                            ? 'Access Request Approved'
+                            : 'Access Request Denied',
+                        'message' => $status === 'approved'
+                            ? 'An agency access request was approved.'
+                            : 'An agency access request was denied.',
+                        'data' => [
+                            'access_request_id' => $lockedAccessRequest->id,
+                            'research_id' => $lockedAccessRequest->research_id,
+                        ],
+                        'action_url' => '/agency/access-requests',
+                        'priority' => 'normal',
+                        'status' => Statuses::NOTIFICATION_UNREAD,
+                    ]);
+                });
+            }
 
             $emailNotification = $this->emailNotifications->queueDecisionNotificationAfterCommit(
                 $lockedAccessRequest->fresh(),
@@ -161,6 +164,7 @@ class AgencyAccessRequestDecisionController extends Controller
                     'access_expires_at',
                 ]),
                 [
+                    'research_access_level' => $research->access_level,
                     'access_expires_at' => $lockedAccessRequest->access_expires_at?->toISOString(),
                     'notification_type' => 'access_request.'.$status.'.email',
                     'email_notification' => $emailNotification->status,

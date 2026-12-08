@@ -10,10 +10,7 @@ import { show as showTwoFactor } from '@/routes/two-factor';
 import { edit as editPassword } from '@/routes/user-password';
 
 export type AccountSettingsPage =
-    | 'profile'
-    | 'password'
-    | 'two-factor'
-    | 'appearance';
+    'profile' | 'password' | 'two-factor' | 'appearance';
 
 type Props = {
     activePage: AccountSettingsPage;

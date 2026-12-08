@@ -63,9 +63,10 @@ export type PlatformUsageActivity = {
     accessRequests: number;
 };
 
-export type AnalyticsExportFormat = 'pdf' | 'csv' | 'excel';
+export type AnalyticsExportFormat = 'pdf' | 'csv';
 
 export type AnalyticsExportDateRange =
+    | 'all-time'
     | 'last-7-days'
     | 'last-30-days'
     | 'this-month'
@@ -97,7 +98,7 @@ export type AnalyticsExportResult = {
 };
 
 export type SystemAnalyticsFilterOptions = {
-    agencies: string[];
+    agencies: Array<{ value: string; label: string }>;
     publicationYears: string[];
     researchCategories: string[];
     sdgs: Array<{ value: string; label: string }>;

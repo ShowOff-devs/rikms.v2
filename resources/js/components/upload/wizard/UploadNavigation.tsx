@@ -1,5 +1,5 @@
-import { Button } from '@/components/ui/button';
 import { ArrowLeft, ArrowRight, Save } from 'lucide-react';
+import { Button } from '@/components/ui/button';
 
 type UploadNavigationProps = {
     currentStepNumber: number;

@@ -1,3 +1,4 @@
+import { usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { AccessRequestStatusChart } from '@/components/admin/analytics/AccessRequestStatusChart';
 import { AdminProjectReportAnalyticsSection } from '@/components/admin/analytics/AdminProjectReportAnalyticsSection';
@@ -13,12 +14,14 @@ import { ResearchUploadTrendsChart } from '@/components/admin/analytics/Research
 import { SDGContributionChart } from '@/components/admin/analytics/SDGContributionChart';
 import { SystemAnalyticsHeader } from '@/components/admin/analytics/SystemAnalyticsHeader';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
+import { useResetOnInputsChange } from '@/hooks/use-reset-page-on-filter-change';
 import {
     exportSystemAnalyticsReport,
     getSystemAnalytics,
 } from '@/lib/admin/system-analytics-service';
 import type {
     AccessRequestStatusSummary,
+    AnalyticsExportDateRange,
     AnalyticsExportOptions,
     MostAccessedResearch,
     PlatformUsageActivity,
@@ -78,6 +81,9 @@ function hasData(analytics: SystemAnalyticsState) {
 }
 
 export function SystemAnalyticsPage() {
+    const permissions = usePage().props.auth.adminPermissions ?? [];
+    const canExport =
+        permissions.includes('*') || permissions.includes('analytics.export');
     const [search, setSearch] = useState('');
     const [filters, setFilters] =
         useState<SystemAnalyticsFilters>(initialFilters);
@@ -86,7 +92,8 @@ export function SystemAnalyticsPage() {
     const [isLoading, setIsLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
     const [feedback, setFeedback] = useState<string | null>(null);
-    const [headerRange, setHeaderRange] = useState('this-year');
+    const [headerRange, setHeaderRange] =
+        useState<AnalyticsExportDateRange>('this-year');
     const [isExportOpen, setIsExportOpen] = useState(false);
     const [isExporting, setIsExporting] = useState(false);
     const [activeView, setActiveView] = useState<AnalyticsView>(() =>
@@ -113,14 +120,18 @@ export function SystemAnalyticsPage() {
         );
     }, [activeView]);
 
+    useResetOnInputsChange([activeView, filters, headerRange], () => {
+        if (activeView === 'system') {
+            setIsLoading(true);
+        }
+    });
+
     useEffect(() => {
         if (activeView !== 'system') {
             return undefined;
         }
 
         let isCurrent = true;
-
-        setIsLoading(true);
 
         getSystemAnalytics(filters, headerRange)
             .then((payload) => {
@@ -185,40 +196,51 @@ export function SystemAnalyticsPage() {
         }
     };
 
+    const renderHeader = (exporting: boolean, onExport: () => void) => (
+        <>
+            <SystemAnalyticsHeader
+                title={
+                    activeView === 'system'
+                        ? 'System Analytics'
+                        : 'Project Report Analytics'
+                }
+                description={
+                    activeView === 'system'
+                        ? 'Analyze research activity, system usage, and agency contributions across the RIKMS platform.'
+                        : 'Review regional Terminal Report and Project Accomplishment Report metrics across agencies.'
+                }
+                selectedRange={headerRange}
+                isExporting={exporting}
+                onRangeChange={
+                    activeView === 'system'
+                        ? (range) =>
+                              setHeaderRange(range as AnalyticsExportDateRange)
+                        : undefined
+                }
+                onExport={canExport ? onExport : undefined}
+            />
+
+            <AnalyticsViewSwitch
+                activeView={activeView}
+                onViewChange={setActiveView}
+            />
+        </>
+    );
+
     return (
         <AdminLayout search={search} onSearchChange={setSearch}>
             <main className="px-4 py-8 lg:px-8">
                 <div className="mx-auto flex max-w-[1230px] flex-col gap-6">
-                    <SystemAnalyticsHeader
-                        title={
-                            activeView === 'system'
-                                ? 'System Analytics'
-                                : 'Project Report Analytics'
-                        }
-                        description={
-                            activeView === 'system'
-                                ? 'Analyze research activity, system usage, and agency contributions across the RIKMS platform.'
-                                : 'Review regional Terminal Report and Project Accomplishment Report metrics across agencies.'
-                        }
-                        selectedRange={headerRange}
-                        isExporting={isExporting}
-                        onRangeChange={setHeaderRange}
-                        onExport={
-                            activeView === 'system'
-                                ? () => setIsExportOpen(true)
-                                : undefined
-                        }
-                    />
-
-                    <AnalyticsViewSwitch
-                        activeView={activeView}
-                        onViewChange={setActiveView}
-                    />
-
                     {activeView === 'project-reports' ? (
-                        <AdminProjectReportAnalyticsSection />
+                        <AdminProjectReportAnalyticsSection
+                            canExport={canExport}
+                            renderHeader={renderHeader}
+                        />
                     ) : (
                         <>
+                            {renderHeader(isExporting, () =>
+                                setIsExportOpen(true),
+                            )}
                             <AnalyticsFilters
                                 filters={filters}
                                 options={analytics.filterOptions}
@@ -285,6 +307,9 @@ export function SystemAnalyticsPage() {
                                             isLoading={isLoading}
                                         />
                                         <PlatformUsageActivityChart
+                                            recentOnly={
+                                                headerRange === 'all-time'
+                                            }
                                             data={
                                                 analytics.platformUsageActivity
                                             }
@@ -298,12 +323,15 @@ export function SystemAnalyticsPage() {
                 </div>
             </main>
 
-            <ExportAnalyticsReportModal
-                open={isExportOpen}
-                isExporting={isExporting}
-                onOpenChange={setIsExportOpen}
-                onExport={handleExport}
-            />
+            {canExport && isExportOpen && (
+                <ExportAnalyticsReportModal
+                    open
+                    isExporting={isExporting}
+                    onOpenChange={setIsExportOpen}
+                    onExport={handleExport}
+                    defaultDateRange={headerRange}
+                />
+            )}
         </AdminLayout>
     );
 }

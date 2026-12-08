@@ -120,7 +120,10 @@ export default [
         ignores: [
             'vendor',
             'node_modules',
-            'public',
+            'public/',
+            '.tmp/',
+            'tmp/',
+            'storage/',
             'bootstrap/ssr',
             'tailwind.config.js',
             'vite.config.ts',

@@ -12,12 +12,7 @@ type TestElement = ReactElement<{
 function navigation(
     overrides: {
         draftStatus?:
-            | 'idle'
-            | 'loading'
-            | 'unsaved'
-            | 'saving'
-            | 'saved'
-            | 'error';
+            'idle' | 'loading' | 'unsaved' | 'saving' | 'saved' | 'error';
         draftError?: string | null;
         onSaveDraft?: () => void;
     } = {},

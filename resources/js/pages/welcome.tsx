@@ -99,41 +99,35 @@ export default function Welcome() {
     const [summaryError, setSummaryError] = useState<string | null>(null);
     const [agenciesError, setAgenciesError] = useState<string | null>(null);
 
-    const loadSummary = useCallback(async () => {
-        setIsSummaryLoading(true);
-        setSummaryError(null);
-
-        try {
-            setSummary(await getPublicPortalSummary());
-        } catch {
-            setSummary(defaultSummary);
-            setSummaryError('Landing page statistics could not be loaded.');
-        } finally {
-            setIsSummaryLoading(false);
-        }
-    }, []);
-
-    const loadAgencies = useCallback(async () => {
-        setIsAgenciesLoading(true);
-        setAgenciesError(null);
-
-        try {
-            setAgencies(await getPublicAgencies());
-        } catch {
-            setAgencies([]);
-            setAgenciesError('Participating agencies could not be loaded.');
-        } finally {
-            setIsAgenciesLoading(false);
-        }
-    }, []);
-
     const loadLandingData = useCallback(() => {
-        void Promise.allSettled([loadSummary(), loadAgencies()]);
-    }, [loadAgencies, loadSummary]);
+        void getPublicPortalSummary()
+            .then(setSummary)
+            .catch(() => {
+                setSummary(defaultSummary);
+                setSummaryError('Landing page statistics could not be loaded.');
+            })
+            .finally(() => setIsSummaryLoading(false));
+
+        void getPublicAgencies()
+            .then(setAgencies)
+            .catch(() => {
+                setAgencies([]);
+                setAgenciesError('Participating agencies could not be loaded.');
+            })
+            .finally(() => setIsAgenciesLoading(false));
+    }, []);
 
     useEffect(() => {
         loadLandingData();
     }, [loadLandingData]);
+
+    const retryLandingData = () => {
+        setIsSummaryLoading(true);
+        setIsAgenciesLoading(true);
+        setSummaryError(null);
+        setAgenciesError(null);
+        loadLandingData();
+    };
 
     const latestPublicationLabel = summary.latestPublicationYear
         ? `${summary.latestPublicationYear} Publications`
@@ -229,7 +223,7 @@ export default function Welcome() {
                             </div>
                             <button
                                 type="button"
-                                onClick={loadLandingData}
+                                onClick={retryLandingData}
                                 className="inline-flex h-9 items-center justify-center gap-2 rounded-[10px] border border-[#bfdbfe] px-3 font-semibold"
                             >
                                 <RefreshCw className="size-4" />

@@ -112,9 +112,9 @@ describe('agency AI result mutations', () => {
                 stages: {},
             };
 
-            await expect(
-                waitForAgencyAiProcessing('12', run),
-            ).rejects.toThrow(status === 'stale' ? 'source PDF changed' : 'failed');
+            await expect(waitForAgencyAiProcessing('12', run)).rejects.toThrow(
+                status === 'stale' ? 'source PDF changed' : 'failed',
+            );
             expect(mockedFetchApi).not.toHaveBeenCalled();
         },
     );

@@ -45,9 +45,7 @@ import {
     processAgencyAiResults,
     waitForAgencyAiProcessing,
 } from '@/lib/agency/agency-ai-results-service';
-import type {
-    AgencyAiResultSection,
-} from '@/lib/agency/agency-ai-results-service';
+import type { AgencyAiResultSection } from '@/lib/agency/agency-ai-results-service';
 import {
     saveAgencyResearchDraft,
     submitAgencyResearch,

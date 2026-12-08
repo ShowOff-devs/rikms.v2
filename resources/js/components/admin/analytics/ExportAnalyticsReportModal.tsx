@@ -74,13 +74,18 @@ export function ExportAnalyticsReportModal({
     isExporting,
     onOpenChange,
     onExport,
+    defaultDateRange,
 }: {
     open: boolean;
     isExporting: boolean;
     onOpenChange: (open: boolean) => void;
     onExport: (options: AnalyticsExportOptions) => Promise<void>;
+    defaultDateRange: AnalyticsExportDateRange;
 }) {
-    const [form, setForm] = useState<ExportFormState>(initialExportState);
+    const [form, setForm] = useState<ExportFormState>({
+        ...initialExportState,
+        dateRange: defaultDateRange,
+    });
     const [errors, setErrors] = useState<ExportFormErrors>({});
 
     const updateForm = <Key extends keyof ExportFormState>(
@@ -157,17 +162,8 @@ export function ExportAnalyticsReportModal({
         });
     };
 
-    const handleOpenChange = (nextOpen: boolean) => {
-        onOpenChange(nextOpen);
-
-        if (!nextOpen) {
-            setForm(initialExportState);
-            setErrors({});
-        }
-    };
-
     return (
-        <Dialog open={open} onOpenChange={handleOpenChange}>
+        <Dialog open={open} onOpenChange={onOpenChange}>
             <DialogContent className="rounded-[14px] border-[#e5e7eb] bg-white sm:max-w-[680px]">
                 <DialogHeader>
                     <DialogTitle className="flex items-center gap-2 text-xl text-[#111827]">
@@ -242,6 +238,9 @@ export function ExportAnalyticsReportModal({
                                     <SelectValue placeholder="Select range" />
                                 </SelectTrigger>
                                 <SelectContent>
+                                    <SelectItem value="all-time">
+                                        All Time
+                                    </SelectItem>
                                     <SelectItem value="last-7-days">
                                         Last 7 days
                                     </SelectItem>
@@ -327,11 +326,6 @@ export function ExportAnalyticsReportModal({
                         <p className="text-sm font-semibold text-[#1e2939]">
                             Include Sections
                         </p>
-                        <p className="mt-1 text-xs leading-5 text-[#6a7282]">
-                            Section customization is not available during the
-                            pilot. The report uses the fixed implemented
-                            analytics export sections.
-                        </p>
                         <div className="mt-3 grid gap-3 sm:grid-cols-2">
                             {sectionOptions.map((option) => (
                                 <label
@@ -339,7 +333,6 @@ export function ExportAnalyticsReportModal({
                                     className="flex items-center gap-2 text-sm text-[#4a5565]"
                                 >
                                     <Checkbox
-                                        disabled
                                         checked={form[option.key] as boolean}
                                         onCheckedChange={(checked) =>
                                             updateForm(

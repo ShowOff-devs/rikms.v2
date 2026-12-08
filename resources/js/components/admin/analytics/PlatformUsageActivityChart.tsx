@@ -28,9 +28,11 @@ const series = [
 export function PlatformUsageActivityChart({
     data,
     isLoading,
+    recentOnly,
 }: {
     data: PlatformUsageActivity[];
     isLoading: boolean;
+    recentOnly: boolean;
 }) {
     const width = 560;
     const height = 280;
@@ -55,7 +57,11 @@ export function PlatformUsageActivityChart({
     return (
         <ChartSection
             title="Platform Usage Activity"
-            description="Monthly views, downloads, and access requests."
+            description={
+                recentOnly
+                    ? 'Monthly views, downloads, and access requests over the last 12 months.'
+                    : 'Monthly views, downloads, and access requests in the selected period.'
+            }
             icon={Activity}
             iconClassName="bg-[#eef2ff] text-[#4f46e5]"
         >

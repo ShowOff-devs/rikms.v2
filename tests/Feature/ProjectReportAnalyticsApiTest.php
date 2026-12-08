@@ -473,6 +473,60 @@ test('AdminAnalytics project reports see regional totals and can filter by agenc
         ->assertJsonPath('data.total_allotted_budget', '100.00');
 });
 
+test('AdminAnalytics records serialize filtered reports with pagination', function () {
+    $agency = phase4ReportAgency('phase-four-admin-records');
+    $otherAgency = phase4ReportAgency('phase-four-other-admin-records');
+    $admin = phase4ReportUser('agency_admin', $agency);
+    $otherAdmin = phase4ReportUser('agency_admin', $otherAgency);
+    $superAdmin = phase4ReportUser('super_admin', withMfa: true);
+    $record = phase4ReportRecord($agency, $admin);
+    phase4ReportRecord($otherAgency, $otherAdmin, 'project-accomplishment');
+    $archived = phase4ReportRecord($agency, $admin, research: ['status' => 'archived', 'archived_at' => now()]);
+
+    $this->actingAs($superAdmin)
+        ->getJson('/api/admin/analytics/project-reports/records?agency_id='.$agency->id.'&per_page=1')
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.research_id', $record->id)
+        ->assertJsonPath('data.0.agency.id', $agency->id)
+        ->assertJsonPath('data.0.detail_available', true)
+        ->assertJsonPath('data.0.report_type', 'terminal-report')
+        ->assertJsonPath('meta.pagination.total', 1);
+
+    $this->getJson('/api/admin/analytics/project-reports/records?workflow_status=archived')
+        ->assertOk()
+        ->assertJsonPath('data.0.research_id', $archived->id)
+        ->assertJsonPath('data.0.detail_available', false);
+    $this->getJson('/api/admin/analytics/project-reports/'.$archived->id)->assertNotFound();
+
+    $this->getJson('/api/admin/analytics/project-reports/overview?agency_id='.$agency->id)
+        ->assertOk()
+        ->assertJsonCount(1, 'data.agencies')
+        ->assertJsonCount(2, 'data.agency_options');
+});
+
+test('AdminAnalytics classification pagination and exports follow matching report order', function () {
+    $agency = phase4ReportAgency('phase-four-classification');
+    $admin = phase4ReportUser('agency_admin', $agency);
+    $superAdmin = phase4ReportUser('super_admin', withMfa: true);
+    foreach (['A match', 'C match'] as $title) {
+        $record = phase4ReportRecord($agency, $admin, research: ['title' => $title], detail: ['utilized_amount' => '1200.00']);
+    }
+    phase4ReportRecord($agency, $admin, research: ['title' => 'B excluded']);
+    $query = 'budget_classification=overutilized&sort=title&direction=asc&per_page=1&page=2';
+
+    $this->actingAs($superAdmin)
+        ->getJson('/api/admin/analytics/project-reports/records?'.$query)
+        ->assertOk()
+        ->assertJsonPath('data.0.research_id', $record->id)
+        ->assertJsonPath('meta.pagination.total', 2)
+        ->assertJsonPath('meta.pagination.current_page', 2);
+
+    $csv = $this->get('/api/admin/analytics/project-reports/export?format=csv&'.$query)
+        ->assertOk()->streamedContent();
+    expect($csv)->toContain('A match', 'C match')->not->toContain('B excluded');
+});
+
 test('AdminAnalytics overview returns all aggregate panels in one bounded query pass', function () {
     $agency = phase4ReportAgency('phase-four-overview');
     $agencyAdmin = phase4ReportUser('agency_admin', $agency);
@@ -493,7 +547,8 @@ test('AdminAnalytics overview returns all aggregate panels in one bounded query 
         ->assertJsonPath('data.agencies.0.agency_id', $agency->id)
         ->assertJsonCount(2, 'data.status.report_type');
 
-    expect(count(DB::getQueryLog()))->toBeLessThanOrEqual(10);
+    // The overview includes one separate, unfiltered query for the agency dropdown.
+    expect(count(DB::getQueryLog()))->toBeLessThanOrEqual(11);
 });
 
 test('AdminAnalytics project report exports support filtered PDF and CSV downloads', function () {
@@ -595,6 +650,74 @@ test('agency project report Excel export has scoped summary and styled typed rep
             expect($worksheet)->toContain('<autoFilter ref="B6:Q7"', 'topLeftCell="D7"', 'inlineStr')
                 ->not->toContain('<f>', 'Other agency workbook record');
             expect($zip->getFromName('xl/styles.xml'))->toContain('<fgColor rgb="FF1E3A8A"', 'numFmtId="10"');
+        } finally {
+            $zip->close();
+        }
+    } finally {
+        $reader->close();
+        unlink($path);
+    }
+});
+
+test('admin Excel workbook exports filtered data and separate financial schedules', function () {
+    $agency = phase4ReportAgency('regional-workbook-agency');
+    $other = phase4ReportAgency('regional-workbook-other');
+    $admin = phase4ReportUser('agency_admin', $agency);
+    $otherAdmin = phase4ReportUser('agency_admin', $other);
+    $superAdmin = phase4ReportUser('super_admin', withMfa: true);
+    phase4ReportRecord($agency, $admin, research: ['title' => '=Terminal title'], detail: [
+        'allotted_budget' => '1000.00', 'utilized_amount' => '0.00', 'released_amount' => null,
+    ]);
+    phase4ReportRecord($agency, $admin, 'project-accomplishment', ['title' => 'PAR finance'], [
+        'allotted_budget' => '3000.00', 'utilized_amount' => '1500.00',
+        'period_start_date' => '2026-04-01', 'period_end_date' => '2026-06-30',
+        'financial_as_of_date' => '2026-06-30', 'period_utilized_amount' => '500.00',
+    ]);
+    phase4ReportRecord($other, $otherAdmin, research: ['title' => 'Excluded finance']);
+
+    $url = '/api/admin/analytics/project-reports/export?format=xlsx&per_page=1&agency_id='.$agency->id;
+    $this->actingAs($admin)->getJson($url)->assertForbidden();
+    $response = $this->actingAs($superAdmin)->get($url)->assertOk()
+        ->assertDownload('project-report-analytics-'.now()->format('Y-m-d').'.xlsx');
+
+    $path = $response->baseResponse->getFile()->getPathname();
+    $reader = new Reader;
+    try {
+        $reader->open($path);
+        $rows = [];
+        foreach ($reader->getSheetIterator() as $sheet) {
+            $rows[$sheet->getName()] = array_values(array_map(
+                fn ($row) => $row->toArray(),
+                iterator_to_array($sheet->getRowIterator()),
+            ));
+        }
+        expect(array_keys($rows))->toBe(['Summary', 'Report Data', 'Agency Comparison', 'PAR Financials', 'Terminal Financials']);
+        $summary = collect($rows['Summary'])->keyBy(fn (array $row) => $row[1] ?? '');
+        expect($summary['Matching report records'][2])->toEqual(2)
+            ->and($summary['Utilization (Comparable Reports)'][2])->toEqual(0.375)
+            ->and($summary['Agency'][2])->toBe($agency->name);
+
+        $par = collect($rows['PAR Financials'])->last();
+        $terminal = collect($rows['Terminal Financials'])->last();
+        $comparison = collect($rows['Agency Comparison'])->last();
+        expect($par[2])->toBe('PAR finance')
+            ->and($par[7])->toBeInstanceOf(DateTimeInterface::class)
+            ->and($par[7]->format('Y-m-d'))->toBe('2026-04-01')
+            ->and($par[14])->toEqual(1500)
+            ->and($par[20])->toEqual(500)
+            ->and($terminal[2])->toBe('=Terminal title')
+            ->and($terminal[12])->toBeIn([null, ''])
+            ->and($terminal[14])->toEqual(0)
+            ->and($comparison[5])->toEqual(2)
+            ->and($comparison[11])->toEqual(0.375);
+
+        $zip = new ZipArchive;
+        expect($zip->open($path))->toBeTrue();
+        try {
+            expect($zip->getFromName('xl/worksheets/sheet2.xml'))->toContain('topLeftCell="D7"', '<tableParts')
+                ->not->toContain('Excluded finance', '<f>');
+            expect($zip->getFromName('xl/tables/table1.xml'))->toContain('name="ReportData"', 'ref="B6:T8"', 'Remaining Balance (PHP)');
+            expect($zip->getFromName('xl/worksheets/_rels/sheet2.xml.rels'))->toContain('../tables/table1.xml');
         } finally {
             $zip->close();
         }

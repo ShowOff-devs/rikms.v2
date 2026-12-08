@@ -1,7 +1,5 @@
 export type DocumentType =
-    | 'research'
-    | 'terminal-report'
-    | 'project-accomplishment';
+    'research' | 'terminal-report' | 'project-accomplishment';
 
 export type MetadataKey =
     | 'title'
@@ -21,11 +19,7 @@ export type MetadataField = {
 };
 
 export type AccessType =
-    | 'public'
-    | 'request'
-    | 'restricted'
-    | 'embargo'
-    | 'external-link';
+    'public' | 'request' | 'restricted' | 'embargo' | 'external-link';
 
 export type UploadFileMock = {
     id?: string;
@@ -38,12 +32,7 @@ export type UploadFileMock = {
 export type ResearchUploadStatus = 'idle' | 'uploading' | 'uploaded' | 'error';
 
 export type ResearchSubmissionStatus =
-    | 'draft'
-    | 'validating'
-    | 'ready'
-    | 'submitting'
-    | 'submitted'
-    | 'error';
+    'draft' | 'validating' | 'ready' | 'submitting' | 'submitted' | 'error';
 
 export type AgencyUploadState = {
     documentType: DocumentType | null;

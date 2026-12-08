@@ -74,7 +74,9 @@ export async function getAgencyAnalytics(filters: AnalyticsFilters = {}) {
     return data;
 }
 
-export async function getAgencyAnalyticsSummary(filters: AnalyticsFilters = {}) {
+export async function getAgencyAnalyticsSummary(
+    filters: AnalyticsFilters = {},
+) {
     const params = paramsFromFilters(filters);
     params.set('view', 'summary');
     const { data } = await fetchApi<AgencyAnalyticsSummary>(

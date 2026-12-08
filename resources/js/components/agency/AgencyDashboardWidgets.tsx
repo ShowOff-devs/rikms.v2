@@ -448,12 +448,7 @@ function StatusBadge({
     status,
 }: {
     status:
-        | 'published'
-        | 'draft'
-        | 'archived'
-        | 'pending'
-        | 'approved'
-        | 'denied';
+        'published' | 'draft' | 'archived' | 'pending' | 'approved' | 'denied';
 }) {
     const styles = {
         published: 'border-[#b9f8cf] bg-[#dcfce7] text-[#008236]',

@@ -8,6 +8,7 @@ use App\Support\Statuses;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Pagination\LengthAwarePaginator as Paginator;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\LazyCollection;
@@ -317,10 +318,13 @@ class ProjectReportAnalyticsService
                 'complete_count' => $group['complete_count'],
                 'incomplete_count' => $group['incomplete_count'],
                 'allotted_budget' => $group['allotted_budget'],
+                'released_amount' => $group['released_amount'],
+                'obligated_amount' => $group['obligated_amount'],
                 'utilized_amount' => $group['utilized_amount'],
                 'remaining_balance' => $group['remaining_balance'],
                 'utilization_percentage' => $group['utilization_percentage'],
                 'reports_without_financial_data' => $group['reports_without_financial_data'],
+                'reports_with_comparable_budget' => $group['reports_with_comparable_budget'],
             ])
             ->all();
     }
@@ -330,11 +334,26 @@ class ProjectReportAnalyticsService
      */
     public function records(array $filters, ?int $agencyScope = null, bool $allowAgencyFilter = false): LengthAwarePaginator
     {
-        $query = $this->filteredQuery($filters, $agencyScope, $allowAgencyFilter);
-        $this->applySorting($query, $filters);
+        $perPage = (int) ($filters['per_page'] ?? 15);
+        $query = $this->sortedRecordsQuery($filters, $agencyScope, $allowAgencyFilter);
 
-        return $this->withAnalyticsRelations($query)
-            ->paginate((int) ($filters['per_page'] ?? 15));
+        if (! $this->hasServiceClassificationFilters($filters)) {
+            return $query->paginate($perPage);
+        }
+
+        $page = Paginator::resolveCurrentPage();
+        $offset = ($page - 1) * $perPage;
+        $items = [];
+        $total = 0;
+
+        foreach ($this->lazyMatchingRecords($query, $filters) as $report) {
+            if ($total >= $offset && count($items) < $perPage) {
+                $items[] = $report;
+            }
+            $total++;
+        }
+
+        return new Paginator($items, $total, $perPage, $page, ['path' => Paginator::resolveCurrentPath()]);
     }
 
     /**
@@ -342,12 +361,14 @@ class ProjectReportAnalyticsService
      */
     public function exportRecords(array $filters, ?int $agencyScope = null, bool $allowAgencyFilter = false, ?int $limit = null): Collection
     {
-        $query = $this->filteredQuery($filters, $agencyScope, $allowAgencyFilter);
-        $this->applySorting($query, $filters);
+        $query = $this->sortedRecordsQuery($filters, $agencyScope, $allowAgencyFilter);
+        if ($this->hasServiceClassificationFilters($filters)) {
+            $records = $this->lazyMatchingRecords($query, $filters);
 
-        return $this->withAnalyticsRelations($query)
-            ->when($limit !== null, fn (Builder $query) => $query->limit($limit))
-            ->get();
+            return ($limit === null ? $records : $records->take($limit))->collect();
+        }
+
+        return $query->when($limit !== null, fn (Builder $query) => $query->limit($limit))->get();
     }
 
     /**
@@ -356,28 +377,27 @@ class ProjectReportAnalyticsService
      *
      * @param  array<string, mixed>  $filters
      */
-    public function lazyExportRecords(array $filters, ?int $agencyScope = null, bool $allowAgencyFilter = false): LazyCollection
+    public function lazyExportRecords(array $filters, ?int $agencyScope = null, bool $allowAgencyFilter = false, bool $includeProject = false): LazyCollection
     {
-        $query = $this->filteredQuery($filters, $agencyScope, $allowAgencyFilter);
-        $this->applySorting($query, $filters);
+        $query = $this->sortedRecordsQuery($filters, $agencyScope, $allowAgencyFilter);
+        if ($includeProject) {
+            $query->with('projectReportSeries.project:id,project_code,title');
+        }
 
-        return $this->withAnalyticsRelations($query)->lazy(200);
+        return $this->hasServiceClassificationFilters($filters)
+            ? $this->lazyMatchingRecords($query, $filters)
+            : $query->lazy(200);
     }
 
     /**
      * @param  array<string, mixed>  $filters
      */
-    public function filteredQuery(array $filters, ?int $agencyScope = null, bool $allowAgencyFilter = false): Builder
+    private function sortedRecordsQuery(array $filters, ?int $agencyScope, bool $allowAgencyFilter): Builder
     {
         $query = $this->baseQuery($filters, $agencyScope, $allowAgencyFilter);
+        $this->applySorting($query, $filters);
 
-        if ($this->hasServiceClassificationFilters($filters)) {
-            $ids = $this->matchingClassificationIds($query, $filters);
-
-            $query->whereIn('research.id', $ids ?: [0]);
-        }
-
-        return $query;
+        return $this->withAnalyticsRelations($query);
     }
 
     /**
@@ -747,32 +767,13 @@ class ProjectReportAnalyticsService
 
     /**
      * @param  array<string, mixed>  $filters
-     * @return list<int>
+     * @return LazyCollection<int, Research>
      */
-    private function matchingClassificationIds(Builder $query, array $filters): array
+    private function lazyMatchingRecords(Builder $query, array $filters): LazyCollection
     {
-        $ids = [];
-
-        $this->chunkReports($query, function (Research $research) use (&$ids, $filters): void {
-            if (filled($filters['completeness'] ?? null)
-                && $this->completeness->calculate($research)['classification'] !== $filters['completeness']) {
-                return;
-            }
-
-            if (filled($filters['budget_classification'] ?? null)
-                && $this->budget->calculate($research)['classification'] !== $filters['budget_classification']) {
-                return;
-            }
-
-            if (filled($filters['accomplishment_classification'] ?? null)
-                && $this->accomplishment->calculate($research)['classification'] !== $filters['accomplishment_classification']) {
-                return;
-            }
-
-            $ids[] = (int) $research->id;
-        });
-
-        return $ids;
+        return $query->lazy(200)->filter(fn (Research $research): bool => (! filled($filters['completeness'] ?? null) || $this->completeness->calculate($research)['classification'] === $filters['completeness'])
+            && (! filled($filters['budget_classification'] ?? null) || $this->budget->calculate($research)['classification'] === $filters['budget_classification'])
+            && (! filled($filters['accomplishment_classification'] ?? null) || $this->accomplishment->calculate($research)['classification'] === $filters['accomplishment_classification']));
     }
 
     /**

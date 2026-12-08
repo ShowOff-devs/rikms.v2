@@ -7,11 +7,7 @@ import {
 import { cn } from '@/lib/utils';
 
 export type DocumentSyncState =
-    | 'unverified'
-    | 'synced'
-    | 'unsaved'
-    | 'saving'
-    | 'failed';
+    'unverified' | 'synced' | 'unsaved' | 'saving' | 'failed';
 
 const status = {
     unverified: {

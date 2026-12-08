@@ -30,12 +30,14 @@ test('external infrastructure readiness performs safe local round trips', functi
         ->and(collect($report['checks'])->firstWhere('id', 'backup')['status'])->toBe('skipped')
         ->and(collect($report['checks'])->firstWhere('id', 'storage_upload_quarantine')['status'])->toBe('ready')
         ->and(collect($report['checks'])->firstWhere('id', 'storage_private_uploads')['status'])->toBe('ready')
+        ->and(collect($report['checks'])->firstWhere('id', 'pdf_watermark')['status'])->toBe('ready')
         ->and(Storage::disk('upload_quarantine')->allFiles())->toBe([])
         ->and(Storage::disk('private_uploads')->allFiles())->toBe([]);
 });
 
 test('readiness fails closed when required external dependencies are absent', function () {
     config()->set([
+        'pdf.qpdf_binary' => 'rikms-nonexistent-qpdf',
         'database.connections.mongodb.dsn' => null,
         'infrastructure.require_mongodb' => true,
         'infrastructure.require_remote_storage' => true,
@@ -54,6 +56,7 @@ test('readiness fails closed when required external dependencies are absent', fu
         ->and(collect($report['checks'])->firstWhere('id', 'mongodb')['status'])->toBe('failed')
         ->and(collect($report['checks'])->firstWhere('id', 'backup')['status'])->toBe('failed')
         ->and(collect($report['checks'])->firstWhere('id', 'storage_upload_quarantine')['status'])->toBe('failed')
+        ->and(collect($report['checks'])->firstWhere('id', 'pdf_watermark')['status'])->toBe('failed')
         ->and(collect($report['checks'])->firstWhere('id', 'storage_private_uploads')['status'])->toBe('failed');
 });
 

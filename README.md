@@ -20,12 +20,13 @@ Uploaded research PDFs first enter the configured quarantine disk. A clean malwa
 ## Requirements
 
 - PHP `^8.4.1` with Composer 2 and the extensions required by Laravel, MySQL, and MongoDB
-- Node.js 22 for parity with GitHub Actions and npm (the repository has a committed `package-lock.json`)
+- Node.js 22.12 or newer within the Node 22 release line, matching GitHub Actions and the `package.json` engine range
 - SQLite for the default local/test path, or MySQL 8.4 for integration/staging verification
 - MongoDB and OpenAI credentials only when exercising the AI/parsing pipeline
 - A reachable ClamAV daemon for production uploads
+- QPDF on the PHP service's `PATH` for public and approved restricted PDF downloads (or set `QPDF_BINARY` to its executable path)
 
-The CI matrix currently exercises PHP 8.4 and 8.5. Node 22 is the documented deployment/build baseline even though `package.json` does not currently enforce an `engines` field.
+The CI matrix currently exercises PHP 8.4 and 8.5.
 
 ## Local setup
 
@@ -52,7 +53,7 @@ For active frontend development, run `npm run dev`. Laravel Herd may be used ins
 Production must use a persistent worker. The database queue is configured with a 120-second worker timeout and a default `DB_QUEUE_RETRY_AFTER` of 180 seconds. AI metadata and SDG jobs have three attempts with bounded backoff; PDF parsing has one bounded attempt. Failed jobs use the configured failed-job driver.
 
 ```bash
-php artisan queue:work database --queue=health,default --sleep=3 --tries=3 --timeout=120 --max-time=3600
+php artisan queue:work database --queue=health,ai-processing,default --sleep=3 --tries=3 --timeout=120 --max-time=3600
 php artisan queue:failed
 php artisan queue:restart
 ```
@@ -90,6 +91,12 @@ A public domain is not required for local private upload storage. New research P
 - `private_uploads` stores accepted files under `storage/app/private`.
 
 Both disks have private visibility, disable Laravel local file serving, and sit outside `public/`. Do not add either directory to `filesystems.links` or expose it through the web server. The existing `local` disk continues to point at `storage/app/private` so previously stored database records remain readable. On the pilot host, grant the application service account read/write access to both directories, deny other OS users, monitor capacity, and include accepted private files—but not transient quarantine contents—in encrypted off-host backups. Downloads must continue through the authorized application routes.
+
+Install QPDF before serving PDF downloads. Run `php artisan rikms:infrastructure-check --write` to stamp and validate a sample PDF from the CLI. Before opening traffic, check `GET /api/admin/platform-settings/pdf-watermark-readiness` through the deployed web server while signed in as an administrator with platform-settings access. It returns HTTP 200 with `{"status":"ready"}` after stamping a sample in the web PHP process, or HTTP 503 if the check fails. Verify a public and approved restricted download as well.
+
+RIKMS stamps every page of a temporary copy. Approved downloads include the recipient email, request and research IDs, and UTC timestamp. Password-protected PDFs that require an opening password return HTTP 422. RIKMS serves a recovered PDF only after QPDF validates the stamped copy. Other processing failures return HTTP 503. The stored original is preserved, including any source signature. The stamped copy does not retain a valid source signature.
+
+Grant the web PHP and scheduler service accounts access to `storage/app/pdf-watermarks`, and deny access to other users. Keep this folder outside web paths, research disks, and backups. The hourly scheduler removes watermark temporary files older than 24 hours. Run `php artisan rikms:prune-pdf-watermark-files` to perform the same cleanup manually.
 
 ### CAPTCHA
 

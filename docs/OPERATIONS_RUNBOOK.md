@@ -91,7 +91,16 @@ These units and restart steps were validated structurally and through local auto
 
 ## Backup safety
 
-RIKMS currently has no backup execution endpoint, queued backup job, restore endpoint, or backup helper. The UI remains informational and disabled. Production operations must use an administrator-approved external backup procedure until a dedicated, authenticated, audited, off-host backup implementation is delivered. Do not represent settings such as `backup.last_backup_at` as proof that a backup exists, and never test restore procedures against production data.
+Use an administrator-approved external backup service or operator procedure. Record backup and restore evidence in the backup system. The Platform Settings page reports destination readiness.
+
+### First backup and restore drill
+
+1. Identify the source environment, release commit, and exact database and storage targets. Provision an encrypted off-host destination and a separate restore environment with its own databases, storage, and credentials. Keep workers, scheduler, outbound mail, and AI-provider calls disabled on the restore environment during validation.
+2. Configure the destination path, capacity threshold, and dedicated readiness key through deployment secrets. With the destination connected, run `php artisan rikms:infrastructure-check --json` with `INFRA_REQUIRE_BACKUP_READY=true`. For the deployment write check, use `php artisan rikms:infrastructure-check --write --json` on the approved target. This also probes configured storage and can create missing MongoDB indexes.
+3. Capture the source baseline with `php artisan rikms:storage-reconcile`. Save the counts and review any existing discrepancies. Coordinate a maintenance window or use the backup provider's consistency mechanism so MySQL, MongoDB, and stored files represent the same recovery point.
+4. Capture the relational database, MongoDB and its indexes, private upload storage, and quarantine data according to the retention policy. Record the release commit, snapshot identifiers, capture time, integrity checks, retention, and encryption-key reference. Keep plaintext credentials and keys out of the recovery manifest.
+5. Restore into the isolated targets and confirm the application points to those targets before running checks. Run `php artisan rikms:infrastructure-check --write --json` and `php artisan rikms:storage-reconcile` there. Compare against the source baseline, verify representative records and PDF checksums, and test public and restricted access with designated test accounts. Review every discrepancy before declaring the restore successful.
+6. Record the time to recover, recovery point, operator, verification results, and unresolved discrepancies. Document the backup schedule, retention and alert owner. Obtain sign-off on the recovery evidence before releasing.
 
 ## Storage reconciliation
 

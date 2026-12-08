@@ -19,6 +19,7 @@ import { RolesTable } from '@/components/admin/rbac/RolesTable';
 import { UserRoleAssignmentDetailsModal } from '@/components/admin/rbac/UserRoleAssignmentDetailsModal';
 import { UserRoleAssignmentsTab } from '@/components/admin/rbac/UserRoleAssignmentsTab';
 import { ViewRoleModal } from '@/components/admin/rbac/ViewRoleModal';
+import { useResetPageOnFilterChange } from '@/hooks/use-reset-page-on-filter-change';
 import { getAgencies } from '@/lib/admin/agency-admin-users-service';
 import {
     createRole,
@@ -63,6 +64,9 @@ export function RBACManagementPage() {
         isSuperAdmin || adminPermissions.includes('rbac.manage');
     const canManageRoles =
         isSuperAdmin || adminPermissions.includes('roles.manage');
+    const canManagePermissions =
+        canManageRoles &&
+        (isSuperAdmin || adminPermissions.includes('permissions.manage'));
     const [topbarSearch, setTopbarSearch] = useState('');
     const [activeTab, setActiveTab] = useState<RBACTab>('roles');
     const [roles, setRoles] = useState<Role[]>([]);
@@ -198,9 +202,10 @@ export function RBACManagementPage() {
         showActiveAssignmentsOnly,
     ]);
 
-    useEffect(() => {
-        setAssignmentPage(1);
-    }, [normalizedSearch, showActiveAssignmentsOnly]);
+    useResetPageOnFilterChange(setAssignmentPage, [
+        normalizedSearch,
+        showActiveAssignmentsOnly,
+    ]);
 
     useEffect(() => {
         if (!feedback) {
@@ -221,10 +226,6 @@ export function RBACManagementPage() {
     }, [permissions]);
 
     const filteredRoles = useMemo(() => {
-        if (!normalizedSearch) {
-            return roles;
-        }
-
         return roles.filter((role) => {
             if (
                 roleScopeFilter !== 'all' &&
@@ -238,6 +239,10 @@ export function RBACManagementPage() {
                 String(role.isActive) !== roleStatusFilter
             ) {
                 return false;
+            }
+
+            if (!normalizedSearch) {
+                return true;
             }
 
             return matchesQuery(
@@ -271,9 +276,11 @@ export function RBACManagementPage() {
         effectiveRolePage * roleRowsPerPage,
     );
 
-    useEffect(() => {
-        setRolePage(1);
-    }, [normalizedSearch, roleScopeFilter, roleStatusFilter]);
+    useResetPageOnFilterChange(setRolePage, [
+        normalizedSearch,
+        roleScopeFilter,
+        roleStatusFilter,
+    ]);
 
     const filteredPermissions = useMemo(() => {
         if (!normalizedSearch) {
@@ -523,8 +530,8 @@ export function RBACManagementPage() {
         );
 
         if (!confirmed) {
-return;
-}
+            return;
+        }
 
         setIsSaving(true);
 
@@ -772,6 +779,7 @@ return;
             <EditRoleModal
                 role={editRole}
                 permissions={permissions}
+                canManagePermissions={canManagePermissions}
                 isSaving={isSaving}
                 isRoleNameTaken={isRoleNameTaken}
                 onOpenChange={(open) => {

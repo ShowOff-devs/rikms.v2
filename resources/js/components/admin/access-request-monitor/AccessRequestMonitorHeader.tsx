@@ -1,7 +1,7 @@
 import { Download } from 'lucide-react';
 
 type AccessRequestMonitorHeaderProps = {
-    onExport: () => void;
+    onExport?: () => void;
 };
 
 export function AccessRequestMonitorHeader({
@@ -19,14 +19,16 @@ export function AccessRequestMonitorHeader({
                 </p>
             </div>
 
-            <button
-                type="button"
-                onClick={onExport}
-                className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] border border-[#e5e7eb] bg-white px-4 text-sm font-medium text-[#4a5565] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-[#d1d5dc] hover:bg-[#f9fafb]"
-            >
-                <Download className="size-4" aria-hidden="true" />
-                Export Access Report
-            </button>
+            {onExport ? (
+                <button
+                    type="button"
+                    onClick={onExport}
+                    className="inline-flex h-10 items-center justify-center gap-2 rounded-[10px] border border-[#e5e7eb] bg-white px-4 text-sm font-medium text-[#4a5565] shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-[#d1d5dc] hover:bg-[#f9fafb]"
+                >
+                    <Download className="size-4" aria-hidden="true" />
+                    Export Access Report
+                </button>
+            ) : null}
         </header>
     );
 }

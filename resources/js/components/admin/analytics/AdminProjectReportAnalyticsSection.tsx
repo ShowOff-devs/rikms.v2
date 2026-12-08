@@ -3,7 +3,6 @@ import {
     BarChart3,
     Building2,
     ClipboardCheck,
-    Download,
     FileCheck2,
     FileText,
     FolderOpen,
@@ -14,6 +13,8 @@ import {
     WalletCards,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
+import { ExportReportDialog } from '@/components/analytics/ExportReportDialog';
 import { PARMonitoringAnalyticsPanel } from '@/components/analytics/PARMonitoringAnalyticsPanel';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -32,6 +33,7 @@ import {
     projectReportAnalyticsPath,
     projectReportDetailPath,
     projectReportStateFromSearch,
+    updateProjectReportFilter,
 } from '@/lib/analytics/project-report-analytics-service';
 import type {
     AccomplishmentClassification,
@@ -133,7 +135,13 @@ type RecordsState = {
     pagination: ApiPagination;
 };
 
-export function AdminProjectReportAnalyticsSection() {
+export function AdminProjectReportAnalyticsSection({
+    canExport,
+    renderHeader,
+}: {
+    canExport: boolean;
+    renderHeader: (isExporting: boolean, onExport: () => void) => ReactNode;
+}) {
     const initialUrlState = useMemo(
         () =>
             projectReportStateFromSearch(
@@ -161,13 +169,13 @@ export function AdminProjectReportAnalyticsSection() {
     const [reloadToken, setReloadToken] = useState(0);
     const [recordsReloadToken, setRecordsReloadToken] = useState(0);
     const [agencySort, setAgencySort] = useState<AgencySort>('report_count');
-    const [agencyFilterOptions, setAgencyFilterOptions] = useState<
-        ProjectReportAgencyComparison[]
+    const [agencyOptions, setAgencyOptions] = useState<
+        { id: string; label: string; name: string }[]
     >([]);
-    const [exportingFormat, setExportingFormat] = useState<
-        'pdf' | 'csv' | null
-    >(null);
+    const [isExportOpen, setIsExportOpen] = useState(false);
+    const [isExporting, setIsExporting] = useState(false);
     const [exportMessage, setExportMessage] = useState('');
+    const [exportError, setExportError] = useState('');
 
     useEffect(() => {
         const path = projectReportAnalyticsPath(
@@ -211,18 +219,37 @@ export function AdminProjectReportAnalyticsSection() {
         let isCurrent = true;
 
         getAdminProjectReportOverview(filters, controller.signal)
-            .then(({ summary, status, budget, agencies, monitoring }) => {
-                if (!isCurrent) {
-                    return;
-                }
+            .then(
+                ({
+                    summary,
+                    status,
+                    budget,
+                    agencies,
+                    monitoring,
+                    agency_options,
+                }) => {
+                    if (!isCurrent) {
+                        return;
+                    }
 
-                setAggregate({ summary, status, budget, agencies, monitoring });
-                setAgencyFilterOptions((current) =>
-                    current.length > 0 ? current : agencies,
-                );
-                setAggregateError('');
-                setIsAggregateLoading(false);
-            })
+                    setAggregate({
+                        summary,
+                        status,
+                        budget,
+                        agencies,
+                        monitoring,
+                    });
+                    setAgencyOptions(
+                        agency_options.map((agency) => ({
+                            id: String(agency.id),
+                            label: agency.short_name?.trim() || agency.name,
+                            name: agency.name,
+                        })),
+                    );
+                    setAggregateError('');
+                    setIsAggregateLoading(false);
+                },
+            )
             .catch((error: unknown) => {
                 if (!isCurrent || isAbortError(error)) {
                     return;
@@ -286,21 +313,6 @@ export function AdminProjectReportAnalyticsSection() {
         [filters],
     );
 
-    const agencyOptions = useMemo(
-        () =>
-            (agencyFilterOptions.length > 0
-                ? agencyFilterOptions
-                : (aggregate?.agencies ?? [])
-            )
-                .filter((agency) => agency.agency_id !== null)
-                .map((agency) => ({
-                    id: String(agency.agency_id),
-                    label: agency.agency_short_name ?? agency.agency_name ?? '',
-                    name: agency.agency_name ?? agency.agency_short_name ?? '',
-                })),
-        [agencyFilterOptions, aggregate?.agencies],
-    );
-
     const sortedAgencies = useMemo(() => {
         return [...(aggregate?.agencies ?? [])].sort((left, right) => {
             const leftValue = agencySortNumber(left, agencySort);
@@ -327,29 +339,7 @@ export function AdminProjectReportAnalyticsSection() {
         setAggregateError('');
         setRecordsError('');
         setPage(1);
-        setFilters((current) => {
-            const next = { ...current, [key]: value };
-
-            if (
-                key === 'date_from' &&
-                value &&
-                current.date_to &&
-                current.date_to < value
-            ) {
-                next.date_to = '';
-            }
-
-            if (
-                key === 'date_to' &&
-                value &&
-                current.date_from &&
-                value < current.date_from
-            ) {
-                next.date_from = '';
-            }
-
-            return next;
-        });
+        setFilters((current) => updateProjectReportFilter(current, key, value));
     };
 
     const clearFilters = () => {
@@ -381,9 +371,10 @@ export function AdminProjectReportAnalyticsSection() {
         setPage(nextPage);
     };
 
-    const exportReport = async (format: 'pdf' | 'csv') => {
-        setExportingFormat(format);
+    const exportReport = async (format: 'pdf' | 'csv' | 'xlsx') => {
+        setIsExporting(true);
         setExportMessage('');
+        setExportError('');
 
         try {
             const result = await exportAdminProjectReportAnalytics(
@@ -391,16 +382,17 @@ export function AdminProjectReportAnalyticsSection() {
                 format,
             );
             setExportMessage(`${result.fileName} is ready.`);
+            setIsExportOpen(false);
         } catch {
-            setExportMessage(
+            setExportError(
                 'Project report analytics could not be exported. Please try again.',
             );
         } finally {
-            setExportingFormat(null);
+            setIsExporting(false);
         }
     };
 
-    return (
+    const content = (
         <section
             className="space-y-5"
             aria-labelledby="admin-project-report-heading"
@@ -421,33 +413,10 @@ export function AdminProjectReportAnalyticsSection() {
                         Project Report Analytics
                     </h2>
                     <p className="mt-1 max-w-[780px] text-sm leading-5 text-[#6a7282]">
-                        Regional read-only metrics for Terminal Reports and
-                        Project Accomplishment Reports across agencies.
+                        Regional metrics for Terminal Reports and Project
+                        Accomplishment Reports. Budget totals, breakdowns,
+                        records, and exports use individual report versions.
                     </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                        type="button"
-                        onClick={() => exportReport('pdf')}
-                        disabled={exportingFormat !== null}
-                        className="bg-[#1e3a8a] text-white hover:bg-[#172554]"
-                    >
-                        <Download className="size-4" aria-hidden="true" />
-                        {exportingFormat === 'pdf'
-                            ? 'Exporting PDF...'
-                            : 'Export PDF'}
-                    </Button>
-                    <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() => exportReport('csv')}
-                        disabled={exportingFormat !== null}
-                    >
-                        <Download className="size-4" aria-hidden="true" />
-                        {exportingFormat === 'csv'
-                            ? 'Exporting CSV...'
-                            : 'Export CSV'}
-                    </Button>
                 </div>
             </div>
 
@@ -562,7 +531,28 @@ export function AdminProjectReportAnalyticsSection() {
                     page,
                 )}
             />
+            {canExport && isExportOpen && (
+                <ExportReportDialog
+                    open
+                    report="project-reports"
+                    filters={filters}
+                    isExporting={isExporting}
+                    error={exportError}
+                    onOpenChange={setIsExportOpen}
+                    onConfirm={(format) => void exportReport(format)}
+                />
+            )}
         </section>
+    );
+
+    return (
+        <>
+            {renderHeader(isExporting, () => {
+                setExportError('');
+                setIsExportOpen(true);
+            })}
+            {content}
+        </>
     );
 }
 
@@ -742,7 +732,7 @@ function ProjectReportFilters({
                 />
                 <FilterSelect
                     id="count_mode"
-                    label="Count Basis"
+                    label="Headline Count Basis"
                     placeholder="Research versions"
                     value={filters.count_mode ?? 'versions'}
                     options={['versions', 'logical']}
@@ -1083,7 +1073,8 @@ function RegionalBudgetPanel({
                         />
                     ))}
                     <p className="text-xs leading-5 text-[#6a7282]">
-                        Utilization for reports with both allotted and utilized amounts:{' '}
+                        Utilization for reports with both allotted and utilized
+                        amounts:{' '}
                         <span className="font-semibold text-[#1e2939]">
                             {formatPercentage(
                                 budget.totals.utilization_percentage,
@@ -1513,16 +1504,24 @@ function ProjectReportRecordsTable({
                                         />
                                     </td>
                                     <td className="px-6 py-4 text-right">
-                                        <a
-                                            href={projectReportDetailPath(
-                                                `/admin/analytics/project-reports/${record.research_id}`,
-                                                returnPath,
-                                            )}
-                                            className="inline-flex h-8 items-center gap-2 rounded-[8px] border border-[#e5e7eb] bg-white px-3 text-xs font-medium text-[#1e3a8a] hover:bg-[#f9fafb]"
-                                        >
-                                            <FolderOpen className="size-3.5" />
-                                            View Analytics
-                                        </a>
+                                        {(record.detail_available ??
+                                        record.workflow_status !==
+                                            'archived') ? (
+                                            <a
+                                                href={projectReportDetailPath(
+                                                    `/admin/analytics/project-reports/${record.research_id}`,
+                                                    returnPath,
+                                                )}
+                                                className="inline-flex h-8 items-center gap-2 rounded-[8px] border border-[#e5e7eb] bg-white px-3 text-xs font-medium text-[#1e3a8a] hover:bg-[#f9fafb]"
+                                            >
+                                                <FolderOpen className="size-3.5" />
+                                                View Analytics
+                                            </a>
+                                        ) : (
+                                            <span className="text-xs text-[#6a7282]">
+                                                Detail unavailable
+                                            </span>
+                                        )}
                                     </td>
                                 </tr>
                             ))}

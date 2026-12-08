@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification as NotificationFacade;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Storage;
+use Smalot\PdfParser\Parser;
 
 function createPhase7Role(string $slug): Role
 {
@@ -747,7 +748,8 @@ test('approved access token opens landing page and downloads only its restricted
     $agency = createPhase7Agency('phase-7-token-download-agency');
     $agencyAdmin = createPhase7User('agency_admin', $agency);
     $research = createPhase7Research($agency, $agencyAdmin);
-    $file = testRestrictedMainPdf($research);
+    $original = testWatermarkSourcePdf();
+    $file = testRestrictedMainPdf($research, $original);
     $accessRequest = AccessRequest::create([
         'research_id' => $research->id,
         'agency_id' => $agency->id,
@@ -773,9 +775,26 @@ test('approved access token opens landing page and downloads only its restricted
 
     $this->get("/api/public/research/{$research->slug}/download")->assertForbidden();
 
+    $qpdf = config('pdf.qpdf_binary');
+    config(['pdf.qpdf_binary' => 'rikms-nonexistent-qpdf']);
     $this->get("/approved-access/{$token}/download")
+        ->assertServiceUnavailable()
+        ->assertHeader('Cache-Control', 'no-store, private');
+    expect($accessRequest->fresh()->access_token_last_used_at)->toBeNull();
+    expect(AuditLog::query()->where('event', 'access_request.approved_file_downloaded')->exists())->toBeFalse();
+
+    config(['pdf.qpdf_binary' => $qpdf]);
+    $response = $this->get("/approved-access/{$token}/download")
         ->assertOk()
+        ->assertHeader('Cache-Control', 'no-store, private')
         ->assertDownload('approved-research.pdf');
+
+    $pages = (new Parser)->parseContent($response->streamedContent())->getPages();
+    expect($pages)->toHaveCount(2);
+    foreach ($pages as $page) {
+        expect($page->getText())->toContain('Downloaded from RIKMS', 'approved-token@example.test', 'Access request #'.$accessRequest->id, 'UTC');
+    }
+    expect(Storage::disk('local')->get($file->path))->toBe($original);
 
     expect($accessRequest->fresh()->access_token_last_used_at)->not->toBeNull();
     $audit = AuditLog::query()->where('event', 'access_request.approved_file_downloaded')->firstOrFail();

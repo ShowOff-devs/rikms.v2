@@ -3,11 +3,7 @@ export type ArchiveRecordType = 'research' | 'file' | 'agency' | 'user';
 export type ArchiveStatus = 'archived' | 'pending-deletion' | 'restored';
 
 export type ArchiveDateFilter =
-    | 'all'
-    | 'last-7-days'
-    | 'last-30-days'
-    | 'this-month'
-    | 'year-2026';
+    'all' | 'last-7-days' | 'last-30-days' | 'this-month' | 'this-year';
 
 export type ArchiveRecordTypeFilter = 'all' | ArchiveRecordType;
 
@@ -83,13 +79,10 @@ export type ArchiveActivity = {
     timestamp: string;
 };
 
-export type ArchiveExportFormat = 'pdf' | 'csv' | 'excel';
+export type ArchiveExportFormat = 'pdf' | 'csv';
 
 export type ArchiveExportDateRange =
-    | 'last-7-days'
-    | 'last-30-days'
-    | 'this-month'
-    | 'custom';
+    'last-7-days' | 'last-30-days' | 'this-month' | 'custom';
 
 export type ArchiveExportOptions = {
     format: ArchiveExportFormat;
@@ -125,6 +118,5 @@ export type AdminArchiveFilters = {
     search: string;
     agency: string;
     date: ArchiveDateFilter;
-    status: ArchiveStatus | 'all';
     recordType: ArchiveRecordTypeFilter;
 };

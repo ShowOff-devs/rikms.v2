@@ -12,6 +12,7 @@ import { AssignAgencyAdminModal } from '@/components/admin/agencies/AssignAgency
 import { CreateAgencyModal } from '@/components/admin/agencies/CreateAgencyModal';
 import { EditAgencyModal } from '@/components/admin/agencies/EditAgencyModal';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
+import { useResetPageOnFilterChange } from '@/hooks/use-reset-page-on-filter-change';
 import {
     activateAgency,
     archiveAgency,
@@ -181,9 +182,7 @@ export function AgencyManagementPage() {
         topbarSearch,
     ]);
 
-    useEffect(() => {
-        setCurrentPage(1);
-    }, [
+    useResetPageOnFilterChange(setCurrentPage, [
         searchQuery,
         selectedType,
         selectedStatus,

@@ -1,4 +1,4 @@
-import { router } from '@inertiajs/react';
+import { router, usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
 import {
@@ -66,6 +66,9 @@ const emptyFilterOptions: SystemResearchFilterOptions = {
 };
 
 export function SystemResearchPage() {
+    const permissions = usePage().props.auth.adminPermissions ?? [];
+    const canExport =
+        permissions.includes('*') || permissions.includes('analytics.export');
     const [topbarSearch, setTopbarSearch] = useState('');
     const [filters, setFilters] = useState<SystemResearchFilters>(
         initialFiltersFromLocation,
@@ -79,6 +82,7 @@ export function SystemResearchPage() {
         useState<SystemResearchRecord | null>(null);
     const [isExportOpen, setIsExportOpen] = useState(false);
     const [isExporting, setIsExporting] = useState(false);
+    const [exportError, setExportError] = useState<string | null>(null);
     const [totalPages, setTotalPages] = useState(1);
     const [totalResults, setTotalResults] = useState(0);
     const [summary, setSummary] = useState<SystemResearchSummary>(emptySummary);
@@ -104,8 +108,14 @@ export function SystemResearchPage() {
                         return;
                     }
 
+                    const lastPage = Math.max(1, result.pagination.last_page);
+
+                    if (currentPage > lastPage) {
+                        setCurrentPage(lastPage);
+                    }
+
                     setRecords(result.records);
-                    setTotalPages(Math.max(1, result.pagination.last_page));
+                    setTotalPages(lastPage);
                     setTotalResults(result.pagination.total);
                     setSummary(result.summary);
                     setFilterOptions(result.filterOptions);
@@ -135,10 +145,6 @@ export function SystemResearchPage() {
     }, [currentPage, filters, topbarSearch]);
 
     useEffect(() => {
-        setCurrentPage(1);
-    }, [filters, topbarSearch]);
-
-    useEffect(() => {
         if (!feedback) {
             return undefined;
         }
@@ -160,13 +166,19 @@ export function SystemResearchPage() {
         filters.sdg !== 'all' ||
         filters.documentType !== 'all';
 
+    const updateFilters = (nextFilters: SystemResearchFilters) => {
+        setFilters(nextFilters);
+        setCurrentPage(1);
+    };
+
     const resetFilters = () => {
-        setFilters(initialFilters);
+        updateFilters(initialFilters);
         setTopbarSearch('');
     };
 
     const handleExport = async (options: SystemResearchExportOptions) => {
         setIsExporting(true);
+        setExportError(null);
 
         try {
             const result = await exportSystemResearchRecords(options, {
@@ -178,9 +190,8 @@ export function SystemResearchPage() {
             });
             setFeedback(`${result.fileName} was downloaded.`);
             setIsExportOpen(false);
-            setError(null);
         } catch (caughtError: unknown) {
-            setError(
+            setExportError(
                 apiMessage(
                     caughtError,
                     'Unable to export system research records.',
@@ -192,11 +203,24 @@ export function SystemResearchPage() {
     };
 
     return (
-        <AdminLayout search={topbarSearch} onSearchChange={setTopbarSearch}>
+        <AdminLayout
+            search={topbarSearch}
+            onSearchChange={(value) => {
+                setTopbarSearch(value);
+                setCurrentPage(1);
+            }}
+        >
             <main className="px-4 py-8 lg:px-8">
                 <div className="mx-auto flex max-w-[1230px] flex-col gap-6">
                     <SystemResearchHeader
-                        onExport={() => setIsExportOpen(true)}
+                        onExport={
+                            canExport
+                                ? () => {
+                                      setExportError(null);
+                                      setIsExportOpen(true);
+                                  }
+                                : undefined
+                        }
                     />
 
                     {error ? (
@@ -232,7 +256,7 @@ export function SystemResearchPage() {
                         categories={filterOptions.categories}
                         sdgs={filterOptions.sdgs}
                         hasActiveFilters={hasActiveFilters}
-                        onFiltersChange={setFilters}
+                        onFiltersChange={updateFilters}
                         onResetFilters={resetFilters}
                         onPageChange={(page) =>
                             setCurrentPage(
@@ -257,12 +281,16 @@ export function SystemResearchPage() {
                 }}
             />
 
-            <ExportRecordsModal
-                open={isExportOpen}
-                isExporting={isExporting}
-                onOpenChange={setIsExportOpen}
-                onExport={handleExport}
-            />
+            {canExport && (
+                <ExportRecordsModal
+                    open={isExportOpen}
+                    isExporting={isExporting}
+                    currentStatus={filters.status}
+                    error={exportError}
+                    onOpenChange={setIsExportOpen}
+                    onExport={handleExport}
+                />
+            )}
         </AdminLayout>
     );
 }

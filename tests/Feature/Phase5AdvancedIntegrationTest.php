@@ -14,6 +14,7 @@ use App\Models\User;
 use App\Services\PlatformSettingsService;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Storage;
+use Smalot\PdfParser\Parser;
 
 function enablePhase5AiProcessing(): void
 {
@@ -421,6 +422,113 @@ test('admin can list archived research and restore records', function () {
         ->postJson("/api/admin/research/{$research->id}/restore")
         ->assertOk()
         ->assertJsonPath('data.status', 'published');
+});
+
+test('admin research restore requires an active owning agency', function (string $agencyState) {
+    $agency = createPhase5Agency('phase-five-restore-owner');
+    $uploader = createPhase5User('agency_admin', $agency);
+    $superAdmin = createPhase5User('super_admin');
+    $research = createPhase5Research($agency, $uploader, 'archived');
+    $research->update(['archived_at' => now(), 'archived_by' => $superAdmin->id]);
+
+    $agency->update(['status' => 'inactive', 'archived_at' => $agencyState === 'archived' ? now() : null]);
+    if ($agencyState === 'deleted') {
+        $agency->delete();
+    }
+
+    $this->actingAs($superAdmin)
+        ->postJson("/api/admin/research/{$research->id}/restore")
+        ->assertConflict()
+        ->assertJsonPath('message', 'Restore or activate the owning agency before restoring this research.');
+
+    expect($research->fresh()->status)->toBe('archived');
+    $this->assertDatabaseMissing('audit_logs', ['event' => 'research.restored']);
+})->with(['inactive', 'archived', 'deleted']);
+
+test('admin archive exports honor date ranges and include recoverable soft-deleted files', function () {
+    $this->travelTo(now()->setDate(2027, 2, 15)->endOfDay());
+    $agency = createPhase5Agency('phase-five-export-owner');
+    $uploader = createPhase5User('agency_admin', $agency);
+    $superAdmin = createPhase5User('super_admin');
+    $recent = createPhase5Research($agency, $uploader, 'archived');
+    $recent->update(['title' => 'Within the export range', 'archived_at' => '2027-02-15 23:59:59']);
+    $older = createPhase5Research($agency, $uploader, 'archived');
+    $older->update(['title' => 'Outside the export range', 'archived_at' => '2026-12-20 10:00:00']);
+    $file = createPhase5ResearchFile($recent, $agency, $uploader, []);
+    $file->update(['status' => 'archived', 'archived_at' => '2027-02-14 00:00:00']);
+    $file->delete();
+
+    $this->actingAs($superAdmin);
+    $content = $this->get('/api/admin/archive/export?date_range=custom&start_date=2027-02-14&end_date=2027-02-15')
+        ->assertOk()->streamedContent();
+    expect($content)->toContain($recent->title, $file->original_name)->not->toContain($older->title);
+
+    $content = $this->get('/api/admin/archive/export?date_range=last-7-days')
+        ->assertOk()->streamedContent();
+    expect($content)->toContain($recent->title, $file->original_name)->not->toContain($older->title);
+
+    $this->getJson('/api/admin/archive/export?date_range=custom&start_date=2027-02-15&end_date=2027-02-14')
+        ->assertUnprocessable()->assertJsonValidationErrors('end_date');
+    $this->getJson('/api/admin/archive/research?date=this-year')
+        ->assertOk()->assertJsonPath('meta.pagination.total', 1)->assertJsonPath('data.0.id', $recent->id);
+});
+
+test('admin can download a PDF archive report with the selected dates and sections', function () {
+    $this->travelTo(now()->setDate(2027, 2, 15)->setTime(12, 0));
+    $agency = createPhase5Agency('phase-five-pdf-export');
+    $superAdmin = createPhase5User('super_admin');
+    $uploader = createPhase5User('agency_admin', $agency);
+    $included = createPhase5Research($agency, $uploader, 'archived');
+    $included->update(['title' => 'Research within range', 'archived_at' => now()]);
+    $excluded = createPhase5Research($agency, $uploader, 'archived');
+    $excluded->update(['title' => 'Research outside range', 'archived_at' => now()->subMonth()]);
+    $file = createPhase5ResearchFile($included, $agency, $uploader, []);
+    $file->update(['status' => 'archived', 'archived_at' => now()]);
+
+    $this->actingAs($superAdmin);
+    $report = $this->get('/api/admin/archive/export?format=pdf&date_range=custom&start_date=2027-02-15&end_date=2027-02-15&include_files=false')
+        ->assertOk()
+        ->assertHeader('Content-Type', 'application/pdf')
+        ->assertDownload('admin-archive-report-20270215-120000.pdf');
+
+    $content = $report->getContent();
+    expect($content)->toStartWith('%PDF-');
+    $reportText = (new Parser)->parseContent($content)->getText();
+    expect($reportText)->toContain('Archive Report', $included->title)
+        ->not->toContain($excluded->title)
+        ->not->toContain($file->original_name);
+
+    $this->getJson('/api/admin/archive/export?format=excel')
+        ->assertUnprocessable()->assertJsonValidationErrors('format');
+});
+
+test('admin archive activity recognizes lifecycle events and counts restores within seven days', function () {
+    $this->freezeTime();
+    $superAdmin = createPhase5User('super_admin');
+    $entries = [
+        ['research.restored', Research::class, now()->subDays(2)],
+        ['research.restored', Research::class, now()->subDays(8)],
+        ['research.restored', Role::class, now()],
+        ['agency.logo_removed', Agency::class, now()],
+        ['agency_admin_user.removed', User::class, now()],
+        ['admin.user.deleted', User::class, now()],
+    ];
+
+    foreach ($entries as [$event, $model, $createdAt]) {
+        AuditLog::create([
+            'event' => $event,
+            'auditable_type' => (new $model)->getMorphClass(),
+            'auditable_id' => 1,
+            'created_at' => $createdAt,
+        ]);
+    }
+
+    $this->actingAs($superAdmin)->getJson('/api/admin/archive/activity')
+        ->assertOk()
+        ->assertJsonPath('meta.pagination.total', 4)
+        ->assertJsonPath('meta.recently_restored', 1)
+        ->assertJsonPath('data.0.type', 'record-permanently-deleted')
+        ->assertJsonPath('data.1.type', 'user-archived');
 });
 
 test('admin can delete archived research from archive', function () {

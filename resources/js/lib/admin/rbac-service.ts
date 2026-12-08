@@ -71,8 +71,9 @@ export async function updateRole(
     id: string,
     payload: UpdateRolePayload,
 ): Promise<Role> {
-    const permissionResponse = await fetchApi<Role>(
-        `/api/admin/rbac/roles/${id}/permissions`,
+    const changesPermissions = payload.permissionIds !== undefined;
+    const response = await fetchApi<Role>(
+        `/api/admin/rbac/roles/${id}${changesPermissions ? '/permissions' : ''}`,
         {
             method: 'PATCH',
             body: JSON.stringify({
@@ -80,12 +81,14 @@ export async function updateRole(
                 description: payload.description,
                 access_scope: payload.accessScope,
                 is_active: payload.isActive,
-                permission_ids: permissionPayload(payload.permissionIds),
+                permission_ids: changesPermissions
+                    ? permissionPayload(payload.permissionIds ?? [])
+                    : undefined,
             }),
         },
     );
 
-    return permissionResponse.data;
+    return response.data;
 }
 
 export async function deleteRole(id: string): Promise<void> {

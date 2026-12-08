@@ -45,7 +45,7 @@ const cards: Array<{
     },
     {
         key: 'recentlyRestored',
-        label: 'Recently Restored',
+        label: 'Restored in the Last 7 Days',
         icon: RotateCcw,
         tone: 'bg-[#eef2ff] text-[#4338ca]',
     },
@@ -78,7 +78,7 @@ export function ArchiveSummaryCards({
                                     {summary[card.key].toLocaleString()}
                                 </p>
                             )}
-                            <p className="truncate text-xs leading-4 font-medium text-[#6a7282]">
+                            <p className="text-xs leading-4 font-medium text-[#6a7282]">
                                 {card.label}
                             </p>
                         </div>

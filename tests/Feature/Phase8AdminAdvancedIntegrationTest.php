@@ -17,6 +17,7 @@ use App\Services\PrivilegedCredentialSessions;
 use App\Services\RequiredAuditWriter;
 use Illuminate\Auth\Notifications\ResetPassword;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Password;
@@ -179,6 +180,114 @@ test('admin access monitoring APIs are protected and filtered from relational ac
         ->assertOk()
         ->assertJsonPath('meta.summary.pending', 1)
         ->assertJsonPath('data.0.requester_email', 'phase8@example.test');
+});
+
+test('access monitoring validates list and export filters', function () {
+    $this->actingAs(createPhase8User('super_admin'));
+
+    foreach (['access-monitoring', 'access-monitoring/export'] as $path) {
+        foreach ([
+            'date_from=2026-02-30' => 'date_from',
+            'date_from=2026-12-08&date_to=2026-12-07' => 'date_to',
+            'status=unknown' => 'status',
+            'statuses=approved,unknown' => 'statuses',
+            'agency_id=zero' => 'agency_id',
+            'timezone=invalid' => 'timezone',
+        ] as $query => $field) {
+            $this->getJson("/api/admin/{$path}?{$query}")
+                ->assertUnprocessable()
+                ->assertJsonValidationErrors($field);
+        }
+    }
+});
+
+test('access monitoring preserves historical research and respects local request dates', function () {
+    $agency = createPhase8Agency('history');
+    $research = createPhase8Research($agency, createPhase8User('agency_admin', $agency));
+    $base = ['research_id' => $research->id, 'agency_id' => $agency->id, 'status' => 'denied'];
+
+    $before = AccessRequest::query()->create($base + ['requested_at' => '2026-12-07 15:59:59']);
+    $inside = AccessRequest::query()->create($base + ['requested_at' => '2026-12-07 16:00:00']);
+    AccessRequest::query()->create($base + ['requested_at' => '2026-12-08 16:00:00']);
+    AuditLog::query()->create([
+        'event' => 'access_request.denied',
+        'auditable_type' => $inside->getMorphClass(),
+        'auditable_id' => $inside->id,
+        'metadata' => ['research_access_level' => 'request_required'],
+        'created_at' => now(),
+    ]);
+    $research->delete();
+
+    $this->actingAs(createPhase8User('super_admin'));
+    $filter = 'agency=HISTORY&search=Relational&date_from=2026-12-08&date_to=2026-12-08&timezone=Asia%2FShanghai';
+    $this->getJson("/api/admin/access-monitoring?{$filter}")
+        ->assertOk()
+        ->assertJsonCount(1, 'data')
+        ->assertJsonPath('data.0.id', $inside->id)
+        ->assertJsonPath('data.0.agency.name', $agency->name)
+        ->assertJsonPath('data.0.research.title', $research->title)
+        ->assertJsonPath('meta.requests_by_agency.0', ['agency' => 'HISTORY', 'count' => 1]);
+
+    $this->getJson("/api/admin/access-requests/{$inside->id}")
+        ->assertOk()
+        ->assertJsonPath('data.decision_access_policy', 'request_required');
+
+    $csv = $this->get("/api/admin/access-monitoring/export?{$filter}")->assertOk()->streamedContent();
+    expect($csv)->toContain($inside->id.',')->toContain($research->title)->not->toContain($before->id.',');
+});
+
+test('access monitoring enforces delegated view and manage permissions', function () {
+    $agency = createPhase8Agency('scope-owner');
+    $other = createPhase8Agency('scope-other');
+    $viewer = createPhase8User('monitor_viewer', $agency);
+    $role = createPhase8Role('monitor_viewer');
+    $role->update(['access_scope' => 'agency']);
+
+    $permissions = collect(['view', 'manage'])->mapWithKeys(fn ($action) => [
+        $action => Permission::query()->firstOrCreate(['slug' => 'access_monitoring.'.$action], [
+            'name' => 'Access Monitoring '.$action,
+            'module' => 'access_monitoring',
+        ])->id,
+    ]);
+    $role->permissions()->sync([$permissions['view']]);
+
+    [$ownRequest, $otherRequest] = collect([$agency, $other])->map(function (Agency $owner) {
+        $research = createPhase8Research($owner, createPhase8User('agency_admin', $owner));
+        $accessRequest = AccessRequest::query()->create([
+            'agency_id' => $owner->id,
+            'research_id' => $research->id,
+            'status' => 'denied',
+        ]);
+        AuditLog::query()->create([
+            'event' => 'access_request.denied',
+            'auditable_type' => $accessRequest->getMorphClass(),
+            'auditable_id' => $accessRequest->id,
+            'created_at' => now(),
+        ]);
+
+        return $accessRequest;
+    })->all();
+
+    $this->getJson('/api/admin/access-monitoring/events')->assertUnauthorized();
+    $this->getJson("/api/admin/access-requests/{$ownRequest->id}")->assertUnauthorized();
+
+    $this->actingAs($viewer->fresh())->getJson('/api/admin/access-monitoring')->assertForbidden();
+
+    $role->update(['access_scope' => 'system']);
+    $this->actingAs($viewer->fresh());
+    $this->getJson('/api/admin/access-monitoring')->assertOk()->assertJsonCount(2, 'data');
+    $this->getJson('/api/admin/access-monitoring/events')->assertOk()->assertJsonCount(2, 'data');
+    $this->getJson("/api/admin/access-requests/{$ownRequest->id}")->assertOk();
+    $this->getJson("/api/admin/access-requests/{$otherRequest->id}")->assertOk();
+    $this->getJson('/api/admin/access-monitoring/export')->assertForbidden();
+    $this->postJson("/api/admin/access-requests/{$ownRequest->id}/audit-reviewed")->assertForbidden();
+    $this->postJson("/api/admin/access-requests/{$ownRequest->id}/override-deny")->assertForbidden();
+
+    $role->permissions()->attach($permissions['manage']);
+    $this->actingAs($viewer->fresh());
+    $this->postJson("/api/admin/access-requests/{$ownRequest->id}/audit-reviewed", ['notes' => 'Verified'])
+        ->assertOk()->assertJsonPath('data.audit_status', 'reviewed');
+    $this->get('/api/admin/access-monitoring/export')->assertOk();
 });
 
 test('access monitoring tracks independent audits and safely revokes overridden approvals', function () {
@@ -1468,7 +1577,6 @@ test('platform settings bulk update creates page settings and logo upload stores
         'settings' => [
             'site.name' => 'RIKMS Pilot',
             'site.short_name' => 'RIKMS',
-            'uploads.allowed_file_types' => ['PDF', 'DOCX'],
             'security.failed_login_threshold' => 5,
             'maintenance.enabled' => false,
             'backup.frequency' => 'Daily at 03:00 AM',
@@ -1482,9 +1590,8 @@ test('platform settings bulk update creates page settings and logo upload stores
     $this->actingAs($superAdmin)
         ->postJson('/api/admin/platform-settings/bulk-update', $payload)
         ->assertOk()
-        ->assertJsonPath('meta.updated_count', 6)
-        ->assertJsonFragment(['key' => 'site.short_name', 'value' => 'RIKMS'])
-        ->assertJsonFragment(['key' => 'uploads.allowed_file_types', 'value' => '["PDF","DOCX"]']);
+        ->assertJsonPath('meta.updated_count', 5)
+        ->assertJsonFragment(['key' => 'site.short_name', 'value' => 'RIKMS']);
 
     $this->actingAs($superAdmin)
         ->post('/api/admin/platform-settings/logo', [
@@ -1617,6 +1724,34 @@ test('system research uses server filters pagination view counts and matching ex
         ->not->toContain('Unrelated Agricultural Study');
 });
 
+test('system research export uses calendar-day boundaries and validates custom dates', function () {
+    $this->travelTo(now()->startOfDay()->addHours(12));
+    $agency = createPhase8Agency('research-export-dates');
+    $uploader = createPhase8User('agency_admin', $agency);
+    $superAdmin = createPhase8User('super_admin');
+
+    foreach ([6, 7, 29, 30] as $days) {
+        createPhase8Research($agency, $uploader)->forceFill([
+            'title' => "Export boundary {$days} days ago",
+            'status' => 'approved',
+            'created_at' => now()->subDays($days)->startOfDay(),
+        ])->save();
+    }
+
+    $this->actingAs($superAdmin);
+    $week = $this->get('/api/admin/reports/research/export?date_range=last-7-days&status=approved')
+        ->assertOk()->streamedContent();
+    expect($week)->toContain('Export boundary 6 days ago')->not->toContain('Export boundary 7 days ago');
+
+    $month = $this->get('/api/admin/reports/research/export?date_range=last-30-days&status=approved')
+        ->assertOk()->streamedContent();
+    expect($month)->toContain('Export boundary 29 days ago')->not->toContain('Export boundary 30 days ago');
+
+    $this->getJson('/api/admin/reports/research/export?date_range=custom&start_date=2026-10-02&end_date=2026-10-01')
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('end_date');
+});
+
 test('admin analytics use relational counts and protected exports write audit logs', function () {
     $agency = createPhase8Agency('analytics-agency');
     $agencyAdmin = createPhase8User('agency_admin', $agency);
@@ -1683,13 +1818,21 @@ test('admin analytics use relational counts and protected exports write audit lo
             'accessRequests' => 1,
         ])
         ->assertJsonFragment(['value' => 'SDG 16', 'label' => 'SDG 16'])
-        ->assertJsonFragment(['documentTypes' => ['policy_brief']]);
+        ->assertJsonPath('data.filterOptions.documentTypes', ['policy_brief', 'research-study']);
 
     $this->actingAs($superAdmin)
         ->getJson('/api/admin/analytics/overview?documentType=policy_brief&sdg=SDG%2016')
         ->assertOk()
         ->assertJsonPath('data.metrics.0.value', 1)
         ->assertJsonPath('data.metrics.3.value', 1);
+
+    $file->update(['file_type' => '']);
+    $this->actingAs($superAdmin)
+        ->getJson('/api/admin/analytics/overview?documentType=pdf')
+        ->assertOk()
+        ->assertJsonPath('data.filterOptions.documentTypes', ['pdf', 'research-study'])
+        ->assertJsonPath('data.metrics.0.value', 1);
+    $file->update(['file_type' => 'policy_brief']);
 
     $this->actingAs($superAdmin)
         ->get('/api/admin/reports/research/export')
@@ -1767,7 +1910,55 @@ test('system activity applies role action and status filters before pagination',
         ->assertJsonFragment(['actions' => ['research.import.completed', 'research.import.failed']]);
 });
 
-test('system analytics date range and agency filter scope all summary metrics', function () {
+test('system notification pages use stable ordering, exclusive categories and inbox-wide counts', function () {
+    $admin = createPhase8User('super_admin');
+    $this->freezeTime();
+
+    foreach (['research.updated', 'research.access_changed', 'access.created'] as $type) {
+        SystemNotification::query()->create(['type' => $type, 'title' => $type, 'message' => $type]);
+    }
+
+    $this->actingAs($admin)
+        ->getJson('/api/admin/system-activity/notifications?category=access-activity&per_page=1&page=2&include_counts=true')
+        ->assertOk()
+        ->assertJsonPath('data.0.type', 'research.access_changed')
+        ->assertJsonPath('meta.pagination.total', 2)
+        ->assertJsonPath('meta.notification_counts.unread', 3);
+
+    $this->postJson('/api/admin/system-activity/notifications/clear', [
+        'scope' => 'current-category',
+        'category' => 'research-updates',
+    ])->assertOk()->assertJsonPath('data.updated_count', 1);
+
+    $this->getJson('/api/admin/system-activity/notifications?category=access-activity&include_counts=true')
+        ->assertOk()
+        ->assertJsonPath('meta.pagination.total', 2)
+        ->assertJsonPath('meta.notification_counts.unread', 2);
+});
+
+test('system activity export validates custom dates and excludes its own audit entry', function () {
+    $admin = createPhase8User('super_admin');
+    $this->actingAs($admin);
+    $url = '/api/admin/system-activity/export?date_range=custom';
+    $today = now()->toDateString();
+    $yesterday = now()->subDay()->toDateString();
+
+    $this->getJson($url)->assertUnprocessable()->assertJsonValidationErrors(['start_date', 'end_date']);
+    $this->getJson($url.'&start_date=today&end_date='.$today)->assertUnprocessable()->assertJsonValidationErrors('start_date');
+    $this->getJson($url.'&start_date='.$today.'&end_date='.$yesterday)->assertUnprocessable()->assertJsonValidationErrors('end_date');
+
+    AuditLog::query()->create(['event' => 'agency.updated', 'created_at' => now()]);
+    AuditLog::query()->create(['event' => 'agency.created', 'created_at' => now()->subDay()]);
+    $csv = $this->get($url.'&start_date='.$today.'&end_date='.$today.'&include_timeline=true')
+        ->assertOk()->streamedContent();
+
+    expect($csv)->toContain('ACTIVITY TIMELINE', 'agency.updated')
+        ->not->toContain('activity_log.exported', 'agency.created');
+    $this->assertDatabaseHas('audit_logs', ['event' => 'activity_log.exported', 'user_id' => $admin->id]);
+});
+
+test('system analytics date range uses activity dates independently of record creation', function () {
+    $this->travelTo(Carbon::parse('2026-08-20 12:00:00'));
     $currentAgency = createPhase8Agency('current-analytics-agency');
     $oldAgency = createPhase8Agency('old-analytics-agency');
     $currentAdmin = createPhase8User('agency_admin', $currentAgency);
@@ -1790,14 +1981,158 @@ test('system analytics date range and agency filter scope all summary metrics', 
         'status' => 'pending',
     ]);
 
+    foreach (['view', 'download'] as $eventType) {
+        foreach ([now(), now()->subDays(30)] as $occurredAt) {
+            ResearchAnalyticsEvent::query()->create([
+                'research_id' => $oldResearch->id,
+                'agency_id' => $oldAgency->id,
+                'event_type' => $eventType,
+                'source' => 'public',
+                'occurred_at' => $occurredAt,
+            ]);
+        }
+    }
+    AccessRequest::query()->create([
+        'research_id' => $oldResearch->id,
+        'agency_id' => $oldAgency->id,
+        'requester_email' => 'older-request@example.test',
+        'status' => 'denied',
+        'requested_at' => now()->subDays(30),
+    ]);
+
     $this->actingAs($superAdmin)
-        ->getJson('/api/admin/analytics/overview?date_range=this-year')
+        ->getJson('/api/admin/analytics/overview?date_range=last-30-days')
         ->assertOk()
         ->assertJsonPath('data.metrics.0.value', 1)
         ->assertJsonPath('data.metrics.1.value', 1)
-        ->assertJsonPath('data.metrics.4.value', 1)
+        ->assertJsonPath('data.metrics.2.value', 1)
+        ->assertJsonPath('data.metrics.3.value', 1)
+        ->assertJsonPath('data.metrics.4.value', 2)
         ->assertJsonPath('data.accessRequestStatus.approved', 1)
-        ->assertJsonPath('data.accessRequestStatus.pending', 0);
+        ->assertJsonPath('data.accessRequestStatus.pending', 1)
+        ->assertJsonPath('data.accessRequestStatus.denied', 0)
+        ->assertJsonPath('data.mostAccessedResearch.0.id', (string) $oldResearch->id)
+        ->assertJsonCount(2, 'data.platformUsageActivity')
+        ->assertJsonPath('data.platformUsageActivity.0.downloads', 0)
+        ->assertJsonPath('data.platformUsageActivity.1.downloads', 1);
+});
+
+test('system analytics groups uploads by creation year and can filter an agency without a short name', function () {
+    $agency = createPhase8Agency('agency-without-short-name');
+    $agency->update(['short_name' => null]);
+    $admin = createPhase8User('agency_admin', $agency);
+    $otherAgency = createPhase8Agency('agency-with-short-name');
+    $otherAdmin = createPhase8User('agency_admin', $otherAgency);
+    $superAdmin = createPhase8User('super_admin');
+
+    createPhase8Research($agency, $admin)->forceFill([
+        'created_at' => '2024-03-01 12:00:00',
+        'publication_year' => 2001,
+    ])->saveQuietly();
+    createPhase8Research($agency, $admin)->forceFill([
+        'created_at' => '2024-11-05 12:00:00',
+        'publication_year' => null,
+    ])->saveQuietly();
+    createPhase8Research($otherAgency, $otherAdmin);
+
+    $this->actingAs($superAdmin)
+        ->getJson('/api/admin/analytics/overview?agency='.$agency->id)
+        ->assertOk()
+        ->assertJsonPath('data.metrics.0.value', 2)
+        ->assertJsonPath('data.uploadTrends', [['year' => 2024, 'count' => 2]])
+        ->assertJsonPath('data.researchByAgency', [['agency' => $agency->name, 'count' => 2]])
+        ->assertJsonFragment(['value' => (string) $agency->id, 'label' => $agency->name])
+        ->assertJsonFragment(['value' => (string) $otherAgency->id, 'label' => $otherAgency->short_name]);
+});
+
+test('system analytics keeps query bindings bounded across a large research selection', function () {
+    $agency = createPhase8Agency('large-analytics-agency');
+    $admin = createPhase8User('agency_admin', $agency);
+    $superAdmin = createPhase8User('super_admin');
+    $research = createPhase8Research($agency, $admin);
+    $attributes = $research->getAttributes();
+    unset($attributes['id']);
+    foreach (array_chunk(range(1, 450), 50) as $batch) {
+        DB::table('research')->insert(array_map(
+            fn (int $index): array => [...$attributes, 'slug' => 'bulk-analytics-'.$index],
+            $batch,
+        ));
+    }
+    ResearchAnalyticsEvent::query()->create([
+        'research_id' => $research->id,
+        'agency_id' => $agency->id,
+        'event_type' => 'view',
+        'source' => 'public',
+        'occurred_at' => now(),
+    ]);
+
+    DB::enableQueryLog();
+    try {
+        $this->actingAs($superAdmin)
+            ->getJson('/api/admin/analytics/overview?date_range=this-year')
+            ->assertOk()
+            ->assertJsonPath('data.metrics.0.value', 451)
+            ->assertJsonPath('data.metrics.3.value', 1)
+            ->assertJsonPath('data.sdgContribution.0.count', 451)
+            ->assertJsonPath('data.researchByAgency.0.count', 451);
+        expect(collect(DB::getQueryLog())->max(fn (array $query): int => count($query['bindings'])))
+            ->toBeLessThan(50);
+    } finally {
+        DB::disableQueryLog();
+        DB::flushQueryLog();
+    }
+});
+
+test('system analytics exports selected dashboard sections with the applied filters', function () {
+    $agency = createPhase8Agency('system-export-agency');
+    $admin = createPhase8User('agency_admin', $agency);
+    $superAdmin = createPhase8User('super_admin');
+    $matching = createPhase8Research($agency, $admin);
+    $matching->update(['title' => 'Included analytics record']);
+    createPhase8Research($agency, $admin)->update(['category' => 'Excluded category']);
+
+    $query = http_build_query([
+        'format' => 'csv',
+        'date_range' => 'this-year',
+        'agency' => (string) $agency->id,
+        'researchCategory' => 'Governance',
+        'sections' => ['metrics', 'researchByCategory'],
+    ]);
+    $url = '/api/admin/analytics/export?'.$query;
+
+    $this->getJson($url)->assertUnauthorized();
+    $this->actingAs($admin)->getJson($url)->assertForbidden();
+    $viewerRole = createPhase8Role('analytics_viewer');
+    $viewerRole->permissions()->sync([
+        Permission::query()->firstOrCreate(
+            ['slug' => 'analytics.view'],
+            ['name' => 'Analytics View', 'display_name' => 'Analytics View', 'module' => 'analytics'],
+        )->id,
+    ]);
+    $this->actingAs(createPhase8User('analytics_viewer'))
+        ->getJson('/api/admin/analytics/overview')->assertOk();
+    $this->getJson($url)->assertForbidden();
+
+    $csv = $this->actingAs($superAdmin)->get($url)->assertOk()->streamedContent();
+    expect($csv)->toContain('RIKMS System Analytics', 'Summary Metrics', '"Total Research Records",1', 'Governance,1', 'Agency,'.$agency->short_name)
+        ->not->toContain('Platform Usage Activity', 'Excluded category', 'Included analytics record');
+
+    $pdf = $this->get('/api/admin/analytics/export?format=pdf');
+    $pdf->assertOk()->assertHeader('content-type', 'application/pdf');
+    expect($pdf->getContent())->toStartWith('%PDF-');
+
+    $today = now()->toDateString();
+    $custom = $this->get('/api/admin/analytics/export?'.http_build_query([
+        'format' => 'csv',
+        'date_range' => 'custom',
+        'start_date' => $today,
+        'end_date' => $today,
+        'sections' => ['metrics'],
+    ]))->assertOk()->streamedContent();
+    expect($custom)->toContain('"Total Research Records",2');
+
+    $this->getJson('/api/admin/analytics/export?format=csv&date_range=custom&start_date=2026-08-20&end_date=2026-08-19')
+        ->assertUnprocessable();
 });
 
 test('delegated security managers cannot revoke super admin sessions', function () {
@@ -1858,6 +2193,83 @@ test('security event state transitions reject stale repeated actions', function 
     expect(AuditLog::query()->where('event', 'security_event.acknowledged')->count())->toBe(1)
         ->and(AuditLog::query()->where('event', 'security_event.resolved')->count())->toBe(1)
         ->and(AuditLog::query()->where('event', 'security_event.reopened')->count())->toBe(1);
+});
+
+test('security changes roll back if the required audit record cannot be written', function () {
+    $admin = createPhase8User('super_admin');
+    $otherAdmin = createPhase8User('super_admin');
+    $event = SecurityEvent::query()->create(['event_type' => 'test.alert', 'severity' => 'high']);
+    config(['session.driver' => 'database']);
+    DB::table('sessions')->insert([
+        'id' => 'audit-rollback-session',
+        'user_id' => $otherAdmin->id,
+        'payload' => '',
+        'last_activity' => now()->timestamp,
+    ]);
+
+    $this->mock(RequiredAuditWriter::class)->shouldReceive('record')->twice()
+        ->andThrow(new RuntimeException('Test audit write failure'));
+
+    $this->actingAs($admin)->postJson("/api/admin/security/events/{$event->id}/resolve")->assertStatus(500);
+    $this->deleteJson('/api/admin/security/sessions/audit-rollback-session')->assertStatus(500);
+
+    expect($event->fresh()->resolved_at)->toBeNull()
+        ->and($event->fresh()->acknowledged_at)->toBeNull();
+    $this->assertDatabaseHas('sessions', ['id' => 'audit-rollback-session']);
+});
+
+test('security alert history searches before pagination and orders tied rows consistently', function () {
+    $this->actingAs(createPhase8User('super_admin'));
+    $this->freezeTime();
+
+    $events = [];
+    foreach (['login.failed', 'login.failed', 'upload.security_rejected'] as $type) {
+        $events[] = SecurityEvent::query()->create([
+            'event_type' => $type, 'severity' => 'high', 'created_at' => now(), 'resolved_at' => now(),
+        ]);
+    }
+
+    $this->getJson('/api/admin/security/events?alerts=1&resolved=1&search=login%20failed&page=2&per_page=1')
+        ->assertOk()
+        ->assertJsonPath('data.0.id', $events[0]->id)
+        ->assertJsonPath('meta.pagination.total', 2);
+});
+
+test('security report presets include exactly the selected number of calendar days', function (int $days) {
+    $this->actingAs(createPhase8User('super_admin'));
+    $this->freezeTime();
+
+    foreach (['outside_window' => $days, 'inside_window' => $days - 1] as $type => $offset) {
+        SecurityEvent::query()->create(['event_type' => $type, 'created_at' => now()->subDays($offset)->startOfDay()]);
+    }
+
+    $csv = $this->get("/api/admin/security/export?date_range=last-{$days}-days&include_security_events=1")
+        ->assertOk()->streamedContent();
+
+    expect($csv)->toContain('inside_window')->not->toContain('outside_window', 'SECURITY SUMMARY');
+})->with([7, 30]);
+
+test('security reports download as PDF with selected sections and an audit record', function () {
+    $admin = createPhase8User('super_admin');
+    $response = $this->actingAs($admin)
+        ->get('/api/admin/security/export?format=pdf&date_range=last-7-days&include_summary=1&include_alerts=1')
+        ->assertOk()
+        ->assertHeader('content-type', 'application/pdf')
+        ->assertDownload('rikms-security-report-'.now()->toDateString().'.pdf');
+
+    expect($response->getContent())->toStartWith('%PDF-');
+    $audit = AuditLog::query()->where('event', 'security_report.exported')->sole();
+    expect($audit->metadata)->toMatchArray(['format' => 'pdf', 'sections' => ['summary', 'alerts']]);
+});
+
+test('security report PDFs reject oversized selections without truncating', function () {
+    $this->actingAs(createPhase8User('super_admin'));
+    DB::table('security_events')->insert(array_fill(0, 501, ['event_type' => 'test.event', 'created_at' => now()]));
+
+    $this->getJson('/api/admin/security/export?format=pdf&date_range=last-7-days&include_security_events=1')
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('format');
+    $this->assertDatabaseMissing('audit_logs', ['event' => 'security_report.exported']);
 });
 
 test('security reports require security access and honor selected sections', function () {

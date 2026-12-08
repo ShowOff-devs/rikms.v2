@@ -3,9 +3,7 @@ export type ProjectReportType = 'terminal-report' | 'project-accomplishment';
 export type ReportingPeriod = 'Q1' | 'Q2' | 'Q3' | 'Q4' | 'Annual' | 'Final';
 
 export type ReportCompletenessClassification =
-    | 'not_started'
-    | 'incomplete'
-    | 'complete';
+    'not_started' | 'incomplete' | 'complete';
 
 export type BudgetClassification =
     | 'not_reported'
@@ -205,6 +203,15 @@ export type ProjectReportAnalyticsOverview = {
     monitoring: PARMonitoringAnalytics;
 };
 
+export type AdminProjectReportAnalyticsOverview =
+    ProjectReportAnalyticsOverview & {
+        agency_options: {
+            id: number;
+            name: string;
+            short_name: string | null;
+        }[];
+    };
+
 export type ProjectReportAgencyComparison = {
     agency_id: number | null;
     agency_name: string | null;
@@ -258,6 +265,7 @@ export type ReportAccomplishmentResult = {
 };
 
 export type ProjectReportAnalyticsRecord = {
+    detail_available?: boolean;
     research_id: number;
     title: string;
     agency?: {

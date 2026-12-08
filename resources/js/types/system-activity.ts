@@ -15,7 +15,7 @@ export type SystemNotification = {
     message: string;
     actor?: string;
     agency?: string;
-    timestamp: string;
+    timestamp: string | null;
     isRead: boolean;
     severity?: NotificationSeverity;
 };
@@ -23,14 +23,11 @@ export type SystemNotification = {
 export type ActivityLogStatus = 'pending' | 'failed' | 'completed';
 
 export type ActivityLogRole =
-    | 'Super Admin'
-    | 'Agency Admin'
-    | 'System'
-    | 'Unknown';
+    'Super Admin' | 'Agency Admin' | 'System' | 'Unknown';
 
 export type ActivityLog = {
     id: string;
-    timestamp: string;
+    timestamp: string | null;
     user: string;
     role: ActivityLogRole;
     agency?: string;
@@ -52,17 +49,14 @@ export type ActivityTimelineItem = {
     id: string;
     title: string;
     description: string;
-    timestamp: string;
+    timestamp: string | null;
     type: ActivityTimelineType;
 };
 
 export type ActivityExportFormat = 'csv' | 'pdf' | 'excel';
 
 export type ActivityExportDateRange =
-    | 'last-7-days'
-    | 'last-30-days'
-    | 'this-month'
-    | 'custom';
+    'last-7-days' | 'last-30-days' | 'this-month' | 'custom';
 
 export type ActivityExportOptions = {
     format: ActivityExportFormat;
