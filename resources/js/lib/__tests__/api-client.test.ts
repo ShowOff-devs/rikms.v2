@@ -129,14 +129,12 @@ describe('API error toast details', () => {
     it('shows Retry-After for a binary export without trying to download the 429 body', async () => {
         vi.stubGlobal(
             'fetch',
-            vi
-                .fn()
-                .mockResolvedValue(
-                    new Response(null, {
-                        status: 429,
-                        headers: { 'Retry-After': '42' },
-                    }),
-                ),
+            vi.fn().mockResolvedValue(
+                new Response(null, {
+                    status: 429,
+                    headers: { 'Retry-After': '42' },
+                }),
+            ),
         );
 
         await expect(exportAgencyAnalyticsReport({}, 'pdf')).rejects.toThrow(

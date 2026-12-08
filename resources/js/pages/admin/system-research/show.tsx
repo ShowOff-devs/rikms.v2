@@ -8,6 +8,7 @@ import {
     systemResearchDocumentTypeLabels,
 } from '@/data/system-research-options';
 import { getSystemResearchRecordById } from '@/lib/admin/system-research-service';
+import { ApiError } from '@/lib/api-client';
 import type { SystemResearchRecord } from '@/types/system-research';
 
 type SystemResearchDetailRouteProps = {
@@ -19,9 +20,14 @@ const numberFormatter = new Intl.NumberFormat('en-US');
 export default function SystemResearchDetailRoute({
     recordId,
 }: SystemResearchDetailRouteProps) {
+    return <SystemResearchDetail key={recordId} recordId={recordId} />;
+}
+
+function SystemResearchDetail({ recordId }: SystemResearchDetailRouteProps) {
     const [search, setSearch] = useState('');
     const [record, setRecord] = useState<SystemResearchRecord | null>(null);
     const [isLoading, setIsLoading] = useState(true);
+    const [error, setError] = useState<string | null>(null);
 
     useEffect(() => {
         let isCurrent = true;
@@ -30,6 +36,28 @@ export default function SystemResearchDetailRoute({
             .then((loadedRecord) => {
                 if (isCurrent) {
                     setRecord(loadedRecord);
+                }
+            })
+            .catch((caught: unknown) => {
+                if (!isCurrent) {
+                    return;
+                }
+
+                switch (caught instanceof ApiError ? caught.status : null) {
+                    case 404:
+                        setError(
+                            'This system research record could not be found.',
+                        );
+                        break;
+                    case 403:
+                        setError(
+                            'You do not have permission to view this record.',
+                        );
+                        break;
+                    default:
+                        setError(
+                            'Unable to load this research record. Please try again.',
+                        );
                 }
             })
             .finally(() => {
@@ -155,8 +183,11 @@ export default function SystemResearchDetailRoute({
                             </div>
                         </section>
                     ) : (
-                        <div className="mt-6 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#b91c1c]">
-                            This system research record could not be found.
+                        <div
+                            role="alert"
+                            className="mt-6 rounded-[10px] border border-[#fecaca] bg-[#fef2f2] px-4 py-3 text-sm text-[#b91c1c]"
+                        >
+                            {error}
                         </div>
                     )}
                 </div>

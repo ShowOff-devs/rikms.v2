@@ -13,11 +13,13 @@ vi.mock('@/lib/download-file', () => ({ downloadResponseFile: vi.fn() }));
 function mockResponse(response: Response) {
     const fetchMock = vi.fn().mockResolvedValue(response);
     vi.stubGlobal('fetch', fetchMock);
+
     return fetchMock;
 }
 
 function requestParams(fetchMock: ReturnType<typeof mockResponse>) {
     const [path] = fetchMock.mock.calls[0];
+
     return Object.fromEntries(
         new URL(path, 'https://example.test').searchParams,
     );

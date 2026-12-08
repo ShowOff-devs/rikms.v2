@@ -9,10 +9,7 @@ export type ModerationIssueType =
     | 'other_manual_review';
 
 export type ModerationStatus =
-    | 'pending-review'
-    | 'resolved'
-    | 'flagged'
-    | 'needs-review';
+    'pending-review' | 'resolved' | 'flagged' | 'needs-review';
 
 export type FlaggedResearchRecord = {
     id: string;
@@ -81,11 +78,7 @@ export type ModerationActivity = {
 export type ModerationReportExportOptions = {
     format: 'pdf' | 'csv' | 'excel';
     dateRange:
-        | 'last-7-days'
-        | 'last-30-days'
-        | 'this-month'
-        | 'this-year'
-        | 'custom';
+        'last-7-days' | 'last-30-days' | 'this-month' | 'this-year' | 'custom';
     startDate?: string;
     endDate?: string;
     includeSummaryMetrics: boolean;
@@ -122,9 +115,7 @@ export type ModerationSummary = {
 };
 
 export type DuplicatePublicationBlock =
-    | 'investigating'
-    | 'confirmed_duplicate'
-    | null;
+    'investigating' | 'confirmed_duplicate' | null;
 
 export type ModerationActionPayload = {
     reviewedPdf?: { id: number; checksum: string };

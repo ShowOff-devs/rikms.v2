@@ -9,6 +9,7 @@ import { ArchivePagination } from '@/components/archive/ArchivePagination';
 import { ArchiveStats } from '@/components/archive/ArchiveStats';
 import { DeleteArchivedResearchModal } from '@/components/archive/DeleteArchivedResearchModal';
 import { RestoreResearchModal } from '@/components/archive/RestoreResearchModal';
+import { useResetOnInputsChange } from '@/hooks/use-reset-page-on-filter-change';
 import {
     deleteArchivedResearch,
     getArchiveActivity,
@@ -70,9 +71,9 @@ export function ArchivePage() {
         }
 
         const controller = new AbortController();
-        setIsLoading(true);
-        setArchiveError(false);
         const timer = window.setTimeout(() => {
+            setIsLoading(true);
+            setArchiveError(false);
             getArchivedResearch(
                 filters,
                 currentPage,
@@ -109,14 +110,19 @@ export function ArchivePage() {
         };
     }, [agencyId, currentPage, filters, refresh, rowsPerPage]);
 
+    useResetOnInputsChange([activityPage, agencyId, refresh], () => {
+        if (agencyId) {
+            setActivityLoading(true);
+            setActivityError(false);
+        }
+    });
+
     useEffect(() => {
         if (!agencyId) {
             return;
         }
 
         const controller = new AbortController();
-        setActivityLoading(true);
-        setActivityError(false);
         getArchiveActivity(activityPage, controller.signal)
             .then(({ activities: nextActivities, pagination }) => {
                 if (!controller.signal.aborted) {

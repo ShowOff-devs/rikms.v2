@@ -101,6 +101,7 @@ function byKey(settings: ApiSetting[]) {
 
 function effectiveBoolean(setting: ApiSetting | undefined) {
     const value = setting?.effective_value;
+
     return typeof value === 'boolean' ? value : undefined;
 }
 
@@ -434,6 +435,7 @@ export async function updatePlatformSettings(
         ...update,
         confirm_maintenance_mode: confirmMaintenanceMode,
     });
+
     if (logoFile) {
         const formData = new FormData();
         formData.append('payload', body);

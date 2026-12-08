@@ -280,9 +280,7 @@ export function PARFinancialsStep(props: UploadWizardStepProps) {
                                         className={inputClass}
                                         value={
                                             (data[field] as
-                                                | number
-                                                | null
-                                                | undefined) ?? ''
+                                                number | null | undefined) ?? ''
                                         }
                                         onChange={(e) =>
                                             update({

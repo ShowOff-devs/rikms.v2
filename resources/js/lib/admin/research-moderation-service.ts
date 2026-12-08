@@ -90,12 +90,10 @@ export async function getDuplicateInvestigations(
     });
 
     return {
-        investigations: data.map(
-            (item): DuplicateInvestigation => ({
-                ...item,
-                match: mapDuplicateMatch(item.match),
-            }),
-        ),
+        investigations: data.map((item): DuplicateInvestigation => ({
+            ...item,
+            match: mapDuplicateMatch(item.match),
+        })),
         pagination: meta.pagination,
     };
 }

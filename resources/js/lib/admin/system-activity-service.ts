@@ -77,9 +77,11 @@ export async function getSystemNotifications(
         per_page: String(perPage),
         include_counts: 'true',
     });
+
     if (category !== 'all') {
         params.set('category', category);
     }
+
     const { data, meta } = await fetchApi<ApiNotification[], PaginationMeta>(
         `/api/admin/system-activity/notifications?${params}`,
     );
@@ -212,6 +214,7 @@ export async function exportActivityLogs(
     );
 
     const contentType = response.headers.get('Content-Type') ?? '';
+
     if (!response.ok || contentType.split(';')[0].trim() !== 'text/csv') {
         throw new Error('Unable to export activity logs.');
     }

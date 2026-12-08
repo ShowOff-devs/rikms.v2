@@ -208,12 +208,14 @@ function EditRoleForm({
                         disabled={role.isSystemRole}
                         onChange={(event) => {
                             const nextScope = event.target.value as
-                                | 'system'
-                                | 'agency';
+                                'system' | 'agency';
 
                             setAccessScope(nextScope);
 
-                            if (canManagePermissions && nextScope === 'agency') {
+                            if (
+                                canManagePermissions &&
+                                nextScope === 'agency'
+                            ) {
                                 setPermissionIds((current) =>
                                     current.filter((id) =>
                                         permissions.some(

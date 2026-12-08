@@ -21,9 +21,7 @@ import { useAgencySession } from '@/lib/auth/agency-auth';
 import { cn } from '@/lib/utils';
 
 type UploadTypeId =
-    | 'research-study'
-    | 'terminal-report'
-    | 'project-accomplishment-report';
+    'research-study' | 'terminal-report' | 'project-accomplishment-report';
 
 type UploadColorTheme = 'blue' | 'purple' | 'green';
 

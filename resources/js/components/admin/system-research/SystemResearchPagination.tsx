@@ -8,11 +8,14 @@ type SystemResearchPaginationProps = {
     onPageChange: (page: number) => void;
 };
 
-function getVisiblePages(totalPages: number) {
-    return Array.from({ length: totalPages }, (_, index) => index + 1).slice(
-        0,
-        5,
+function getVisiblePages(currentPage: number, totalPages: number) {
+    const length = Math.min(totalPages, 5);
+    const first = Math.max(
+        1,
+        Math.min(currentPage - 2, totalPages - length + 1),
     );
+
+    return Array.from({ length }, (_, index) => first + index);
 }
 
 export function SystemResearchPagination({
@@ -45,9 +48,10 @@ export function SystemResearchPagination({
                     <ChevronLeft className="size-4" aria-hidden="true" />
                 </button>
 
-                {getVisiblePages(totalPages).map((page) => (
+                {getVisiblePages(currentPage, totalPages).map((page) => (
                     <button
                         key={page}
+                        aria-current={page === currentPage ? 'page' : undefined}
                         type="button"
                         onClick={() => onPageChange(page)}
                         className={

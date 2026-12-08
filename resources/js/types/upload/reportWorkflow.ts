@@ -23,11 +23,7 @@ export type ReportProjectStatus =
     | 'completed';
 
 export type BeneficiarySector =
-    | 'government'
-    | 'academe'
-    | 'business'
-    | 'civil-society'
-    | 'media';
+    'government' | 'academe' | 'business' | 'civil-society' | 'media';
 
 export type ReportReviewStatus = 'not-reviewed' | 'reviewed';
 

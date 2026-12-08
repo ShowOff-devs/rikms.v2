@@ -31,9 +31,7 @@ export type ArchivedResearch = {
 };
 
 export type ArchiveActivityType =
-    | 'research-archived'
-    | 'research-restored'
-    | 'research-deleted';
+    'research-archived' | 'research-restored' | 'research-deleted';
 
 export type ArchiveActivity = {
     id: string;
@@ -48,10 +46,7 @@ export type ArchiveActivity = {
 export type ArchiveStatusFilter = 'all' | ArchivedResearchStatus;
 
 export type ArchiveDateFilter =
-    | 'all'
-    | 'last-7-days'
-    | 'last-30-days'
-    | `year-${number}`;
+    'all' | 'last-7-days' | 'last-30-days' | `year-${number}`;
 
 export type ArchiveDocumentTypeFilter = 'all' | ArchivedResearchDocumentType;
 

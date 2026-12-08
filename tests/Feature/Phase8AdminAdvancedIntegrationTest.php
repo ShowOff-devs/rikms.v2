@@ -1724,6 +1724,34 @@ test('system research uses server filters pagination view counts and matching ex
         ->not->toContain('Unrelated Agricultural Study');
 });
 
+test('system research export uses calendar-day boundaries and validates custom dates', function () {
+    $this->travelTo(now()->startOfDay()->addHours(12));
+    $agency = createPhase8Agency('research-export-dates');
+    $uploader = createPhase8User('agency_admin', $agency);
+    $superAdmin = createPhase8User('super_admin');
+
+    foreach ([6, 7, 29, 30] as $days) {
+        createPhase8Research($agency, $uploader)->forceFill([
+            'title' => "Export boundary {$days} days ago",
+            'status' => 'approved',
+            'created_at' => now()->subDays($days)->startOfDay(),
+        ])->save();
+    }
+
+    $this->actingAs($superAdmin);
+    $week = $this->get('/api/admin/reports/research/export?date_range=last-7-days&status=approved')
+        ->assertOk()->streamedContent();
+    expect($week)->toContain('Export boundary 6 days ago')->not->toContain('Export boundary 7 days ago');
+
+    $month = $this->get('/api/admin/reports/research/export?date_range=last-30-days&status=approved')
+        ->assertOk()->streamedContent();
+    expect($month)->toContain('Export boundary 29 days ago')->not->toContain('Export boundary 30 days ago');
+
+    $this->getJson('/api/admin/reports/research/export?date_range=custom&start_date=2026-10-02&end_date=2026-10-01')
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors('end_date');
+});
+
 test('admin analytics use relational counts and protected exports write audit logs', function () {
     $agency = createPhase8Agency('analytics-agency');
     $agencyAdmin = createPhase8User('agency_admin', $agency);

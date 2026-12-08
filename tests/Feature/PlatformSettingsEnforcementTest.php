@@ -12,6 +12,7 @@ use App\Models\ResearchFile;
 use App\Models\Role;
 use App\Models\User;
 use App\Notifications\ResearchOwnerAccessRequestNotification;
+use App\Notifications\WeeklyAgencyDigestNotification;
 use App\Services\PlatformSettingsService;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Bus;
@@ -181,7 +182,7 @@ test('the weekly digest switch prevents new dispatches and delivery of queued di
     $agency = platformSettingsAgency('notification-digest-agency');
     $recipient = platformSettingsUser('agency_admin', $agency);
     $recipient->forceFill(['notification_preferences' => ['weeklyDigest' => true]])->save();
-    $digest = new App\Notifications\WeeklyAgencyDigestNotification(['agencyId' => $agency->id]);
+    $digest = new WeeklyAgencyDigestNotification(['agencyId' => $agency->id]);
 
     expect($digest->shouldSend($recipient))->toBeFalse();
     $this->postJson('/api/admin/platform-settings/bulk-update', [

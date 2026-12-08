@@ -30,7 +30,7 @@ Schedule::job(new RecordQueueWorkerHeartbeat, 'health', $queueConnection)
     ->everyMinute()
     ->withoutOverlapping();
 
-Schedule::command("queue:monitor {$queueConnection}:health,{$queueConnection}:default --max=100")
+Schedule::command("queue:monitor {$queueConnection}:health,{$queueConnection}:ai-processing,{$queueConnection}:default --max=100")
     ->everyMinute()
     ->withoutOverlapping();
 

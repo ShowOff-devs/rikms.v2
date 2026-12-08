@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
+import { useResetPageOnFilterChange } from '@/hooks/use-reset-page-on-filter-change';
 import {
     createArchiveActivity,
     exportArchiveReport,
@@ -107,9 +108,9 @@ export function AdminArchivePage() {
 
     useEffect(() => {
         let isCurrent = true;
-        setIsRecordsLoading(true);
 
         const timerId = window.setTimeout(() => {
+            setIsRecordsLoading(true);
             getArchivedRecordsPage(activeTab, {
                 page: currentPage,
                 perPage: rowsPerPage,
@@ -149,9 +150,11 @@ export function AdminArchivePage() {
         };
     }, [activeTab, currentPage, filters, topbarSearch]);
 
-    useEffect(() => {
-        setCurrentPage(1);
-    }, [activeTab, filters, topbarSearch]);
+    useResetPageOnFilterChange(setCurrentPage, [
+        activeTab,
+        filters,
+        topbarSearch,
+    ]);
 
     useEffect(() => {
         if (!feedback) {
@@ -372,6 +375,7 @@ export function AdminArchivePage() {
                         hasActiveFilters={hasActiveFilters}
                         onFiltersChange={(nextFilters) => {
                             setFilters(nextFilters);
+
                             if (nextFilters.recordType !== 'all') {
                                 setActiveTab(nextFilters.recordType);
                             }

@@ -282,6 +282,7 @@ export async function exportArchiveReport(
 
     if (!response.ok) {
         const error = await response.json().catch(() => null);
+
         throw new Error(error?.message ?? 'Unable to export archive report.');
     }
 

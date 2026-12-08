@@ -19,6 +19,7 @@ import { RolesTable } from '@/components/admin/rbac/RolesTable';
 import { UserRoleAssignmentDetailsModal } from '@/components/admin/rbac/UserRoleAssignmentDetailsModal';
 import { UserRoleAssignmentsTab } from '@/components/admin/rbac/UserRoleAssignmentsTab';
 import { ViewRoleModal } from '@/components/admin/rbac/ViewRoleModal';
+import { useResetPageOnFilterChange } from '@/hooks/use-reset-page-on-filter-change';
 import { getAgencies } from '@/lib/admin/agency-admin-users-service';
 import {
     createRole,
@@ -201,9 +202,10 @@ export function RBACManagementPage() {
         showActiveAssignmentsOnly,
     ]);
 
-    useEffect(() => {
-        setAssignmentPage(1);
-    }, [normalizedSearch, showActiveAssignmentsOnly]);
+    useResetPageOnFilterChange(setAssignmentPage, [
+        normalizedSearch,
+        showActiveAssignmentsOnly,
+    ]);
 
     useEffect(() => {
         if (!feedback) {
@@ -274,9 +276,11 @@ export function RBACManagementPage() {
         effectiveRolePage * roleRowsPerPage,
     );
 
-    useEffect(() => {
-        setRolePage(1);
-    }, [normalizedSearch, roleScopeFilter, roleStatusFilter]);
+    useResetPageOnFilterChange(setRolePage, [
+        normalizedSearch,
+        roleScopeFilter,
+        roleStatusFilter,
+    ]);
 
     const filteredPermissions = useMemo(() => {
         if (!normalizedSearch) {
@@ -526,8 +530,8 @@ export function RBACManagementPage() {
         );
 
         if (!confirmed) {
-return;
-}
+            return;
+        }
 
         setIsSaving(true);
 

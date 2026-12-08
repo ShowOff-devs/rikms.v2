@@ -23,10 +23,7 @@ export type SystemNotification = {
 export type ActivityLogStatus = 'pending' | 'failed' | 'completed';
 
 export type ActivityLogRole =
-    | 'Super Admin'
-    | 'Agency Admin'
-    | 'System'
-    | 'Unknown';
+    'Super Admin' | 'Agency Admin' | 'System' | 'Unknown';
 
 export type ActivityLog = {
     id: string;
@@ -59,10 +56,7 @@ export type ActivityTimelineItem = {
 export type ActivityExportFormat = 'csv' | 'pdf' | 'excel';
 
 export type ActivityExportDateRange =
-    | 'last-7-days'
-    | 'last-30-days'
-    | 'this-month'
-    | 'custom';
+    'last-7-days' | 'last-30-days' | 'this-month' | 'custom';
 
 export type ActivityExportOptions = {
     format: ActivityExportFormat;

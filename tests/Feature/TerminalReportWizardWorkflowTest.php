@@ -5,6 +5,8 @@ use App\Models\Research;
 use App\Models\ResearchFile;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\PlatformSettingsService;
+use App\Services\Reports\PARAiMetadataAvailability;
 use App\Services\Reports\PerformanceCalculationService;
 use App\Services\ResearchFileStorage;
 use Illuminate\Http\UploadedFile;
@@ -323,13 +325,13 @@ test('project accomplishment report uses the shared report persistence with its 
 });
 
 test('a queued PAR run only enables manual continuation after the server wait threshold', function () {
-    $this->partialMock(\App\Services\PlatformSettingsService::class)
+    $this->partialMock(PlatformSettingsService::class)
         ->shouldReceive('aiProcessingEnabled')->andReturnTrue();
     config(['rikms.ai_processing.stalled_after_seconds' => 600]);
-    $file = new \App\Models\ResearchFile;
+    $file = new ResearchFile;
     $file->created_at = now()->subHour();
     $run = ['status' => 'queued', 'queued_at' => now()->toISOString()];
-    $availability = app(\App\Services\Reports\PARAiMetadataAvailability::class);
+    $availability = app(PARAiMetadataAvailability::class);
 
     $this->travel(599)->seconds();
     expect($availability->manualFallbackState($file, $run))->toBeNull();

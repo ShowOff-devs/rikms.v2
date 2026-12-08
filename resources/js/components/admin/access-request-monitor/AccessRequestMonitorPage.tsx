@@ -1,6 +1,7 @@
 import { usePage } from '@inertiajs/react';
 import { useEffect, useState } from 'react';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
+import { useResetPageOnFilterChange } from '@/hooks/use-reset-page-on-filter-change';
 import {
     auditAccessDecision,
     exportAccessRequestReport,
@@ -107,9 +108,11 @@ export function AccessRequestMonitorPage() {
                     setFilterOptions(result.filterOptions);
                     const lastPage = Math.max(1, result.pagination.last_page);
                     setTotalPages(lastPage);
+
                     if (currentPage > lastPage) {
                         setCurrentPage(lastPage);
                     }
+
                     setTotalResults(result.pagination.total);
                     setError(null);
                 })
@@ -136,9 +139,7 @@ export function AccessRequestMonitorPage() {
         };
     }, [currentPage, filters, reloadVersion, topbarSearch]);
 
-    useEffect(() => {
-        setCurrentPage(1);
-    }, [filters, topbarSearch]);
+    useResetPageOnFilterChange(setCurrentPage, [filters, topbarSearch]);
 
     useEffect(() => {
         if (!feedback) {

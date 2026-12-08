@@ -1,5 +1,5 @@
-import { renderToStaticMarkup } from 'react-dom/server';
 import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, expect, it, vi } from 'vitest';
 import { SystemAnalyticsPage } from '@/components/admin/analytics/SystemAnalyticsPage';
 
@@ -36,6 +36,7 @@ it.each([
         expect(projects.includes('Export Analytics Report')).toBe(canExport);
         expect(projects).not.toContain('Export PDF');
         expect(projects).not.toContain('Export CSV');
+
         if (canExport) {
             expect(projects.indexOf('Export Analytics Report')).toBeLessThan(
                 projects.indexOf('role="tablist"'),

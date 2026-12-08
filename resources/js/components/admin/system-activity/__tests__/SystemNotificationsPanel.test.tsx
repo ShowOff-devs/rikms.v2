@@ -5,6 +5,7 @@ import { SystemNotificationsPanel } from '@/components/admin/system-activity/Sys
 
 vi.mock('@/components/ui/dialog', () => {
     const Wrapper = ({ children }: { children: React.ReactNode }) => children;
+
     return {
         Dialog: Wrapper,
         DialogContent: Wrapper,

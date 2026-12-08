@@ -472,6 +472,9 @@ test('agency scoped custom admin cannot read another agency research', function 
         'agency_id' => $ownAgency->id,
         'uploaded_by' => $uploader->id,
         'title' => 'Own scoped record',
+        'publication_year' => 2024,
+        'category' => 'Own category',
+        'sdgs' => ['SDG 4'],
         'status' => 'submitted',
         'access_level' => 'restricted',
     ]);
@@ -479,6 +482,9 @@ test('agency scoped custom admin cannot read another agency research', function 
         'agency_id' => $otherAgency->id,
         'uploaded_by' => $uploader->id,
         'title' => 'Other scoped record',
+        'publication_year' => 2025,
+        'category' => 'Other category',
+        'sdgs' => ['SDG 9'],
         'status' => 'submitted',
         'access_level' => 'restricted',
     ]);
@@ -523,7 +529,13 @@ test('agency scoped custom admin cannot read another agency research', function 
         ->getJson('/api/admin/research')
         ->assertOk()
         ->assertJsonCount(1, 'data')
-        ->assertJsonPath('data.0.id', $ownResearch->id);
+        ->assertJsonPath('data.0.id', $ownResearch->id)
+        ->assertJsonPath('meta.filter_options.agencies', ['OWN'])
+        ->assertJsonPath('meta.filter_options.years', ['2024'])
+        ->assertJsonPath('meta.filter_options.categories', ['Own category'])
+        ->assertJsonPath('meta.filter_options.sdgs', ['SDG 4']);
+
+    $this->getJson('/api/admin/reports/research/export')->assertForbidden();
 });
 
 test('agency scoped roles reject system wide permissions', function () {

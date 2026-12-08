@@ -49,7 +49,7 @@ test('scheduler monitors queue depth every minute without overlap', function () 
     $queueConnection = (string) config('queue.default');
     $events = collect(app(Schedule::class)->events());
     $event = $events
-        ->first(fn ($event): bool => str_contains($event->command ?? '', "queue:monitor {$queueConnection}:health,{$queueConnection}:default --max=100"));
+        ->first(fn ($event): bool => str_contains($event->command ?? '', "queue:monitor {$queueConnection}:health,{$queueConnection}:ai-processing,{$queueConnection}:default --max=100"));
     $schedulerHeartbeat = $events->firstWhere('description', 'rikms:scheduler-heartbeat');
     $workerHeartbeat = $events->firstWhere('description', 'rikms:queue-worker-heartbeat');
     $cspPrune = $events->first(fn ($event): bool => str_contains($event->command ?? '', 'csp:prune-reports'));

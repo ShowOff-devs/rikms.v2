@@ -243,7 +243,7 @@ export function ModerationDocumentViewer({
             ) : null}
             <div
                 ref={containerRef}
-                className="max-h-[55dvh] overflow-auto bg-slate-100 [scrollbar-gutter:stable]"
+                className="max-h-[55dvh] [scrollbar-gutter:stable] overflow-auto bg-slate-100"
                 tabIndex={0}
                 aria-label="PDF page scroll area"
                 aria-busy={!error && rendering}

@@ -281,8 +281,7 @@ function hydratedReportRowId(item: AgencyResearchPerformanceItem) {
 
 function reportProjectStatus(value: string | null | undefined) {
     const normalized = value?.replaceAll('_', '-') as
-        | ReportProjectStatus
-        | undefined;
+        ReportProjectStatus | undefined;
 
     return normalized && reportProjectStatuses.includes(normalized)
         ? normalized

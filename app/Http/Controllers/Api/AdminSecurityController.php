@@ -246,10 +246,12 @@ class AdminSecurityController extends Controller
         foreach ($sections as $section) {
             if ($section === 'summary') {
                 yield ['SECURITY SUMMARY', ['metric', 'value'], collect($this->securitySummaryData())->map(fn ($value, $metric) => [$metric, $value])];
+
                 continue;
             }
             if ($section === 'active_sessions') {
                 yield ['ACTIVE ADMIN SESSIONS', ['user', 'role', 'ip_address', 'device', 'last_activity'], $this->sessionReportRows()];
+
                 continue;
             }
             if ($section === 'permission_changes') {
@@ -257,6 +259,7 @@ class AdminSecurityController extends Controller
                     ->with('user')->latest('created_at')->latest('id')->lazy(200);
                 yield ['RBAC AND PERMISSION CHANGES', ['id', 'event', 'actor', 'created_at'],
                     $logs->map(fn (AuditLog $log) => [$log->id, $log->event, $log->user?->name, $log->created_at?->toISOString()])];
+
                 continue;
             }
 

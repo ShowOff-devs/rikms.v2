@@ -33,12 +33,7 @@ export type AgencyProfileFormValues = {
 export type AgencyProfileUpdatePayload = AgencyProfileFormValues;
 
 export type AgencyLogoUploadStatus =
-    | 'idle'
-    | 'selected'
-    | 'uploading'
-    | 'uploaded'
-    | 'removed'
-    | 'error';
+    'idle' | 'selected' | 'uploading' | 'uploaded' | 'removed' | 'error';
 
 export type AgencyLogoState = {
     logoFile: File | null;

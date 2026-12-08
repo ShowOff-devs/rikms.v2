@@ -368,6 +368,7 @@ export async function exportAccessRequestReport(
         const error = (await response.json().catch(() => null)) as {
             message?: string;
         } | null;
+
         throw new Error(
             error?.message || 'Unable to export access request report.',
         );

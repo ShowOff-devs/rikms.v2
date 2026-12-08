@@ -8,6 +8,10 @@ import { ExportActivityLogModal } from '@/components/admin/system-activity/Expor
 import { SystemActivityHeader } from '@/components/admin/system-activity/SystemActivityHeader';
 import { SystemNotificationsPanel } from '@/components/admin/system-activity/SystemNotificationsPanel';
 import {
+    useResetOnInputsChange,
+    useResetPageOnFilterChange,
+} from '@/hooks/use-reset-page-on-filter-change';
+import {
     clearSystemNotifications,
     exportActivityLogs,
     getActivityLogs,
@@ -81,13 +85,28 @@ export function SystemActivityPage() {
     const [exportError, setExportError] = useState<string | null>(null);
     const [isClearing, setIsClearing] = useState(false);
 
+    useResetOnInputsChange(
+        [
+            canViewNotifications,
+            selectedCategory,
+            notificationPage,
+            notificationRowsPerPage,
+            notificationRevision,
+        ],
+        () => {
+            if (canViewNotifications) {
+                setIsNotificationsLoading(true);
+                setNotificationError(null);
+            }
+        },
+    );
+
     useEffect(() => {
         if (!canViewNotifications) {
             return;
         }
+
         let isCurrent = true;
-        setIsNotificationsLoading(true);
-        setNotificationError(null);
         getSystemNotifications(
             selectedCategory,
             notificationPage,
@@ -97,10 +116,13 @@ export function SystemActivityPage() {
                 if (!isCurrent) {
                     return;
                 }
+
                 if (notificationPage > result.totalPages) {
                     setNotificationPage(result.totalPages);
+
                     return;
                 }
+
                 setNotificationResult(result);
                 setIsNotificationsLoading(false);
             })
@@ -113,6 +135,7 @@ export function SystemActivityPage() {
                     setIsNotificationsLoading(false);
                 }
             });
+
         return () => {
             isCurrent = false;
         };
@@ -151,8 +174,8 @@ export function SystemActivityPage() {
 
     useEffect(() => {
         let isCurrent = true;
-        setIsActivityLoading(true);
         const timer = window.setTimeout(() => {
+            setIsActivityLoading(true);
             getActivityLogs(
                 {
                     query: [topbarSearch, activitySearch]
@@ -214,9 +237,7 @@ export function SystemActivityPage() {
         topbarSearch,
     ]);
 
-    useEffect(() => {
-        setCurrentPage(1);
-    }, [
+    useResetPageOnFilterChange(setCurrentPage, [
         activitySearch,
         selectedStatus,
         selectedRole,
@@ -255,6 +276,7 @@ export function SystemActivityPage() {
 
     const handleMarkAsRead = async (id: string) => {
         setIsMarkingRead(true);
+
         try {
             await markNotificationAsRead(id);
             refreshNotifications();
@@ -268,6 +290,7 @@ export function SystemActivityPage() {
 
     const handleMarkAllAsRead = async () => {
         setIsMarkingRead(true);
+
         try {
             await markAllSystemNotificationsAsRead();
             refreshNotifications();
@@ -309,6 +332,7 @@ export function SystemActivityPage() {
         if (scope === 'current-category' && selectedCategory === 'all') {
             return;
         }
+
         setIsClearing(true);
         setError(null);
 

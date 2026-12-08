@@ -20,13 +20,13 @@ Uploaded research PDFs first enter the configured quarantine disk. A clean malwa
 ## Requirements
 
 - PHP `^8.4.1` with Composer 2 and the extensions required by Laravel, MySQL, and MongoDB
-- Node.js 22 for parity with GitHub Actions and npm (the repository has a committed `package-lock.json`)
+- Node.js 22.12 or newer within the Node 22 release line, matching GitHub Actions and the `package.json` engine range
 - SQLite for the default local/test path, or MySQL 8.4 for integration/staging verification
 - MongoDB and OpenAI credentials only when exercising the AI/parsing pipeline
 - A reachable ClamAV daemon for production uploads
 - QPDF on the PHP service's `PATH` for public and approved restricted PDF downloads (or set `QPDF_BINARY` to its executable path)
 
-The CI matrix currently exercises PHP 8.4 and 8.5. Node 22 is the documented deployment/build baseline even though `package.json` does not currently enforce an `engines` field.
+The CI matrix currently exercises PHP 8.4 and 8.5.
 
 ## Local setup
 
@@ -53,7 +53,7 @@ For active frontend development, run `npm run dev`. Laravel Herd may be used ins
 Production must use a persistent worker. The database queue is configured with a 120-second worker timeout and a default `DB_QUEUE_RETRY_AFTER` of 180 seconds. AI metadata and SDG jobs have three attempts with bounded backoff; PDF parsing has one bounded attempt. Failed jobs use the configured failed-job driver.
 
 ```bash
-php artisan queue:work database --queue=health,default --sleep=3 --tries=3 --timeout=120 --max-time=3600
+php artisan queue:work database --queue=health,ai-processing,default --sleep=3 --tries=3 --timeout=120 --max-time=3600
 php artisan queue:failed
 php artisan queue:restart
 ```

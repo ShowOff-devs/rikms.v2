@@ -14,6 +14,7 @@ import { ResearchUploadTrendsChart } from '@/components/admin/analytics/Research
 import { SDGContributionChart } from '@/components/admin/analytics/SDGContributionChart';
 import { SystemAnalyticsHeader } from '@/components/admin/analytics/SystemAnalyticsHeader';
 import { AdminLayout } from '@/components/admin/layout/AdminLayout';
+import { useResetOnInputsChange } from '@/hooks/use-reset-page-on-filter-change';
 import {
     exportSystemAnalyticsReport,
     getSystemAnalytics,
@@ -119,14 +120,18 @@ export function SystemAnalyticsPage() {
         );
     }, [activeView]);
 
+    useResetOnInputsChange([activeView, filters, headerRange], () => {
+        if (activeView === 'system') {
+            setIsLoading(true);
+        }
+    });
+
     useEffect(() => {
         if (activeView !== 'system') {
             return undefined;
         }
 
         let isCurrent = true;
-
-        setIsLoading(true);
 
         getSystemAnalytics(filters, headerRange)
             .then((payload) => {

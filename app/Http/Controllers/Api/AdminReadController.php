@@ -250,7 +250,7 @@ class AdminReadController extends Controller
                     'to' => $paginator->lastItem(),
                 ],
                 'summary' => $summary,
-                'filter_options' => $this->adminResearchFilterOptions(),
+                'filter_options' => $this->adminResearchFilterOptions($request),
             ],
         );
     }
@@ -267,10 +267,13 @@ class AdminReadController extends Controller
         );
     }
 
-    private function adminResearchFilterOptions(): array
+    private function adminResearchFilterOptions(Request $request): array
     {
+        $research = app(AdminResearchFilters::class)->scopeToAdmin(Research::query(), $request);
+        $agencies = Agency::query()->whereNull('archived_at')
+            ->when($request->user()->adminAccessScope() === 'agency', fn (Builder $query) => $query->whereKey($request->user()->agency_id));
         $sdgs = [];
-        Research::query()->whereNotNull('sdgs')->select(['id', 'sdgs'])->chunk(200, function ($records) use (&$sdgs): void {
+        (clone $research)->whereNotNull('sdgs')->select(['id', 'sdgs'])->chunkById(200, function ($records) use (&$sdgs): void {
             foreach ($records as $record) {
                 foreach (($record->sdgs ?? []) as $sdg) {
                     $value = is_array($sdg) ? ($sdg['sdg'] ?? $sdg['value'] ?? null) : $sdg;
@@ -284,9 +287,9 @@ class AdminReadController extends Controller
         ksort($sdgs);
 
         return [
-            'agencies' => Agency::query()->whereNull('archived_at')->orderBy('short_name')->pluck('short_name')->filter()->values()->all(),
-            'years' => Research::query()->whereNotNull('publication_year')->distinct()->orderByDesc('publication_year')->pluck('publication_year')->map(fn ($year): string => (string) $year)->all(),
-            'categories' => Research::query()->whereNotNull('category')->distinct()->orderBy('category')->pluck('category')->all(),
+            'agencies' => $agencies->orderBy('short_name')->pluck('short_name')->filter()->values()->all(),
+            'years' => (clone $research)->whereNotNull('publication_year')->distinct()->orderByDesc('publication_year')->pluck('publication_year')->map(fn ($year): string => (string) $year)->all(),
+            'categories' => (clone $research)->whereNotNull('category')->distinct()->orderBy('category')->pluck('category')->all(),
             'sdgs' => array_values($sdgs),
         ];
     }

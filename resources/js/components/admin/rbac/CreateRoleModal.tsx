@@ -166,8 +166,7 @@ export function CreateRoleModal({
                                 value={accessScope}
                                 onChange={(event) => {
                                     const nextScope = event.target.value as
-                                        | 'system'
-                                        | 'agency';
+                                        'system' | 'agency';
 
                                     setAccessScope(nextScope);
 

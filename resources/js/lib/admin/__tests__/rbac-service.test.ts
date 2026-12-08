@@ -7,9 +7,9 @@ it.each([
     { permissionIds: undefined, path: '/api/admin/rbac/roles/42' },
     { permissionIds: ['7'], path: '/api/admin/rbac/roles/42/permissions' },
 ])('sends role edits to $path', async ({ permissionIds, path }) => {
-    const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>(
-        async () => Response.json({ data: { id: '42' } }),
-    );
+    const fetchMock = vi.fn<
+        (url: string, init: RequestInit) => Promise<Response>
+    >(async () => Response.json({ data: { id: '42' } }));
     vi.stubGlobal('fetch', fetchMock);
 
     await updateRole('42', {

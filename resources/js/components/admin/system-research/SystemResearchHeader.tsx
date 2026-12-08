@@ -1,6 +1,6 @@
 import { Download } from 'lucide-react';
 
-export function SystemResearchHeader({ onExport }: { onExport: () => void }) {
+export function SystemResearchHeader({ onExport }: { onExport?: () => void }) {
     return (
         <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
             <div>
@@ -13,14 +13,16 @@ export function SystemResearchHeader({ onExport }: { onExport: () => void }) {
                 </p>
             </div>
 
-            <button
-                type="button"
-                onClick={onExport}
-                className="inline-flex h-[42px] items-center justify-center gap-2 rounded-[10px] border border-[#e5e7eb] bg-white px-4 text-sm font-medium text-[#4a5565] shadow-sm transition hover:bg-[#f9fafb]"
-            >
-                <Download className="size-4" aria-hidden="true" />
-                Export Records
-            </button>
+            {onExport && (
+                <button
+                    type="button"
+                    onClick={onExport}
+                    className="inline-flex h-[42px] items-center justify-center gap-2 rounded-[10px] border border-[#e5e7eb] bg-white px-4 text-sm font-medium text-[#4a5565] shadow-sm transition hover:bg-[#f9fafb]"
+                >
+                    <Download className="size-4" aria-hidden="true" />
+                    Export Records
+                </button>
+            )}
         </div>
     );
 }

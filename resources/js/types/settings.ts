@@ -54,10 +54,7 @@ export type ProfilePhotoUploadResult = {
 };
 
 export type DeactivationRequestStatus =
-    | 'idle'
-    | 'pending'
-    | 'submitted'
-    | 'failed';
+    'idle' | 'pending' | 'submitted' | 'failed';
 
 export type DeactivationRequestResult = {
     status: Exclude<DeactivationRequestStatus, 'idle' | 'failed'>;

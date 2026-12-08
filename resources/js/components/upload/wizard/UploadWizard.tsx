@@ -1221,8 +1221,7 @@ export default function UploadWizard({
             : null;
         const hydrated = reportWorkflow.hydrate(result, agencyName);
         const localMetadata = current.stepData[REPORT_STEP_IDS.aiMetadata] as
-            | ReportAIMetadataData
-            | undefined;
+            ReportAIMetadataData | undefined;
 
         if (
             isPAR &&

@@ -1,7 +1,5 @@
 export type RepositoryDocumentType =
-    | 'research-study'
-    | 'terminal-report'
-    | 'project-accomplishment';
+    'research-study' | 'terminal-report' | 'project-accomplishment';
 
 export type RepositoryStatus =
     | 'draft'
@@ -14,11 +12,7 @@ export type RepositoryStatus =
     | 'superseded';
 
 export type RepositoryAccessType =
-    | 'public'
-    | 'restricted'
-    | 'request-access'
-    | 'embargo'
-    | 'external-link';
+    'public' | 'restricted' | 'request-access' | 'embargo' | 'external-link';
 
 export type RepositoryAuthor = {
     name: string;

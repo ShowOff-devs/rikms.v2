@@ -184,6 +184,10 @@ class AdminAnalyticsController extends Controller
         $format = $request->string('format', 'csv')->lower()->toString();
         abort_unless(in_array($format, ['csv', 'pdf'], true), 422, 'Unsupported report format.');
 
+        if ($report === 'research') {
+            $this->validateAnalyticsRange($request);
+        }
+
         AuditLogger::record(
             $request,
             'report.exported',
@@ -290,6 +294,10 @@ class AdminAnalyticsController extends Controller
                 ->all();
 
             $query->whereIn('status', $statuses);
+        }
+
+        if (! $moderation) {
+            return $this->withinAnalyticsRange($query, $request, 'research.created_at');
         }
 
         return match ($request->query('date_range')) {
